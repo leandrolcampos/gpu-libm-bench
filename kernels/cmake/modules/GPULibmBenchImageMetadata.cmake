@@ -10,9 +10,12 @@ function(gpu_libm_bench_write_device_image_metadata image_target directory)
   set(image_path "$<TARGET_FILE:${image_target}>")
 
   set(compiler "${CMAKE_CXX_COMPILER}")
+  execute_process(COMMAND "${compiler}" --version OUTPUT_VARIABLE stdout
+    ERROR_VARIABLE stderr COMMAND_ERROR_IS_FATAL ANY)
+  string(STRIP "${stdout}${stderr}" compiler_version)
   set(llvm_root "${GPU_LIBM_BENCH_LLVM_ROOT}")
-  set(sdk_root "${GPU_LIBM_BENCH_SDK_ROOT}")
   set(sdk_version "${GPU_LIBM_BENCH_SDK_VERSION}")
+  set(sdk_root "${GPU_LIBM_BENCH_SDK_ROOT}")
 
   set(compile_commands "${CMAKE_BINARY_DIR}/compile_commands.json")
   set(compile_flags "${CMAKE_CXX_FLAGS}")
@@ -20,7 +23,7 @@ function(gpu_libm_bench_write_device_image_metadata image_target directory)
 
   set(metadata "{}")
   foreach(field IN ITEMS library backend target_triple architecture image_path
-      compiler llvm_root sdk_root sdk_version compile_commands
+      compiler compiler_version llvm_root sdk_version sdk_root compile_commands
       compile_flags link_flags)
     _gpu_libm_bench_json_string(encoded "${${field}}")
     string(JSON metadata SET "${metadata}" "${field}" "${encoded}")
@@ -31,6 +34,16 @@ function(gpu_libm_bench_write_device_image_metadata image_target directory)
     _gpu_libm_bench_json_string(encoded "${GPU_LIBM_BENCH_BITCODE_PATH}")
   endif()
   string(JSON metadata SET "${metadata}" bitcode_path "${encoded}")
+
+  set(reflection "{}")
+  foreach(entry IN LISTS GPU_LIBM_BENCH_NVVM_REFLECT)
+    if(NOT entry MATCHES "^([A-Za-z_][A-Za-z0-9_]*)=([0-9]+)$")
+      message(FATAL_ERROR "Invalid NVVM reflection entry: ${entry}")
+    endif()
+    string(JSON reflection SET "${reflection}"
+      "${CMAKE_MATCH_1}" ${CMAKE_MATCH_2})
+  endforeach()
+  string(JSON metadata SET "${metadata}" nvvm_reflect "${reflection}")
 
   get_target_property(ptx ${image_target} GPU_LIBM_BENCH_PTX)
   if(ptx)
@@ -54,17 +67,12 @@ function(gpu_libm_bench_write_device_image_metadata image_target directory)
     string(JSON metadata SET "${metadata}" "${field}" "${encoded}")
   endforeach()
 
-  execute_process(COMMAND "${compiler}" --version OUTPUT_VARIABLE stdout
-    ERROR_VARIABLE stderr COMMAND_ERROR_IS_FATAL ANY)
-  string(STRIP "${stdout}${stderr}" version)
-  _gpu_libm_bench_json_string(encoded "${version}")
-  string(JSON metadata SET "${metadata}" compiler_version "${encoded}")
-
   set(build_plan "${directory}/build-plan.json")
   get_target_property(output_name ${image_target} OUTPUT_NAME)
   set(manifest_path "${directory}/${output_name}.manifest.json")
   file(GENERATE OUTPUT "${build_plan}" CONTENT "${metadata}\n")
-  set_property(TARGET ${image_target} APPEND PROPERTY LINK_DEPENDS "${build_plan}")
+  set_property(TARGET ${image_target} APPEND PROPERTY
+    LINK_DEPENDS "${build_plan}")
 
   add_custom_command(TARGET ${image_target} POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different

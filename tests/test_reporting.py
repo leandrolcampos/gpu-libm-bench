@@ -107,15 +107,16 @@ def experiment() -> ExperimentResult:
     )
 
     image_build_info = DeviceImageBuildInfo(
-        Path("/llvm/bin/clang++"),
-        "clang version 24.0.0",
-        "CUDA Toolkit",
-        "13.4",
-        Path("/cuda"),
-        Path("/libm.bc"),
-        DeviceImage(Path("/math.cubin"), target, "llvm-libm", ("expf",), None),
-        ("-O3", "-nogpulib"),
-        ("-nostdlib",),
+        image=DeviceImage(Path("/math.cubin"), target, "llvm-libm", ("expf",), None),
+        compiler=Path("/llvm/bin/clang++"),
+        compiler_version="clang version 24.0.0",
+        sdk_name="CUDA Toolkit",
+        sdk_version="13.4",
+        sdk_root=Path("/cuda"),
+        bitcode_path=Path("/libm.bc"),
+        nvvm_reflect=(("__CUDA_FTZ", 0),),
+        compile_options=("-O3", "-nogpulib"),
+        link_options=("-nostdlib",),
     )
 
     results = []
@@ -157,12 +158,13 @@ def experiment() -> ExperimentResult:
             LatencyResults(
                 replace(
                     image_build_info,
-                    bitcode_path=Path("/variant.bc"),
                     image=replace(
                         image_build_info.image,
                         library="variant",
                         image_path=Path("/variant.cubin"),
                     ),
+                    bitcode_path=Path("/variant.bc"),
+                    nvvm_reflect=(),
                 ),
                 tuple(
                     replace(
@@ -368,6 +370,8 @@ def test_report_includes_provenance_when_requested(
     original, variant = provenance.split("Library: variant", 1)
     assert "/libm.bc" in original and "/variant.bc" not in original
     assert "/variant.bc" in variant and "/variant.cubin" in variant
+    assert "NVVM reflection: __CUDA_FTZ=0" in original
+    assert provenance.count("NVVM reflection:") == 1
 
     for metadata in (
         "clang version 24.0.0",

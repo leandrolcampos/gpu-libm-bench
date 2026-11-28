@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Test bitcode discovery, compatibility, and resolved function bindings."""
+"""Tests for math library resolution across compilation targets."""
 
 from pathlib import Path
 
@@ -22,10 +22,11 @@ import pytest
 
 from gpu_libm_bench.compiler import libraries
 from gpu_libm_bench.compiler.targets import CompilationTarget
-from gpu_libm_bench.compiler.toolchains import CUDAToolkit, LLVMToolchain
+from gpu_libm_bench.compiler.toolchains import CUDAToolkit, LLVMToolchain, ROCmCoreSDK
 from gpu_libm_bench.configs import (
     LibraryConfig,
     LibraryFunctionConfig,
+    NVVMReflectConfig,
     load_library_config,
 )
 
@@ -100,7 +101,31 @@ def test_library_resolves_bitcode_and_bindings(
         expected_path.touch()
         library_config.backends["cuda"].bitcode_path = str(expected_path)
 
+    expected_reflect = ()
+    if library == "libdevice":
+        library_config.nvvm_reflect = dict(
+            reversed(library_config.nvvm_reflect.items())
+        )
+        if override:
+            library_config.nvvm_reflect["cuda-arch"].value = 900
+            del library_config.nvvm_reflect["cuda-prec-sqrt"]
+            expected_reflect = (
+                ("__CUDA_ARCH", 900),
+                ("__CUDA_FTZ", 0),
+            )
+        else:
+            expected_reflect = (
+                ("__CUDA_ARCH", 1200),
+                ("__CUDA_FTZ", 0),
+                ("__CUDA_PREC_SQRT", 1),
+            )
+
     def inspect(command: list[str | Path]) -> str:
+        if command[0] == llvm.clang:
+            assert library == "libdevice" and not override
+            assert f"--target={TARGET.target_triple}" in command
+            assert f"-march={TARGET.architecture}" in command
+            return "#define __CUDA_ARCH__ 1200"
         assert expected_path in command
         if command[0] == llvm.llvm_dis:
             return f'target triple = "{triple}"\n'
@@ -113,7 +138,7 @@ def test_library_resolves_bitcode_and_bindings(
     )
 
     assert result == libraries.ResolvedLibrary(
-        library, expected_path, (("expf", symbol),)
+        library, expected_path, (("expf", symbol),), expected_reflect
     )
 
 
@@ -200,3 +225,116 @@ def test_bitcode_must_export_all_configured_symbols(
             target=TARGET,
             backend_sdk=backend_sdk,
         )
+
+
+def test_nvptx_rejects_empty_reflect_name(
+    llvm: LLVMToolchain, backend_sdk: CUDAToolkit
+) -> None:
+    library = load_library_config("libdevice")
+    library.nvvm_reflect[""] = library.nvvm_reflect.pop("cuda-ftz")
+
+    with pytest.raises(ValueError, match="nvvm_reflect name must not be empty"):
+        libraries.resolve_library(
+            library_config=library, llvm=llvm, target=TARGET, backend_sdk=backend_sdk
+        )
+
+
+@pytest.mark.parametrize("symbol", ["", "CUDA;FTZ", "CUDA=FTZ", "CUDA,FTZ", "CUDA FTZ"])
+def test_nvptx_rejects_invalid_reflect_symbol(
+    llvm: LLVMToolchain, backend_sdk: CUDAToolkit, symbol: str
+) -> None:
+    library = load_library_config("libdevice")
+    library.nvvm_reflect["cuda-ftz"].symbol = symbol
+
+    with pytest.raises(
+        ValueError, match="nvvm_reflect symbol .* must be a C identifier"
+    ):
+        libraries.resolve_library(
+            library_config=library, llvm=llvm, target=TARGET, backend_sdk=backend_sdk
+        )
+
+
+def test_nvptx_rejects_duplicate_reflect_symbol(
+    llvm: LLVMToolchain, backend_sdk: CUDAToolkit
+) -> None:
+    library = load_library_config("libdevice")
+    library.nvvm_reflect["another-ftz"] = NVVMReflectConfig("__CUDA_FTZ", False)
+
+    with pytest.raises(ValueError, match="duplicate nvvm_reflect symbol: '__CUDA_FTZ'"):
+        libraries.resolve_library(
+            library_config=library, llvm=llvm, target=TARGET, backend_sdk=backend_sdk
+        )
+
+
+@pytest.mark.parametrize("value", [-1, 2**32])
+def test_nvptx_rejects_out_of_range_reflect_value(
+    llvm: LLVMToolchain, backend_sdk: CUDAToolkit, value: int
+) -> None:
+    library = load_library_config("libdevice")
+    library.nvvm_reflect["cuda-arch"].value = value
+
+    with pytest.raises(ValueError, match="unsigned 32-bit integer"):
+        libraries.resolve_library(
+            library_config=library, llvm=llvm, target=TARGET, backend_sdk=backend_sdk
+        )
+
+
+@pytest.mark.parametrize("symbol", ["__CUDA_FTZ", "__CUDA_PREC_SQRT", "__CUSTOM"])
+def test_libdevice_requires_explicit_reflect_value(
+    llvm: LLVMToolchain,
+    backend_sdk: CUDAToolkit,
+    monkeypatch: pytest.MonkeyPatch,
+    symbol: str,
+) -> None:
+    library = load_library_config("libdevice")
+    library.nvvm_reflect = {"option": NVVMReflectConfig(symbol)}
+    monkeypatch.setattr(libraries, "_validate_bitcode", lambda *args, **kwargs: None)
+
+    with pytest.raises(ValueError, match=f"{symbol}.*provide an explicit value"):
+        libraries.resolve_library(
+            library_config=library, llvm=llvm, target=TARGET, backend_sdk=backend_sdk
+        )
+
+
+@pytest.mark.parametrize(
+    "macros",
+    ["#define __CUDA__ 1", f"#define __CUDA_ARCH__ {2**32}"],
+    ids=["missing", "out-of-range"],
+)
+def test_libdevice_rejects_invalid_cuda_arch_macro(
+    llvm: LLVMToolchain,
+    backend_sdk: CUDAToolkit,
+    monkeypatch: pytest.MonkeyPatch,
+    macros: str,
+) -> None:
+    library = load_library_config("libdevice")
+    monkeypatch.setattr(libraries, "_validate_bitcode", lambda *args, **kwargs: None)
+    monkeypatch.setattr(libraries, "run_tool", lambda command: macros)
+
+    with pytest.raises(ValueError, match="invalid or missing __CUDA_ARCH__"):
+        libraries.resolve_library(
+            library_config=library, llvm=llvm, target=TARGET, backend_sdk=backend_sdk
+        )
+
+
+def test_amdgcn_ignores_nvvm_reflect(
+    llvm: LLVMToolchain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = CompilationTarget("hip", "amdgcn-amd-amdhsa", "gfx942")
+    library = load_library_config("llvm-libm")
+    library.backends["hip"] = library.backends["cuda"]
+    library.nvvm_reflect = load_library_config("libdevice").nvvm_reflect
+    library.nvvm_reflect["cuda-ftz"].value = -1
+
+    path = llvm.library_dirs[0] / target.target_triple / "libm.bc"
+    path.parent.mkdir(parents=True)
+    path.touch()
+    monkeypatch.setattr(libraries, "_validate_bitcode", lambda *args, **kwargs: None)
+
+    result = libraries.resolve_library(
+        library_config=library,
+        llvm=llvm,
+        target=target,
+        backend_sdk=ROCmCoreSDK(llvm.root, "7.0"),
+    )
+    assert result.nvvm_reflect == ()

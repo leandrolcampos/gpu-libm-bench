@@ -117,13 +117,13 @@ def experiment_result(config: ExperimentConfig) -> ExperimentResult:
 
     target = CompilationTarget("cuda", config.backend.target_triple, "sm_120")
     image_build_info = DeviceImageBuildInfo(
-        Path("/llvm/bin/clang++"),
-        "clang version 24.0.0",
-        "CUDA Toolkit",
-        "13.4",
-        Path("/cuda"),
-        Path("/libm.bc"),
-        DeviceImage(Path("/math.cubin"), target, "llvm-libm", ("expf",), None),
+        image=DeviceImage(Path("/math.cubin"), target, "llvm-libm", ("expf",), None),
+        compiler=Path("/llvm/bin/clang++"),
+        compiler_version="clang version 24.0.0",
+        sdk_name="CUDA Toolkit",
+        sdk_version="13.4",
+        sdk_root=Path("/cuda"),
+        bitcode_path=Path("/libm.bc"),
     )
 
     return ExperimentResult(
