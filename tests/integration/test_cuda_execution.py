@@ -281,8 +281,9 @@ def test_launch_observes_the_latest_host_copy(
         LaunchConfig(grid_dim=(2, 2, 2), block_dim=(3, 2, 2)),
     ],
 )
-def test_expf_evaluation_writes_only_the_requested_output_range(
-    context: DeviceContext, image: DeviceImage, spec: KernelSpec, config: LaunchConfig
+@pytest.mark.parametrize("function", ["expf", "exp2f"])
+def test_evaluation_writes_only_the_requested_output_range(
+    context: DeviceContext, image: DeviceImage, config: LaunchConfig, function: str
 ) -> None:
     count = prod(config.grid_dim) * prod(config.block_dim) - 7
     source = np.linspace(-2, 2, count, dtype=np.float32)
@@ -293,11 +294,17 @@ def test_expf_evaluation_writes_only_the_requested_output_range(
     context.copy_to_device(x, source)
     context.copy_to_device(y, destination)
 
-    kernel = load_kernel(context, image, spec)
+    function_config = FunctionConfig(
+        function, load_function_signature_config(function), {}
+    )
+    spec = KernelSpec.from_config(function_config, kind=KernelKind.EVALUATION)
+    request = KernelRequest(image.library, function, KernelKind.EVALUATION)
+    kernel = context.load_module(image).get_kernel(request.symbol, spec=spec)
     context.launch(kernel, np.uint64(count), y, x, config=config)
     context.copy_to_host(destination, y)
 
-    np.testing.assert_allclose(destination[:count], np.exp(source), rtol=4e-7)
+    reference = np.exp2 if function == "exp2f" else np.exp
+    np.testing.assert_allclose(destination[:count], reference(source), rtol=4e-7)
     assert np.isnan(destination[count:]).all()
 
 
