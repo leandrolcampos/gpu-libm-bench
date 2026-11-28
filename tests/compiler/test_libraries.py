@@ -26,6 +26,7 @@ from gpu_libm_bench.compiler.toolchains import CUDAToolkit, LLVMToolchain, ROCmC
 from gpu_libm_bench.configs import (
     LibraryConfig,
     LibraryFunctionConfig,
+    NVVMReflectConfig,
     load_library_config,
 )
 
@@ -223,7 +224,19 @@ def test_bitcode_must_export_all_configured_symbols(
         )
 
 
-@pytest.mark.parametrize("symbol", ["CUDA;FTZ", "CUDA=FTZ", "CUDA,FTZ", "CUDA FTZ"])
+def test_nvptx_rejects_empty_reflect_name(
+    llvm: LLVMToolchain, backend_sdk: CUDAToolkit
+) -> None:
+    library = load_library_config("libdevice")
+    library.nvvm_reflect[""] = library.nvvm_reflect.pop("cuda-ftz")
+
+    with pytest.raises(ValueError, match="nvvm_reflect name must not be empty"):
+        libraries.resolve_library(
+            library_config=library, llvm=llvm, target=TARGET, backend_sdk=backend_sdk
+        )
+
+
+@pytest.mark.parametrize("symbol", ["", "CUDA;FTZ", "CUDA=FTZ", "CUDA,FTZ", "CUDA FTZ"])
 def test_nvptx_rejects_invalid_reflect_symbol(
     llvm: LLVMToolchain, backend_sdk: CUDAToolkit, symbol: str
 ) -> None:
@@ -238,11 +251,24 @@ def test_nvptx_rejects_invalid_reflect_symbol(
         )
 
 
-def test_nvptx_rejects_out_of_range_reflect_value(
+def test_nvptx_rejects_duplicate_reflect_symbol(
     llvm: LLVMToolchain, backend_sdk: CUDAToolkit
 ) -> None:
     library = load_library_config("libdevice")
-    library.nvvm_reflect["cuda-arch"].value = 2**32
+    library.nvvm_reflect["another-ftz"] = NVVMReflectConfig("__CUDA_FTZ", False)
+
+    with pytest.raises(ValueError, match="duplicate nvvm_reflect symbol: '__CUDA_FTZ'"):
+        libraries.resolve_library(
+            library_config=library, llvm=llvm, target=TARGET, backend_sdk=backend_sdk
+        )
+
+
+@pytest.mark.parametrize("value", [-1, 2**32])
+def test_nvptx_rejects_out_of_range_reflect_value(
+    llvm: LLVMToolchain, backend_sdk: CUDAToolkit, value: int
+) -> None:
+    library = load_library_config("libdevice")
+    library.nvvm_reflect["cuda-arch"].value = value
 
     with pytest.raises(ValueError, match="unsigned 32-bit integer"):
         libraries.resolve_library(
@@ -250,20 +276,39 @@ def test_nvptx_rejects_out_of_range_reflect_value(
         )
 
 
-@pytest.mark.parametrize("name", ["cuda-ftz", "cuda-prec-sqrt"])
+@pytest.mark.parametrize("symbol", ["__CUDA_FTZ", "__CUDA_PREC_SQRT", "__CUSTOM"])
 def test_libdevice_requires_explicit_reflect_value(
     llvm: LLVMToolchain,
     backend_sdk: CUDAToolkit,
     monkeypatch: pytest.MonkeyPatch,
-    name: str,
+    symbol: str,
 ) -> None:
     library = load_library_config("libdevice")
-    entry = library.nvvm_reflect[name]
-    entry.value = None
-    library.nvvm_reflect = {name: entry}
+    library.nvvm_reflect = {"option": NVVMReflectConfig(symbol)}
     monkeypatch.setattr(libraries, "_validate_bitcode", lambda *args, **kwargs: None)
 
-    with pytest.raises(ValueError, match=f"{entry.symbol}.*provide an explicit value"):
+    with pytest.raises(ValueError, match=f"{symbol}.*provide an explicit value"):
+        libraries.resolve_library(
+            library_config=library, llvm=llvm, target=TARGET, backend_sdk=backend_sdk
+        )
+
+
+@pytest.mark.parametrize(
+    "macros",
+    ["#define __CUDA__ 1", f"#define __CUDA_ARCH__ {2**32}"],
+    ids=["missing", "out-of-range"],
+)
+def test_libdevice_rejects_invalid_cuda_arch_macro(
+    llvm: LLVMToolchain,
+    backend_sdk: CUDAToolkit,
+    monkeypatch: pytest.MonkeyPatch,
+    macros: str,
+) -> None:
+    library = load_library_config("libdevice")
+    monkeypatch.setattr(libraries, "_validate_bitcode", lambda *args, **kwargs: None)
+    monkeypatch.setattr(libraries, "run_tool", lambda command: macros)
+
+    with pytest.raises(ValueError, match="invalid or missing __CUDA_ARCH__"):
         libraries.resolve_library(
             library_config=library, llvm=llvm, target=TARGET, backend_sdk=backend_sdk
         )

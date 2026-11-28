@@ -215,3 +215,48 @@ def test_device_image_rebuilds_when_bitcode_changes(tmp_path: Path) -> None:
 
     shutil.copyfile(first, second)
     build(second)
+
+
+def test_device_image_rebuilds_when_nvvm_reflect_changes(tmp_path: Path) -> None:
+    llvm = resolve_llvm()
+    backend_sdk = resolve_backend_sdk(backend="cuda")
+    target = resolve_target(
+        backend="cuda",
+        target_triple="nvptx64-nvidia-cuda",
+        architecture=os.environ.get("GPU_LIBM_BENCH_ARCHITECTURE", "sm_80"),
+        llvm=llvm,
+        backend_sdk=backend_sdk,
+    )
+    library = load_library_config("libdevice")
+
+    def build():
+        resolved_library = resolve_library(
+            library_config=library, llvm=llvm, target=target, backend_sdk=backend_sdk
+        )
+        return images.build_kernels(
+            resolved_library=resolved_library,
+            target=target,
+            llvm=llvm,
+            backend_sdk=backend_sdk,
+            build_directory=tmp_path,
+        )
+
+    image = build()
+    assert image.manifest_path is not None
+    manifest = json.loads(image.manifest_path.read_text())
+    reflection = manifest["nvvm_reflect"]
+    assert reflection["__CUDA_FTZ"] == 0
+    ptx_path = Path(manifest["ptx"])
+    original_ptx = ptx_path.read_text()
+    timestamp = image.image_path.stat().st_mtime_ns
+
+    assert build().image_path.stat().st_mtime_ns == timestamp
+
+    library.nvvm_reflect["cuda-ftz"].value = True
+    rebuilt = build()
+    assert rebuilt.image_path == image.image_path
+    assert rebuilt.image_path.stat().st_mtime_ns > timestamp
+
+    updated_manifest = json.loads(image.manifest_path.read_text())
+    assert updated_manifest["nvvm_reflect"] == {**reflection, "__CUDA_FTZ": 1}
+    assert ptx_path.read_text() != original_ptx
