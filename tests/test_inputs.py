@@ -66,7 +66,7 @@ def test_factory_rejects_unknown_arguments() -> None:
             GENERATOR_CONFIG,
             SIGNATURE,
             sample_size=5,
-            domain="central",
+            domain="core",
             rng=np.random.default_rng(42),
             unknown=True,
         )
@@ -82,7 +82,7 @@ def test_invalid_sample_size_is_rejected(
         inputs.RandomGenerator(
             {"x": Uniform(low=-1, high=1, dtype=np.float32)},
             sample_size=sample_size,
-            domain="central",
+            domain="core",
             rng=np.random.default_rng(42),
         )
 
@@ -90,7 +90,7 @@ def test_invalid_sample_size_is_rejected(
 def test_random_generator_requires_numpy_rng() -> None:
     with pytest.raises(TypeError, match="rng must be a NumPy Generator"):
         inputs.InputGenerator.from_config(
-            GENERATOR_CONFIG, SIGNATURE, sample_size=5, domain="central", rng=None
+            GENERATOR_CONFIG, SIGNATURE, sample_size=5, domain="core", rng=None
         )
 
 
@@ -126,7 +126,7 @@ def test_invalid_batch_size_is_rejected(
         GENERATOR_CONFIG,
         SIGNATURE,
         sample_size=5,
-        domain="central",
+        domain="core",
         rng=np.random.default_rng(42),
     )
 
@@ -153,7 +153,7 @@ def test_batch_iteration_is_finite_and_reproducible(
         GENERATOR_CONFIG,
         SIGNATURE,
         sample_size=5,
-        domain="central",
+        domain="core",
         rng=np.random.default_rng(42),
     )
 
@@ -171,7 +171,7 @@ def test_batch_iterators_are_lazy_and_independent() -> None:
     generator = inputs.RandomGenerator(
         {"x": distribution},
         sample_size=5,
-        domain="central",
+        domain="core",
         rng=np.random.default_rng(42),
     )
     left = generator.batches(2)

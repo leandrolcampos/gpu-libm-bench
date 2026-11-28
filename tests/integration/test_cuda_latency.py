@@ -155,7 +155,7 @@ def test_latency_benchmark_preserves_evaluation_results(
         observed.append(value[0])
 
     monkeypatch.setattr(context, "launch", record_result)
-    benchmark.measure(inputs.InputBatch("central", {"x": source}))
+    benchmark.measure(inputs.InputBatch("core", {"x": source}))
 
     expected_results = np.concatenate((expected[:3], expected))
     np.testing.assert_array_equal(observed, expected_results.view(np.uint32))

@@ -152,7 +152,7 @@ def test_measurement_preserves_input_association_and_excludes_warmup(
     exponents = np.array([-1, 2, 3], dtype=np.int32)
     arguments = {"exponent": exponents} if binary else {}
     arguments[name] = values
-    batch = inputs.InputBatch("central", arguments)
+    batch = inputs.InputBatch("core", arguments)
 
     measurement = benchmark.measure(batch)
 
@@ -205,7 +205,7 @@ def test_measurement_rejects_incompatible_inputs(
     )
 
     with pytest.raises(ValueError, match=message):
-        benchmark.measure(inputs.InputBatch("central", arguments))
+        benchmark.measure(inputs.InputBatch("core", arguments))
 
     context.launch.assert_not_called()
 
@@ -281,7 +281,7 @@ def test_incompatible_secondary_input_is_rejected_before_allocation(
     )
     benchmark = latency.LatencyBenchmark(context, kernel, chain_length=1, warmup_runs=0)
     batch = inputs.InputBatch(
-        "central",
+        "core",
         {"x": np.ones(2, dtype=np.float32), "exponent": exponents},
     )
 
@@ -354,10 +354,10 @@ def test_latency_throttling(
         min_clock_ratio=0.0 if scenario == "disabled" else 0.75,
         initial_delay_s=0.05,
     )
-    batch = inputs.InputBatch("central", {"argument": np.array([11, 22], np.float32)})
+    batch = inputs.InputBatch("core", {"argument": np.array([11, 22], np.float32)})
 
     if scenario == "timeout":
-        with pytest.raises(TimeoutError, match=r"central.*1/2.*input index 1 pending"):
+        with pytest.raises(TimeoutError, match=r"core.*1/2.*input index 1 pending"):
             benchmark.measure(batch)
         assert attempted_inputs == [11, 22]
         assert delays == [0.025]
@@ -467,7 +467,7 @@ def test_analysis_summarizes_per_input_latencies(
     enabled, cost, clocks, discount, reason
 ) -> None:
     measurement = latency.LatencyMeasurement(
-        inputs=inputs.InputBatch("central", {"x": np.ones(3, dtype=np.float32)}),
+        inputs=inputs.InputBatch("core", {"x": np.ones(3, dtype=np.float32)}),
         elapsed_ticks=np.array([4, 20, 40], dtype=np.uint64),
         device_info=DeviceInfo(
             "cuda",
@@ -507,7 +507,7 @@ def test_analysis_summarizes_per_input_latencies(
 
 def test_single_observation_has_no_sample_standard_deviation() -> None:
     measurement = latency.LatencyMeasurement(
-        inputs=inputs.InputBatch("central", {"x": np.ones(1, dtype=np.float32)}),
+        inputs=inputs.InputBatch("core", {"x": np.ones(1, dtype=np.float32)}),
         elapsed_ticks=np.array([4], dtype=np.uint64),
         device_info=DeviceInfo(
             "cuda",
