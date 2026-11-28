@@ -146,6 +146,18 @@ def test_library_resolves_bitcode_and_bindings(
     )
 
 
+def test_missing_default_bitcode_is_reported(
+    llvm: LLVMToolchain, backend_sdk: CUDAToolkit, library_config: LibraryConfig
+) -> None:
+    with pytest.raises(libraries.BitcodeNotFoundError, match="LLVM-libm bitcode"):
+        libraries.resolve_library(
+            library_config=library_config,
+            llvm=llvm,
+            target=TARGET,
+            backend_sdk=backend_sdk,
+        )
+
+
 def test_missing_explicit_bitcode_does_not_fall_back(
     llvm: LLVMToolchain, backend_sdk: CUDAToolkit, library_config: LibraryConfig
 ) -> None:
@@ -154,7 +166,7 @@ def test_missing_explicit_bitcode_does_not_fall_back(
     default.touch()
     library_config.backends["cuda"].bitcode_path = str(llvm.root / "missing.bc")
 
-    with pytest.raises(libraries.LibraryUnavailableError, match="missing.bc"):
+    with pytest.raises(libraries.BitcodeNotFoundError, match=r"missing\.bc"):
         libraries.resolve_library(
             library_config=library_config,
             llvm=llvm,
