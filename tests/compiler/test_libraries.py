@@ -223,6 +223,21 @@ def test_bitcode_must_export_all_configured_symbols(
         )
 
 
+@pytest.mark.parametrize("symbol", ["CUDA;FTZ", "CUDA=FTZ", "CUDA,FTZ", "CUDA FTZ"])
+def test_nvptx_rejects_invalid_reflect_symbol(
+    llvm: LLVMToolchain, backend_sdk: CUDAToolkit, symbol: str
+) -> None:
+    library = load_library_config("libdevice")
+    library.nvvm_reflect["cuda-ftz"].symbol = symbol
+
+    with pytest.raises(
+        ValueError, match="nvvm_reflect symbol .* must be a C identifier"
+    ):
+        libraries.resolve_library(
+            library_config=library, llvm=llvm, target=TARGET, backend_sdk=backend_sdk
+        )
+
+
 def test_nvptx_rejects_out_of_range_reflect_value(
     llvm: LLVMToolchain, backend_sdk: CUDAToolkit
 ) -> None:

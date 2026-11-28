@@ -175,8 +175,12 @@ def _validate_bitcode(
 def _validate_nvvm_reflect(library_config: LibraryConfig) -> None:
     symbols: set[str] = set()
     for name, entry in library_config.nvvm_reflect.items():
-        if not name.strip() or not entry.symbol.strip():
-            raise ValueError("nvvm_reflect name and symbol must not be empty")
+        if not name.strip():
+            raise ValueError("nvvm_reflect name must not be empty")
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", entry.symbol):
+            raise ValueError(
+                f"nvvm_reflect symbol {entry.symbol!r} must be a C identifier"
+            )
         if entry.symbol in symbols:
             raise ValueError(f"duplicate nvvm_reflect symbol: {entry.symbol!r}")
         symbols.add(entry.symbol)
