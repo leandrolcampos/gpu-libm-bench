@@ -208,7 +208,7 @@ def _resolve_nvvm_reflect(
                 )
             value = _read_cuda_arch(llvm, target)
         resolved.append((entry.symbol, int(value)))
-    return tuple(resolved)
+    return tuple(sorted(resolved))
 
 
 def _read_cuda_arch(llvm: LLVMToolchain, target: CompilationTarget) -> int:

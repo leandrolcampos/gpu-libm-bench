@@ -156,8 +156,7 @@ def _image_cmake_arguments(
         if resolved_library.bitcode_path is not None
         else "",
         "NVVM_REFLECT": ";".join(
-            f"{symbol}={value}"
-            for symbol, value in sorted(resolved_library.nvvm_reflect)
+            f"{symbol}={value}" for symbol, value in resolved_library.nvvm_reflect
         ),
         "FUNCTIONS": ";".join(name for name, _ in resolved_library.bindings),
     }

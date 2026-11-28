@@ -103,6 +103,9 @@ def test_library_resolves_bitcode_and_bindings(
 
     expected_reflect = ()
     if library == "libdevice":
+        library_config.nvvm_reflect = dict(
+            reversed(library_config.nvvm_reflect.items())
+        )
         if override:
             library_config.nvvm_reflect["cuda-arch"].value = 900
             del library_config.nvvm_reflect["cuda-prec-sqrt"]
