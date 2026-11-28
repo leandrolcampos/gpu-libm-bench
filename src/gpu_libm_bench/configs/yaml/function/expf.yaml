@@ -15,7 +15,7 @@
 # ===----------------------------------------------------------------------=== #
 
 defaults:
-  - /schema/input_generator@domains.central.generator: random
+  - /schema/input_generator@domains.core.generator: random
   - /schema/input_generator@domains.wide.generator: random
   - _self_
 
@@ -29,7 +29,7 @@ signature:
       role: input
 
 domains:
-  central:
+  core:
     generator:
       name: random
       arguments:

@@ -13,6 +13,7 @@ add_executable(libm-image)
 set_target_properties(libm-image PROPERTIES OUTPUT_NAME math)
 target_include_directories(libm-image PRIVATE "${CMAKE_BINARY_DIR}/generated")
 
+set(source_exp2f Exp2f.cpp)
 set(source_expf Expf.cpp)
 
 foreach(function_name IN LISTS GPU_LIBM_BENCH_FUNCTIONS)

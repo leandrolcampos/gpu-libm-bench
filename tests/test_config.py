@@ -183,7 +183,7 @@ def test_experiment_requires_input_domains(experiment_config: DictConfig) -> Non
         validate_experiment_config(experiment_config)
 
 
-@pytest.mark.parametrize("domains", [[], ["missing"], ["central", "central"]])
+@pytest.mark.parametrize("domains", [[], ["missing"], ["core", "core"]])
 def test_invalid_domain_selection(
     experiment_config: DictConfig, domains: list[str]
 ) -> None:

@@ -69,7 +69,8 @@ def native_symbol(
     compiled_image: tuple[DeviceImage, LLVMToolchain, dict[str, Any]],
 ) -> str:
     image, _, _ = compiled_image
-    return load_library_config(image.library).symbol_for("expf")
+    assert image.functions
+    return load_library_config(image.library).symbol_for(image.functions[0])
 
 
 @pytest.fixture(scope="module")
@@ -111,7 +112,7 @@ def test_kernel_wrappers_call_the_configured_math_symbol(
 
     raw_ir = raw.read_text()
     assert re.search(rf"\bcall\b[^\n]*@{re.escape(native_symbol)}\(", raw_ir)
-    assert "@llvm.exp.f32(" not in raw_ir
+    assert not re.search(r"@llvm\.exp2?\.f32\(", raw_ir)
 
 
 def test_linking_fails_without_the_configured_math_library(

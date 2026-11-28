@@ -69,11 +69,11 @@ def test_library_must_be_known_and_support_backend(
 
 
 @pytest.mark.parametrize(
-    ("library", "triple", "symbol", "override"),
+    ("library", "triple", "symbol_prefix", "override"),
     [
-        ("llvm-libm", TARGET.target_triple, "expf", False),
-        ("libdevice", LIBDEVICE_TRIPLE, "__nv_expf", False),
-        ("libdevice", LIBDEVICE_TRIPLE, "__nv_expf", True),
+        ("llvm-libm", TARGET.target_triple, "", False),
+        ("libdevice", LIBDEVICE_TRIPLE, "__nv_", False),
+        ("libdevice", LIBDEVICE_TRIPLE, "__nv_", True),
     ],
 )
 def test_library_resolves_bitcode_and_bindings(
@@ -83,7 +83,7 @@ def test_library_resolves_bitcode_and_bindings(
     backend_sdk: CUDAToolkit,
     library: str,
     triple: str,
-    symbol: str,
+    symbol_prefix: str,
     override: bool,
 ) -> None:
     library_config = load_library_config(library)
@@ -120,6 +120,10 @@ def test_library_resolves_bitcode_and_bindings(
                 ("__CUDA_PREC_SQRT", 1),
             )
 
+    expected_bindings = tuple(
+        (name, f"{symbol_prefix}{name}") for name in ("exp2f", "expf")
+    )
+
     def inspect(command: list[str | Path]) -> str:
         if command[0] == llvm.clang:
             assert library == "libdevice" and not override
@@ -129,7 +133,7 @@ def test_library_resolves_bitcode_and_bindings(
         assert expected_path in command
         if command[0] == llvm.llvm_dis:
             return f'target triple = "{triple}"\n'
-        return symbol
+        return "\n".join(symbol for _, symbol in expected_bindings)
 
     monkeypatch.setattr(libraries, "run_tool", inspect)
 
@@ -138,7 +142,7 @@ def test_library_resolves_bitcode_and_bindings(
     )
 
     assert result == libraries.ResolvedLibrary(
-        library, expected_path, (("expf", symbol),), expected_reflect
+        library, expected_path, expected_bindings, expected_reflect
     )
 
 
@@ -212,7 +216,7 @@ def test_bitcode_must_export_all_configured_symbols(
         lambda command: (
             f'target triple = "{TARGET.target_triple}"'
             if command[0] == llvm.llvm_dis
-            else "expf\nlogf\n"
+            else "exp2f\nexpf\nlogf\n"
         ),
     )
 
