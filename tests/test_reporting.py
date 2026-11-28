@@ -107,15 +107,16 @@ def experiment() -> ExperimentResult:
     )
 
     image_build_info = DeviceImageBuildInfo(
-        Path("/llvm/bin/clang++"),
-        "clang version 24.0.0",
-        "CUDA Toolkit",
-        "13.4",
-        Path("/cuda"),
-        Path("/libm.bc"),
-        DeviceImage(Path("/math.cubin"), target, "llvm-libm", ("expf",), None),
-        ("-O3", "-nogpulib"),
-        ("-nostdlib",),
+        image=DeviceImage(Path("/math.cubin"), target, "llvm-libm", ("expf",), None),
+        compiler=Path("/llvm/bin/clang++"),
+        compiler_version="clang version 24.0.0",
+        sdk_name="CUDA Toolkit",
+        sdk_version="13.4",
+        sdk_root=Path("/cuda"),
+        bitcode_path=Path("/libm.bc"),
+        nvvm_reflect=(("__CUDA_FTZ", 0),),
+        compile_options=("-O3", "-nogpulib"),
+        link_options=("-nostdlib",),
     )
 
     results = []
@@ -347,6 +348,7 @@ def test_report_includes_provenance_when_requested(
 
     assert provenance.count("Memory: 1,024.00 MiB") == 1
     assert provenance.count("Timer: %globaltimer, 64 bits, 1000000000 Hz") == 1
+    assert "NVVM reflection: __CUDA_FTZ=0" in provenance
     assert provenance.count("Seed: 42") == 1
     assert provenance.count("Environment: Python=3.12; NumPy=2.0") == 1
 

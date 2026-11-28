@@ -255,13 +255,14 @@ def resolve_device_image(
 
 @dataclass(frozen=True, slots=True)
 class DeviceImageBuildInfo:
+    image: DeviceImage
     compiler: Path
     compiler_version: str
     sdk_name: str
     sdk_version: str
     sdk_root: Path
     bitcode_path: Path | None
-    image: DeviceImage
+    nvvm_reflect: tuple[tuple[str, int], ...] = ()
     compile_options: tuple[str, ...] = ()
     link_options: tuple[str, ...] = ()
 
@@ -274,12 +275,22 @@ def read_device_image_build_info(image: DeviceImage) -> DeviceImageBuildInfo:
         manifest_path, library=image.library, target=image.target
     )
 
+    if not isinstance(metadata.get("image_path"), str) or not metadata["image_path"]:
+        raise ValueError(
+            f"device image manifest {manifest_path} "
+            "must declare image_path as a nonempty string"
+        )
+    if Path(metadata["image_path"]).resolve() != image.image_path.resolve():
+        raise ValueError(
+            f"device image manifest {manifest_path} "
+            f"does not match image_path={str(image.image_path)!r}"
+        )
+
     for field in (
-        "image_path",
         "compiler",
         "compiler_version",
-        "sdk_root",
         "sdk_version",
+        "sdk_root",
     ):
         if not isinstance(metadata.get(field), str) or not metadata[field]:
             raise ValueError(
@@ -294,6 +305,16 @@ def read_device_image_build_info(image: DeviceImage) -> DeviceImageBuildInfo:
         raise ValueError(
             f"device image manifest {manifest_path} "
             "must declare bitcode_path as a nonempty string or null"
+        )
+
+    nvvm_reflect = metadata.get("nvvm_reflect", {})
+    if not isinstance(nvvm_reflect, dict) or any(
+        not symbol.strip() or type(value) is not int or not 0 <= value <= 0xFFFFFFFF
+        for symbol, value in nvvm_reflect.items()
+    ):
+        raise ValueError(
+            f"device image manifest {manifest_path} must declare nvvm_reflect "
+            "as a mapping from nonempty symbols to unsigned 32-bit integers"
         )
 
     for field in ("compile_flags", "link_flags"):
@@ -313,22 +334,17 @@ def read_device_image_build_info(image: DeviceImage) -> DeviceImageBuildInfo:
                 f"must declare {field} as a list of strings"
             )
 
-    if Path(metadata["image_path"]).resolve() != image.image_path.resolve():
-        raise ValueError(
-            f"device image manifest {manifest_path} "
-            f"does not match image_path={str(image.image_path)!r}"
-        )
-
     backend_sdk_names = {Backend.CUDA: "CUDA Toolkit", Backend.HIP: "ROCm Core SDK"}
 
     return DeviceImageBuildInfo(
+        image=image,
         compiler=Path(metadata["compiler"]),
         compiler_version=metadata["compiler_version"],
         sdk_name=backend_sdk_names[image.target.backend],
         sdk_version=metadata["sdk_version"],
         sdk_root=Path(metadata["sdk_root"]),
         bitcode_path=Path(bitcode_path) if bitcode_path is not None else None,
-        image=image,
+        nvvm_reflect=tuple(sorted(nvvm_reflect.items())),
         compile_options=_expand_options(
             metadata["compile_flags"], metadata["compile_options"]
         ),

@@ -60,9 +60,10 @@ def image_path(tmp_path: Path) -> Path:
                 "image_path": str(image_path),
                 "compiler": "/historical/llvm/clang++",
                 "compiler_version": "clang version 19.0.1 (recorded)",
-                "sdk_root": "/historical/cuda",
                 "sdk_version": "12.4",
+                "sdk_root": "/historical/cuda",
                 "bitcode_path": "/historical/libm.bc",
+                "nvvm_reflect": {"__CUDA_FTZ": 0},
                 "compile_flags": '-flto -nogpulib -DNAME="two words"',
                 "link_flags": "-nostdlib",
                 "compile_options": [
@@ -419,6 +420,7 @@ def test_build_info_uses_recorded_tools_and_all_flags(
         Path("/historical/cuda"),
     )
     assert image_build_info.bitcode_path == Path("/historical/libm.bc")
+    assert image_build_info.nvvm_reflect == (("__CUDA_FTZ", 0),)
 
     assert image_build_info.compile_options == (
         "-flto",
@@ -436,11 +438,12 @@ def test_build_info_uses_recorded_tools_and_all_flags(
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("compiler_version", None),
-        ("compile_options", "-O3"),
-        ("image_path", "/other.cubin"),
         ("architecture", "sm_90"),
+        ("image_path", "/other.cubin"),
+        ("compiler_version", None),
         ("bitcode_path", ""),
+        ("nvvm_reflect", {"__CUDA_FTZ": False}),
+        ("compile_options", "-O3"),
     ],
 )
 def test_build_info_rejects_invalid_or_incompatible_metadata(
