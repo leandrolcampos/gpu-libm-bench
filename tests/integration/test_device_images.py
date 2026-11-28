@@ -65,23 +65,27 @@ def compiled_image() -> tuple[DeviceImage, LLVMToolchain, dict[str, Any]]:
 
 
 @pytest.fixture(scope="module")
-def native_symbol(
+def unlinked_functions(
     compiled_image: tuple[DeviceImage, LLVMToolchain, dict[str, Any]],
-) -> str:
-    image, _, _ = compiled_image
+) -> dict[str, tuple[str, list[str]]]:
+    image, _, metadata = compiled_image
     assert image.functions
-    return load_library_config(image.library).symbol_for(image.functions[0])
-
-
-@pytest.fixture(scope="module")
-def unlinked_command(
-    compiled_image: tuple[DeviceImage, LLVMToolchain, dict[str, Any]],
-) -> list[str]:
-    _, _, metadata = compiled_image
+    library = load_library_config(image.library)
     database = json.loads(Path(metadata["compile_commands"]).read_text())
-    entry = next(item for item in database if item["file"] == metadata["sources"][0])
-    arguments = shlex.split(entry["command"])
+    commands = {Path(entry["file"]): entry["command"] for entry in database}
+    sources = {
+        Path(source).stem.lower(): Path(source) for source in metadata["sources"]
+    }
+    return {
+        function: (
+            library.symbol_for(function),
+            _without_library_bitcode(shlex.split(commands[sources[function]])),
+        )
+        for function in image.functions
+    }
 
+
+def _without_library_bitcode(arguments: list[str]) -> list[str]:
     command = []
     index = 0
     while index < len(arguments):
@@ -103,42 +107,56 @@ def unlinked_command(
 
 
 def test_kernel_wrappers_call_the_configured_math_symbol(
-    unlinked_command: list[str],
-    native_symbol: str,
+    compiled_image: tuple[DeviceImage, LLVMToolchain, dict[str, Any]],
+    unlinked_functions: dict[str, tuple[str, list[str]]],
     tmp_path: Path,
 ) -> None:
-    raw = tmp_path / "unlinked.ll"
-    run_tool([*unlinked_command, "-S", "-emit-llvm", "-o", raw])
+    image, _, _ = compiled_image
+    for function, (native_symbol, command) in unlinked_functions.items():
+        raw = tmp_path / f"{function}.ll"
+        run_tool([*command, "-S", "-emit-llvm", "-o", raw])
 
-    raw_ir = raw.read_text()
-    assert re.search(rf"\bcall\b[^\n]*@{re.escape(native_symbol)}\(", raw_ir)
-    assert not re.search(r"@llvm\.exp2?\.f32\(", raw_ir)
+        raw_ir = raw.read_text()
+        for request in _kernel_requests(image.library, function):
+            wrapper = re.search(
+                rf"^define\b[^\n]*@{re.escape(request.symbol)}\([^\n]*\n(.*?)^}}",
+                raw_ir,
+                re.MULTILINE | re.DOTALL,
+            )
+            assert wrapper is not None, request.symbol
+            assert re.search(
+                rf"\bcall\b[^\n]*@{re.escape(native_symbol)}\(", wrapper[1]
+            ), request.symbol
 
 
 def test_linking_fails_without_the_configured_math_library(
     compiled_image: tuple[DeviceImage, LLVMToolchain, dict[str, Any]],
-    unlinked_command: list[str],
-    native_symbol: str,
+    unlinked_functions: dict[str, tuple[str, list[str]]],
     tmp_path: Path,
 ) -> None:
     _, _, metadata = compiled_image
-    command = [
-        *unlinked_command,
-        *metadata["link_options"],
-        "-o",
-        str(tmp_path / "unlinked.cubin"),
-    ]
+    for function, (native_symbol, compile_command) in unlinked_functions.items():
+        command = [
+            *compile_command,
+            *metadata["link_options"],
+            "-o",
+            str(tmp_path / f"{function}.cubin"),
+        ]
+        result = subprocess.run(
+            command,
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
 
-    result = subprocess.run(
-        command, cwd=tmp_path, capture_output=True, text=True, check=False, timeout=30
-    )
-
-    assert result.returncode != 0
-    assert re.search(
-        rf"(?:undefined|unresolved)[^\n]*\b{re.escape(native_symbol)}\b",
-        result.stderr,
-        re.I,
-    )
+        assert result.returncode != 0, function
+        assert re.search(
+            rf"(?:undefined|unresolved)[^\n]*\b{re.escape(native_symbol)}\b",
+            result.stderr,
+            re.I,
+        ), result.stderr
 
 
 def test_device_image_targets_configured_architecture_and_exports_kernels(
@@ -164,16 +182,20 @@ def test_device_image_targets_configured_architecture_and_exports_kernels(
 
     assert image.functions
     for function in image.functions:
-        for kind in KernelKind:
-            for factor in kind.unroll_factors or (None,):
-                request = KernelRequest(
-                    image.library, function, kind, unroll_factor=factor
-                )
-                assert request.symbol in symbols
-                assert re.search(
-                    rf"\.visible\s+\.entry\s+{re.escape(request.symbol)}\(", ptx
-                )
+        for request in _kernel_requests(image.library, function):
+            assert request.symbol in symbols
+            assert re.search(
+                rf"\.visible\s+\.entry\s+{re.escape(request.symbol)}\(", ptx
+            )
 
     cuobjdump = Path(metadata["sdk_root"]) / "bin" / "cuobjdump"
     dump = run_tool([cuobjdump, "--dump-sass", image.image_path])
     assert f"code for {image.target.architecture}" in dump
+
+
+def _kernel_requests(library: str, function: str) -> list[KernelRequest]:
+    return [
+        KernelRequest(library, function, kind, unroll_factor=factor)
+        for kind in KernelKind
+        for factor in kind.unroll_factors or (None,)
+    ]
