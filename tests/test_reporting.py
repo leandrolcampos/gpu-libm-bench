@@ -158,12 +158,13 @@ def experiment() -> ExperimentResult:
             LatencyResults(
                 replace(
                     image_build_info,
-                    bitcode_path=Path("/variant.bc"),
                     image=replace(
                         image_build_info.image,
                         library="variant",
                         image_path=Path("/variant.cubin"),
                     ),
+                    bitcode_path=Path("/variant.bc"),
+                    nvvm_reflect=(),
                 ),
                 tuple(
                     replace(
@@ -348,7 +349,6 @@ def test_report_includes_provenance_when_requested(
 
     assert provenance.count("Memory: 1,024.00 MiB") == 1
     assert provenance.count("Timer: %globaltimer, 64 bits, 1000000000 Hz") == 1
-    assert "NVVM reflection: __CUDA_FTZ=0" in provenance
     assert provenance.count("Seed: 42") == 1
     assert provenance.count("Environment: Python=3.12; NumPy=2.0") == 1
 
@@ -370,6 +370,8 @@ def test_report_includes_provenance_when_requested(
     original, variant = provenance.split("Library: variant", 1)
     assert "/libm.bc" in original and "/variant.bc" not in original
     assert "/variant.bc" in variant and "/variant.cubin" in variant
+    assert "NVVM reflection: __CUDA_FTZ=0" in original
+    assert provenance.count("NVVM reflection:") == 1
 
     for metadata in (
         "clang version 24.0.0",
