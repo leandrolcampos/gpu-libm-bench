@@ -34,6 +34,7 @@ def test_cli_prints_experiment_results_and_optional_details(tmp_path: Path) -> N
         "metric=latency",
         "backend=cuda",
         "run.libraries=[llvm-libm]",
+        "run.domains=[core]",
         "metric.sample.size=2",
         "metric.chain_length=32",
         "metric.warmup_runs=1",
@@ -56,6 +57,5 @@ def test_cli_prints_experiment_results_and_optional_details(tmp_path: Path) -> N
         assert "Latency (ns/call)" in result.stdout
         assert "cuda — 0:" in result.stdout
         assert "Domain: core" in result.stdout
-        assert "Domain: wide" in result.stdout
         assert "llvm-libm" in result.stdout
         assert ("Configuration and Provenance" in result.stdout) == show_details

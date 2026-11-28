@@ -354,8 +354,8 @@ def test_run_samples_inputs_within_each_domain_bounds(
         function=replace(
             config.function,
             domains={
-                **config.function.domains,
-                "wide": DomainConfig(
+                "core": config.function.domains["core"],
+                "shifted": DomainConfig(
                     generator=RandomGeneratorConfig(
                         name="random",
                         arguments={
@@ -371,7 +371,7 @@ def test_run_samples_inputs_within_each_domain_bounds(
     result = Experiment(config).run()
     batches = [item.measurement.inputs for item in result.results[0].results]
 
-    assert [batch.domain for batch in batches] == ["core", "wide"]
+    assert [batch.domain for batch in batches] == ["core", "shifted"]
 
     for batch in batches:
         assert set(batch.arguments) == {"x"}
@@ -388,7 +388,7 @@ def test_run_samples_inputs_within_each_domain_bounds(
         assert np.all(input_values <= bounds["high"])
 
 
-@pytest.mark.parametrize("domains", [None, ["wide"], ["wide", "core"]])
+@pytest.mark.parametrize("domains", [None, ["finite"], ["finite", "core"]])
 def test_selected_domain_inputs_are_reproducible(
     config: ExperimentConfig, domains: list[str] | None, execution
 ) -> None:
@@ -569,8 +569,8 @@ def test_run_measures_each_library_with_the_same_domain_inputs(
 
     first = [call.args[0] for call in first_benchmark.measure.call_args_list]
     second = [call.args[0] for call in second_benchmark.measure.call_args_list]
-    assert [batch.domain for batch in first] == ["core", "wide"]
-    assert [batch.domain for batch in second] == ["core", "wide"]
+    assert [batch.domain for batch in first] == list(config.function.domains)
+    assert [batch.domain for batch in second] == list(config.function.domains)
 
     for left, right in zip(first, second, strict=True):
         for name in left.arguments:

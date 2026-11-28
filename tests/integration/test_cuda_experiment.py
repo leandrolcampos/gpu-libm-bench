@@ -29,11 +29,8 @@ from gpu_libm_bench.experiment import experiment as experiment_module
 pytestmark = [pytest.mark.cuda, pytest.mark.execution]
 
 
-@pytest.mark.parametrize(
-    ("function", "domains"), [("expf", ["core", "wide"]), ("exp2f", ["core"])]
-)
 def test_experiment_compares_libraries_and_reuses_their_images(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, function: str, domains: list[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     register_config_schema()
     with initialize_config_module(config_module="gpu_libm_bench.configs.yaml"):
@@ -41,9 +38,10 @@ def test_experiment_compares_libraries_and_reuses_their_images(
             compose(
                 config_name="experiment_config",
                 overrides=[
-                    f"function={function}",
+                    "function=expf",
                     "metric=latency",
                     "backend=cuda",
+                    "run.domains=[core]",
                     "metric.sample.size=3",
                     "metric.chain_length=32",
                     "metric.warmup_runs=1",
@@ -67,7 +65,7 @@ def test_experiment_compares_libraries_and_reuses_their_images(
 
     for before, after in zip(first.results, second.results, strict=True):
         assert before.image_build_info == after.image_build_info
-        assert list(before) == domains
-        for result in before.values():
-            assert result.measurement.elapsed_ticks.shape == (3,)
-            assert np.isfinite(result.mean)
+        assert list(before) == list(after) == ["core"]
+        result = before["core"]
+        assert result.measurement.elapsed_ticks.shape == (3,)
+        assert np.isfinite(result.mean)

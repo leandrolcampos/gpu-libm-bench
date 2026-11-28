@@ -17,7 +17,9 @@
 """Tests for loading and validation of build and experiment configurations."""
 
 from dataclasses import dataclass
+from importlib.resources import files
 
+import numpy as np
 import pytest
 from hydra import compose, initialize_config_module
 from hydra.core.config_store import ConfigStore
@@ -30,6 +32,7 @@ from gpu_libm_bench.configs import (
     validate_build_config,
     validate_experiment_config,
 )
+from gpu_libm_bench.inputs import InputGenerator
 
 
 @pytest.fixture
@@ -224,15 +227,60 @@ def test_domain_arguments_must_match_only_signature_inputs(
         ArgumentConfig(name="out", type="float*", role="output")
     )
 
-    experiment_config.function.domains.wide.generator.arguments = {
+    experiment_config.function.domains.finite.generator.arguments = {
         name: {"distribution": "uniform", "low": -1, "high": 1} for name in names
     }
 
     if valid:
         validate_experiment_config(experiment_config)
     else:
-        with pytest.raises(ValueError, match="domain 'wide'.*input signature"):
+        with pytest.raises(ValueError, match="domain 'finite'.*input signature"):
             validate_experiment_config(experiment_config)
+
+
+@pytest.mark.parametrize(
+    "function_name",
+    sorted(
+        resource.name.removesuffix(".yaml")
+        for resource in files("gpu_libm_bench.configs.yaml")
+        .joinpath("function")
+        .iterdir()
+        if resource.is_file() and resource.name.endswith(".yaml")
+    ),
+)
+def test_function_catalog_generates_inputs_for_every_domain(function_name: str) -> None:
+    register_config_schema()
+    with initialize_config_module(config_module="gpu_libm_bench.configs.yaml"):
+        config = compose(
+            config_name="experiment_config",
+            overrides=[f"function={function_name}", "metric=latency", "backend=cuda"],
+        )
+
+    function = validate_experiment_config(config).function
+    input_dtypes = {"_Float16": np.float16, "float": np.float32, "double": np.float64}
+    expected_dtypes = {
+        argument.name: np.dtype(input_dtypes[argument.type])
+        for argument in function.signature.arguments
+        if argument.role == "input"
+    }
+
+    batch_size = 4
+    for name, domain in function.domains.items():
+        generator = InputGenerator.from_config(
+            domain.generator,
+            function.signature,
+            sample_size=batch_size,
+            domain=name,
+            rng=np.random.default_rng(42),
+        )
+        (batch,) = generator.batches(batch_size)
+        assert batch.domain == name
+        assert {
+            argument: values.dtype for argument, values in batch.arguments.items()
+        } == expected_dtypes, name
+        assert all(
+            values.shape == (batch_size,) for values in batch.arguments.values()
+        ), name
 
 
 def test_library_catalog_names_must_be_consistent(
