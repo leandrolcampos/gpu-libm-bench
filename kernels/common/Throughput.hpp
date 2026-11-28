@@ -28,7 +28,7 @@
 
 namespace gpu_libm_bench {
 
-namespace detail {
+namespace detail::throughput {
 
 // Load each group's inputs once so all passes can reuse them.
 template <typename T, unsigned Size> class InputGroup {
@@ -97,7 +97,7 @@ void evaluateGroup(uint32_t PassCount, uint32_t ZeroMask,
     Checksums[Index] ^= Sums[Index];
 }
 
-} // namespace detail
+} // namespace detail::throughput
 
 template <auto Function, unsigned UnrollFactor, typename StorageType,
           typename... InputTypes>
@@ -117,10 +117,10 @@ void measureThroughput(uint32_t PassCount, uint32_t ZeroMask, uint64_t Count,
 #pragma clang loop unroll(disable)
   for (; Index < Count && Count - Index > (UnrollFactor - 1) * Stride;
        Index += UnrollFactor * Stride)
-    detail::evaluateGroup<Function>(
+    detail::throughput::evaluateGroup<Function>(
         PassCount, ZeroMask, Accumulators,
-        detail::InputGroup<InputTypes, UnrollFactor>(Inputs + Index,
-                                                     Stride)...);
+        detail::throughput::InputGroup<InputTypes, UnrollFactor>(Inputs + Index,
+                                                                 Stride)...);
 
   StorageType Checksum[1] = {};
 #pragma clang loop unroll(full)
@@ -130,9 +130,10 @@ void measureThroughput(uint32_t PassCount, uint32_t ZeroMask, uint64_t Count,
 
 #pragma clang loop unroll(disable)
   for (; Index < Count; Index += Stride)
-    detail::evaluateGroup<Function>(
+    detail::throughput::evaluateGroup<Function>(
         PassCount, ZeroMask, Checksum,
-        detail::InputGroup<InputTypes, 1>(Inputs + Index, Stride)...);
+        detail::throughput::InputGroup<InputTypes, 1>(Inputs + Index,
+                                                      Stride)...);
 
   Checksums[ThreadId] = Checksum[0];
 }
