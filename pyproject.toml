@@ -72,13 +72,14 @@ common-test = { cmd = "ctest --test-dir build/backends/common --output-on-failur
 
 cuda-build = "python -m gpu_libm_bench.compiler backend backend=cuda"
 cuda-configure = "python -m gpu_libm_bench.compiler backend --configure-only backend=cuda"
-cuda-execution-test = { cmd = "pytest -m 'cuda and execution'", depends-on = ["cuda-build", "kernels-build"] }
+cuda-execution-images-build = "python -m gpu_libm_bench.compiler kernels backend=cuda library=llvm-libm"
+cuda-execution-test = { cmd = "pytest -m 'cuda and execution'", depends-on = ["cuda-build", "cuda-execution-images-build"] }
 cuda-test = { cmd = "pytest -m 'cuda and not execution'", depends-on = ["cuda-build"] }
 cuda-tidy = { cmd = "run-clang-tidy -quiet -p build/backends/cuda", depends-on = ["cuda-configure"] }
 
-images-test = { cmd = "pytest -m images", depends-on = ["kernels-build"] }
 kernels-build = "python -m gpu_libm_bench.compiler kernels --build-tests"
 kernels-configure = "python -m gpu_libm_bench.compiler kernels --configure-only --build-tests"
+kernels-image-test = "pytest -m images"
 kernels-include-cleaner = { cmd = "sh tools/check_includes.sh build/kernels kernels", depends-on = ["kernels-configure"] }
 kernels-tidy = "python -m gpu_libm_bench.compiler kernels --tidy --build-tests"
 

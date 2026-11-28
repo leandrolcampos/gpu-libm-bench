@@ -58,7 +58,7 @@ pytestmark = [pytest.mark.cuda, pytest.mark.execution]
     ],
 )
 def test_throughput_preserves_all_arguments_for_scalar_signatures(
-    symbol: str, sources: tuple[NDArray[np.generic], ...]
+    symbol: str, sources: tuple[NDArray[np.generic], ...], cuda_probe_directory
 ) -> None:
     pass_count, count = 2, 3
     source_bits = tuple(source.view(f"uint{source.itemsize * 8}") for source in sources)
@@ -88,12 +88,14 @@ def test_throughput_preserves_all_arguments_for_scalar_signatures(
             "cuda", "nvptx64-nvidia-cuda", context.device_info.architecture
         )
         configured = os.environ.get("GPU_LIBM_BENCH_DEVICE_IMAGE")
-        image = resolve_device_image(
-            "llvm-libm",
-            target=target,
-            image_path=Path(configured) if configured is not None else None,
-        )
-        path = image.image_path.parent / "tests" / "throughput.cubin"
+        if configured is None:
+            directory = cuda_probe_directory(target)
+        else:
+            image = resolve_device_image(
+                "llvm-libm", target=target, image_path=Path(configured)
+            )
+            directory = image.image_path.parent / "tests"
+        path = directory / "throughput.cubin"
         module = context.load_module(DeviceImage(path, target, "tests", (), None))
         kernel = module.get_kernel(symbol, spec=spec)
 

@@ -29,9 +29,8 @@ from gpu_libm_bench.compiler import images
 from gpu_libm_bench.compiler._cmake import CMakeBuild
 from gpu_libm_bench.compiler._commands import run_tool
 from gpu_libm_bench.compiler.backends import build_backend
-from gpu_libm_bench.compiler.libraries import ResolvedLibrary, resolve_library
-from gpu_libm_bench.compiler.targets import CompilationTarget, resolve_target
-from gpu_libm_bench.compiler.toolchains import resolve_backend_sdk, resolve_llvm
+from gpu_libm_bench.compiler.libraries import resolve_library
+from gpu_libm_bench.compiler.toolchains import BackendSDK
 from gpu_libm_bench.configs import load_library_config
 
 pytestmark = pytest.mark.images
@@ -105,10 +104,11 @@ def test_compiler_change_triggers_rebuild_after_configure_only(
     assert artifact.stat().st_mtime_ns > timestamp
 
 
-def test_backend_build_includes_native_tests(tmp_path: Path) -> None:
-    backend_sdk = resolve_backend_sdk(backend="cuda")
+def test_backend_build_includes_native_tests(
+    tmp_path: Path, cuda_sdk: BackendSDK
+) -> None:
     build_backend(
-        "cuda", backend_sdk=backend_sdk, build_directory=tmp_path, build_tests=True
+        "cuda", backend_sdk=cuda_sdk, build_directory=tmp_path, build_tests=True
     )
 
     run_tool(
@@ -122,21 +122,12 @@ def test_backend_build_includes_native_tests(tmp_path: Path) -> None:
     )
 
 
-def test_support_library_builds_image_without_bitcode(tmp_path: Path) -> None:
-    llvm = resolve_llvm()
-    backend_sdk = resolve_backend_sdk(backend="cuda")
-    target = CompilationTarget(
-        "cuda",
-        "nvptx64-nvidia-cuda",
-        os.environ.get("GPU_LIBM_BENCH_ARCHITECTURE", "sm_80"),
-    )
-    build = images.configure_kernels(
-        resolved_library=ResolvedLibrary("support"),
-        target=target,
-        llvm=llvm,
-        backend_sdk=backend_sdk,
-        build_directory=tmp_path,
-    )
+def test_support_library_builds_image_without_bitcode(
+    tmp_path: Path, prepare_image_build
+) -> None:
+    options = prepare_image_build("cuda", None)
+    target = options["target"]
+    build = images.configure_kernels(**options, build_directory=tmp_path)
     plan = json.loads((tmp_path / "build-plan.json").read_text())
     assert not Path(plan["image_path"]).exists()
 
@@ -162,22 +153,11 @@ def test_support_library_builds_image_without_bitcode(tmp_path: Path) -> None:
     assert image.image_path.stat().st_mtime_ns == timestamp
 
 
-def test_device_image_rebuilds_when_bitcode_changes(tmp_path: Path) -> None:
-    llvm = resolve_llvm()
-    backend_sdk = resolve_backend_sdk(backend="cuda")
-    target = resolve_target(
-        backend="cuda",
-        target_triple="nvptx64-nvidia-cuda",
-        architecture=os.environ.get("GPU_LIBM_BENCH_ARCHITECTURE", "sm_80"),
-        llvm=llvm,
-        backend_sdk=backend_sdk,
-    )
-    resolved_library = resolve_library(
-        library_config=load_library_config("llvm-libm"),
-        llvm=llvm,
-        target=target,
-        backend_sdk=backend_sdk,
-    )
+def test_device_image_rebuilds_when_bitcode_changes(
+    tmp_path: Path, prepare_image_build
+) -> None:
+    options = prepare_image_build("cuda", "llvm-libm")
+    resolved_library = options["resolved_library"]
     assert resolved_library.bitcode_path is not None
 
     first = tmp_path / "first.bc"
@@ -188,13 +168,10 @@ def test_device_image_rebuilds_when_bitcode_changes(tmp_path: Path) -> None:
     build_directory = tmp_path / "build"
 
     def build(bitcode_path: Path):
-        return images.build_kernels(
-            resolved_library=replace(resolved_library, bitcode_path=bitcode_path),
-            target=target,
-            llvm=llvm,
-            backend_sdk=backend_sdk,
-            build_directory=build_directory,
+        options["resolved_library"] = replace(
+            resolved_library, bitcode_path=bitcode_path
         )
+        return images.build_kernels(**options, build_directory=build_directory)
 
     image = build(first)
     timestamp = image.image_path.stat().st_mtime_ns
@@ -217,29 +194,13 @@ def test_device_image_rebuilds_when_bitcode_changes(tmp_path: Path) -> None:
     build(second)
 
 
-def test_device_image_rebuilds_when_nvvm_reflect_changes(tmp_path: Path) -> None:
-    llvm = resolve_llvm()
-    backend_sdk = resolve_backend_sdk(backend="cuda")
-    target = resolve_target(
-        backend="cuda",
-        target_triple="nvptx64-nvidia-cuda",
-        architecture=os.environ.get("GPU_LIBM_BENCH_ARCHITECTURE", "sm_80"),
-        llvm=llvm,
-        backend_sdk=backend_sdk,
-    )
-    library = load_library_config("libdevice")
+def test_device_image_rebuilds_when_nvvm_reflect_changes(
+    tmp_path: Path, prepare_image_build
+) -> None:
+    options = prepare_image_build("cuda", "libdevice")
 
     def build():
-        resolved_library = resolve_library(
-            library_config=library, llvm=llvm, target=target, backend_sdk=backend_sdk
-        )
-        return images.build_kernels(
-            resolved_library=resolved_library,
-            target=target,
-            llvm=llvm,
-            backend_sdk=backend_sdk,
-            build_directory=tmp_path,
-        )
+        return images.build_kernels(**options, build_directory=tmp_path)
 
     image = build()
     assert image.manifest_path is not None
@@ -252,7 +213,14 @@ def test_device_image_rebuilds_when_nvvm_reflect_changes(tmp_path: Path) -> None
 
     assert build().image_path.stat().st_mtime_ns == timestamp
 
+    library = load_library_config("libdevice")
     library.nvvm_reflect["cuda-ftz"].value = True
+    options["resolved_library"] = resolve_library(
+        library_config=library,
+        llvm=options["llvm"],
+        target=options["target"],
+        backend_sdk=options["backend_sdk"],
+    )
     rebuilt = build()
     assert rebuilt.image_path == image.image_path
     assert rebuilt.image_path.stat().st_mtime_ns > timestamp

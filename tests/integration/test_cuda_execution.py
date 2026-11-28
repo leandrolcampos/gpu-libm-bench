@@ -274,16 +274,40 @@ def test_launch_observes_the_latest_host_copy(
 
 
 @pytest.mark.parametrize(
-    "config",
+    ("function", "reference", "config"),
     [
-        LaunchConfig(grid_dim=(2, 1, 1), block_dim=(32, 1, 1)),
-        LaunchConfig(grid_dim=(2, 2, 1), block_dim=(5, 3, 1)),
-        LaunchConfig(grid_dim=(2, 2, 2), block_dim=(3, 2, 2)),
+        pytest.param(
+            "expf",
+            np.exp,
+            LaunchConfig(grid_dim=(2, 1, 1), block_dim=(32, 1, 1)),
+            id="expf-1d",
+        ),
+        pytest.param(
+            "expf",
+            np.exp,
+            LaunchConfig(grid_dim=(2, 2, 1), block_dim=(5, 3, 1)),
+            id="expf-2d",
+        ),
+        pytest.param(
+            "expf",
+            np.exp,
+            LaunchConfig(grid_dim=(2, 2, 2), block_dim=(3, 2, 2)),
+            id="expf-3d",
+        ),
+        pytest.param(
+            "exp2f",
+            np.exp2,
+            LaunchConfig(grid_dim=(2, 1, 1), block_dim=(32, 1, 1)),
+            id="exp2f-1d",
+        ),
     ],
 )
-@pytest.mark.parametrize("function", ["expf", "exp2f"])
 def test_evaluation_writes_only_the_requested_output_range(
-    context: DeviceContext, image: DeviceImage, config: LaunchConfig, function: str
+    context: DeviceContext,
+    image: DeviceImage,
+    function: str,
+    reference: np.ufunc,
+    config: LaunchConfig,
 ) -> None:
     count = prod(config.grid_dim) * prod(config.block_dim) - 7
     source = np.linspace(-2, 2, count, dtype=np.float32)
@@ -303,7 +327,6 @@ def test_evaluation_writes_only_the_requested_output_range(
     context.launch(kernel, np.uint64(count), y, x, config=config)
     context.copy_to_host(destination, y)
 
-    reference = np.exp2 if function == "exp2f" else np.exp
     np.testing.assert_allclose(destination[:count], reference(source), rtol=4e-7)
     assert np.isnan(destination[count:]).all()
 

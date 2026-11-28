@@ -45,6 +45,10 @@ class LibraryUnavailableError(RuntimeError):
     pass
 
 
+class BitcodeNotFoundError(LibraryUnavailableError):
+    pass
+
+
 def resolve_library(
     *,
     library_config: LibraryConfig,
@@ -112,7 +116,7 @@ def _find_llvm_libm_bitcode(llvm: LLVMToolchain, target: CompilationTarget) -> P
             return candidate
 
     searched = ", ".join(str(path) for path in candidates)
-    raise LibraryUnavailableError(
+    raise BitcodeNotFoundError(
         f"LLVM-libm bitcode was not found. Searched: {searched}. "
         "Provide an explicit bitcode_path for a custom installation"
     )
@@ -132,7 +136,7 @@ def _validate_bitcode(
     bindings: tuple[tuple[str, str], ...],
 ) -> None:
     if not path.is_file():
-        raise LibraryUnavailableError(f"library bitcode was not found: {path}")
+        raise BitcodeNotFoundError(f"library bitcode was not found: {path}")
 
     ir = run_tool([llvm.llvm_dis, path, "-o", "-"])
     triple = re.search(r'^target triple = "([^"]+)"', ir, re.MULTILINE)
