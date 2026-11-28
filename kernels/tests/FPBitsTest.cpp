@@ -22,13 +22,14 @@
 
 #include <stdint.h>
 
+using namespace gpu_libm_bench;
+
 template <typename FloatType, typename UIntType, unsigned Count>
 constexpr bool checkFPBits(const UIntType (&Patterns)[Count]) {
-  using FPBits = gpu_libm_bench::fputil::FPBits<FloatType>;
+  using FPBits = fputil::FPBits<FloatType>;
 
   static_assert(__is_same(typename FPBits::StorageType, UIntType));
-  static_assert(
-      __is_same(decltype(gpu_libm_bench::fputil::FPBits(UIntType{})), FPBits));
+  static_assert(__is_same(decltype(fputil::FPBits(UIntType{})), FPBits));
   static_assert(sizeof(FPBits) == sizeof(UIntType));
   static_assert(!__is_constructible(FPBits, int));
   static_assert(!__is_constructible(FPBits, long double));

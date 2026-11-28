@@ -28,7 +28,7 @@
 
 namespace gpu_libm_bench {
 
-namespace detail {
+namespace detail::latency {
 
 template <typename FirstType, typename... OtherTypes>
 constexpr FirstType &&getFirstArgument(FirstType &&First,
@@ -163,7 +163,7 @@ void measureChain(uint32_t PassCount, uint32_t ChainLength,
   Output[0] = State;
 }
 
-} // namespace detail
+} // namespace detail::latency
 
 // The mixed ABI is intentional: ZeroMask is used on every chain step, so keep
 // it indirect to encourage a single load before the timed loop.
@@ -174,8 +174,8 @@ void measureLatency(uint32_t PassCount, uint32_t ChainLength,
   if (gpu::globalThreadId() != 0)
     return;
 
-  detail::measureChain<Function>(PassCount, ChainLength, ZeroMask[0],
-                                 ElapsedTicks, Output, Inputs[0]...);
+  detail::latency::measureChain<Function>(PassCount, ChainLength, ZeroMask[0],
+                                          ElapsedTicks, Output, Inputs[0]...);
 }
 
 } // namespace gpu_libm_bench

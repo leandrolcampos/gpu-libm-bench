@@ -26,16 +26,22 @@
 
 #include <stdint.h>
 
+using namespace gpu_libm_bench;
+
+namespace {
+
 // One thread per probe may access this state. Probes in the same module must
 // run serially because they share it.
-static uint64_t *Trace;
-static uint32_t CallCount;
+uint64_t *Trace;
+uint32_t CallCount;
+
+} // namespace
 
 template <typename InputType> static uint64_t asUInt(InputType Input) {
   if constexpr (__is_integral(InputType))
     return static_cast<__make_unsigned(InputType)>(Input);
   else
-    return gpu_libm_bench::fputil::FPBits(Input).storage();
+    return fputil::FPBits(Input).storage();
 }
 
 template <typename FloatType, typename... OtherInputTypes>
@@ -55,13 +61,13 @@ static void probeInputs(uint32_t PassCount, uint32_t ChainLength,
                         StorageType *Output, uint64_t *ObservedInputs,
                         uint32_t *ObservedCount, const FloatType *FirstInput,
                         const OtherInputTypes *...OtherInputs) {
-  if (gpu_libm_bench::gpu::globalThreadId() != 0)
+  if (gpu::globalThreadId() != 0)
     return;
 
   Trace = ObservedInputs;
   CallCount = 0;
 
-  gpu_libm_bench::measureLatency<observeInputs<FloatType, OtherInputTypes...>>(
+  measureLatency<observeInputs<FloatType, OtherInputTypes...>>(
       PassCount, ChainLength, ZeroMask, ElapsedTicks, Output, FirstInput,
       OtherInputs...);
 
