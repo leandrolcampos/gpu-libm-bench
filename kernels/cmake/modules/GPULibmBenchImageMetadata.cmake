@@ -37,7 +37,7 @@ function(gpu_libm_bench_write_device_image_metadata image_target directory)
 
   set(reflection "{}")
   foreach(entry IN LISTS GPU_LIBM_BENCH_NVVM_REFLECT)
-    if(NOT entry MATCHES "^([^=]+)=([0-9]+)$")
+    if(NOT entry MATCHES "^([A-Za-z_][A-Za-z0-9_]*)=([0-9]+)$")
       message(FATAL_ERROR "Invalid NVVM reflection entry: ${entry}")
     endif()
     string(JSON reflection SET "${reflection}"
