@@ -23,7 +23,7 @@ pixi install -e native
 
 ## Usage
 
-Run both metrics from the repository root. This example selects CUDA libdevice's `exp2f`, enables flush-to-zero (FTZ), and samples the `core` domain uniformly over (−10, 10).
+Measure latency and throughput from the repository root. This example runs CUDA libdevice's `exp2f` with flush-to-zero (FTZ) enabled on the `core` domain (`uniform(-10, 10)`):
 
 ```bash
 for metric in latency throughput; do
@@ -31,26 +31,26 @@ for metric in latency throughput; do
     function=exp2f \
     metric="$metric" \
     backend=cuda \
-    run.libraries=[libdevice] \
-    run.domains=[core] \
+    'run.libraries=[libdevice]' \
+    'run.domains=[core]' \
     libraries.libdevice.nvvm_reflect.cuda-ftz.value=true
 done
 ```
 
-The command builds the backend and device images as needed. Omit `run.libraries` to benchmark all available libraries that provide the function. `--details` reports the configuration and build provenance.
+The command builds the backend and device images as needed. Omit `run.libraries` or `run.domains` to run all available libraries or domains. `--details` prints configuration and build provenance.
 
 ### RTX 5070 results
 
-With CUDA Toolkit 13.4.92 and FTZ enabled, libdevice's `exp2f` compiles to a single `MUFU.EX2` instruction on this GPU (`sm_120`, 48 SMs). Each conversion uses the mean SM clock measured during the corresponding run.
+With CUDA Toolkit 13.4.92 and FTZ enabled, libdevice's `exp2f` compiles to a single `MUFU.EX2` instruction on this GPU (`sm_120`, 48 SMs). Reference values are evaluated at each run's mean SM clock (duration-weighted for throughput).
 
 | Metric | Mean SM clock | Measured | Reference at measured clock |
 | ------ | ------------: | -------: | --------------------------: |
 | Latency | 2.865861 GHz | 6.2819 ns/call | ≈18 cycles ÷ 2.865861 GHz ≈ 6.3 ns/call |
 | Throughput | 2.854875 GHz | 2,151.2 Gcall/s | 16 results/cycle/SM × 48 SMs × 2.854875 GHz = 2,192.5 Gcall/s |
 
-After subtracting the estimated dependency-chain overhead, the measured latency was 18.003 cycles/call. A GB202 microbenchmark reports approximately 18 cycles for `MUFU.EX2`. [SM_120 instruction characterization, §5.2.5](https://zartbot.github.io/micro_arch/nvidia/sm_120/05_instruction_level_characterization.html#525-sfu-transcendental-functions-p2-pipe)
+Measured latency (with dependency-chain overhead subtracted) corresponds to 18.003 cycles/call, consistent with the ≈18 cycles/call reported for `MUFU.EX2` in a [GB202 microbenchmark (§5.2.5)](https://zartbot.github.io/micro_arch/nvidia/sm_120/05_instruction_level_characterization.html#525-sfu-transcendental-functions-p2-pipe).
 
-The throughput kernel includes input loads and output checksums. It reached 98.1% of the peak NVIDIA lists for approximate FP32 base-2 exponentiation on compute capability 12.0, the operation implemented here by `MUFU.EX2`. The throughput clock is weighted by launch duration to match the aggregate rate. [NVIDIA CUDA Best Practices Guide, Arithmetic Instructions](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/#arithmetic-instructions)
+Throughput, including input loads and output checksums, reached 98.1% of the peak for the operation implemented here by `MUFU.EX2`, as listed in the [NVIDIA CUDA Best Practices Guide, Arithmetic Instructions](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/#arithmetic-instructions).
 
 ## Contributing
 
