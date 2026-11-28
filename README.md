@@ -43,14 +43,14 @@ The command builds the backend and device images as needed. Omit `run.libraries`
 
 With CUDA Toolkit 13.4.92 and FTZ enabled, libdevice's `exp2f` compiles to a single `MUFU.EX2` instruction on this GPU (`sm_120`, 48 SMs). Reference values are evaluated at each run's mean SM clock (duration-weighted for throughput).
 
-| Metric | Mean SM clock | Measured | Reference at measured clock |
-| ------ | ------------: | -------: | --------------------------: |
-| Latency | 2.865861 GHz | 6.2819 ns/call | ≈18 cycles ÷ 2.865861 GHz ≈ 6.3 ns/call |
-| Throughput | 2.854875 GHz | 2,151.2 Gcall/s | 16 results/cycle/SM × 48 SMs × 2.854875 GHz = 2,192.5 Gcall/s |
+| Metric | Mean SM clock | Measured | Reference |
+| ------ | ------------: | -------: | --------: |
+| Latency | 2.865861 GHz | 6.2819 ns/call | ≈6.3 ns/call |
+| Throughput | 2.854875 GHz | 2,151.2 Gcall/s | 2,192.5 Gcall/s |
 
-Measured latency (with dependency-chain overhead subtracted) corresponds to 18.003 cycles/call, consistent with the ≈18 cycles/call reported for `MUFU.EX2` in a [GB202 microbenchmark (§5.2.5)](https://zartbot.github.io/micro_arch/nvidia/sm_120/05_instruction_level_characterization.html#525-sfu-transcendental-functions-p2-pipe).
+Measured latency (with dependency-chain overhead subtracted) corresponds to 18.003 cycles/call, consistent with the ≈18 cycles/call (`18 ÷ 2.865861 GHz ≈ 6.3 ns/call`) reported for `MUFU.EX2` in a [GB202 microbenchmark (§5.2.5)](https://zartbot.github.io/micro_arch/nvidia/sm_120/05_instruction_level_characterization.html#525-sfu-transcendental-functions-p2-pipe).
 
-Throughput, including input loads and output checksums, reached 98.1% of the peak for the operation implemented here by `MUFU.EX2`, as listed in the [NVIDIA CUDA Best Practices Guide, Arithmetic Instructions](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/#arithmetic-instructions).
+Throughput, including input loads and output checksums, reached 98.1% of the `16 results/cycle/SM` peak (`16 × 48 SMs × 2.854875 GHz = 2,192.5 Gcall/s`) for the operation implemented here by `MUFU.EX2`, as listed in the [NVIDIA CUDA Best Practices Guide, Arithmetic Instructions](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/#arithmetic-instructions).
 
 ## Contributing
 
