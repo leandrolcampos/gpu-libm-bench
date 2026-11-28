@@ -74,10 +74,10 @@ def experiment() -> ExperimentResult:
         name: DomainConfig(
             RandomGeneratorConfig(
                 "random",
-                {"x": {"distribution": "uniform", "low": -bound, "high": bound}},
+                {"x": {"distribution": "uniform", "low": low, "high": high}},
             )
         )
-        for name, bound in (("central", 10.0), ("wide", 80.0))
+        for name, low, high in (("core", -10.0, 10.0), ("finite", -103.0, 88.0))
     }
     config = ExperimentConfig(
         FunctionConfig(
@@ -134,7 +134,7 @@ def experiment() -> ExperimentResult:
 
         latencies = (
             np.array([10.123456789, 14.123456789])
-            if name == "central"
+            if name == "core"
             else np.array([17.942, 19.542])
         )
         results.append(
@@ -152,7 +152,7 @@ def experiment() -> ExperimentResult:
         config,
         device_info,
         {"Python": "3.12", "NumPy": "2.0"},
-        {"central": "x: uniform(-10, 10)", "wide": "x: uniform(-80, 80)"},
+        {"core": "x: uniform(-10, 10)", "finite": "x: uniform(-103, 88)"},
         (
             LatencyResults(image_build_info, tuple(results)),
             LatencyResults(
@@ -200,16 +200,16 @@ def test_report_presents_domain_statistics_without_details(
 
     assert output.count("float expf(float x)") == 1
     assert output.count("Latency (ns/call)") == 1
-    assert output.count("Domain: central") == output.count("Domain: wide") == 1
+    assert output.count("Domain: core") == output.count("Domain: finite") == 1
     assert "x: uniform(-10, 10)" in output
 
     assert "float expf(float x)\n\n  Latency (ns/call)" in output
     assert output.index("Latency (ns/call)") < output.index("cuda — 0:")
-    assert output.index("cuda — 0:") < output.index("Domain: central")
+    assert output.index("cuda — 0:") < output.index("Domain: core")
 
-    central = output.split("Domain: central", 1)[1].split("Domain: wide", 1)[0]
-    labels = next(line for line in central.splitlines() if "StDev" in line)
-    row = next(line for line in central.splitlines() if "12.123" in line)
+    core = output.split("Domain: core", 1)[1].split("Domain: finite", 1)[0]
+    labels = next(line for line in core.splitlines() if "StDev" in line)
+    row = next(line for line in core.splitlines() if "12.123" in line)
 
     assert [cell.strip() for cell in labels.split("│")[1:-1]] == [
         "Library",
@@ -230,14 +230,14 @@ def test_report_presents_domain_statistics_without_details(
 
     libraries = [
         line.split("│")[1].strip()
-        for line in central.splitlines()
+        for line in core.splitlines()
         if "llvm-libm" in line or "variant" in line
     ]
     assert libraries == ["llvm-libm", "variant"]
-    assert "22.123" in central
+    assert "22.123" in core
 
-    wide = output.split("Domain: wide", 1)[1]
-    assert "18.742" in wide and "28.742" in wide
+    finite = output.split("Domain: finite", 1)[1]
+    assert "18.742" in finite and "28.742" in finite
 
     assert "Configuration and Provenance" not in output
     assert "Compiler:" not in output and "Memory:" not in output
@@ -261,8 +261,8 @@ def test_report_uses_recorded_generator_descriptions(
 
 
 def test_domain_tables_preserve_widths_and_values(experiment: ExperimentResult) -> None:
-    wide = replace(
-        experiment.results[0]["wide"],
+    finite = replace(
+        experiment.results[0]["finite"],
         mean=12345678.9,
         stdev=765432.1,
         min=10000000.0,
@@ -273,7 +273,7 @@ def test_domain_tables_preserve_widths_and_values(experiment: ExperimentResult) 
         results=(
             replace(
                 experiment.results[0],
-                results=(experiment.results[0]["central"], wide),
+                results=(experiment.results[0]["core"], finite),
             ),
             experiment.results[1],
         ),
@@ -361,7 +361,7 @@ def test_report_includes_provenance_when_requested(
     )
     assert provenance.count("\n".join(f"  {line}" for line in method_lines)) == 1
 
-    assert "Domains: central, wide" in provenance
+    assert "Domains: core, finite" in provenance
 
     methodology, builds = provenance.split("Library: llvm-libm", 1)
     assert "Method:" in methodology and "Method:" not in builds
@@ -389,25 +389,25 @@ def test_report_identifies_libraries_with_different_measurement_settings(
     experiment: ExperimentResult,
 ) -> None:
     variant = experiment.results[1]
-    wide = variant["wide"]
+    finite = variant["finite"]
     changed = replace(
-        wide,
-        measurement=replace(wide.measurement, warmup_runs=20),
+        finite,
+        measurement=replace(finite.measurement, warmup_runs=20),
     )
     result = replace(
         experiment,
         results=(
             experiment.results[0],
-            replace(variant, results=(changed, variant["central"])),
+            replace(variant, results=(changed, variant["core"])),
         ),
     )
 
     output = _render(result, show_details=True)
     details = output.split("Configuration and Provenance", 1)[1].split("Library:", 1)[0]
 
-    assert details.count("Domains: central") == 1
+    assert details.count("Domains: core") == 1
 
     original = details.split("Libraries: llvm-libm\n", 1)[1].split("Libraries:", 1)[0]
     variant = details.split("Libraries: variant\n", 1)[1].split("Libraries:", 1)[0]
-    assert "Domains: wide\n" in original and "Warmup runs: 10\n" in original
-    assert "Domains: wide\n" in variant and "Warmup runs: 20\n" in variant
+    assert "Domains: finite\n" in original and "Warmup runs: 10\n" in original
+    assert "Domains: finite\n" in variant and "Warmup runs: 20\n" in variant

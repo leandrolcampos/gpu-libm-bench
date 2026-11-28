@@ -21,4 +21,5 @@ backends:
     bitcode_path: null
 
 functions:
+  exp2f: {}
   expf: {}

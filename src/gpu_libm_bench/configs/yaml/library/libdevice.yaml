@@ -32,4 +32,5 @@ nvvm_reflect:
     value: true
 
 functions:
+  exp2f: {symbol: __nv_exp2f}
   expf: {symbol: __nv_expf}

@@ -23,7 +23,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from gpu_libm_bench.compiler.images import resolve_device_image
 from gpu_libm_bench.compiler.targets import CompilationTarget
 from gpu_libm_bench.devices import (
     DeviceContext,
@@ -43,7 +42,7 @@ def context() -> Iterator[DeviceContext]:
 
 
 @pytest.fixture
-def timer_module(context: DeviceContext) -> DeviceModule:
+def timer_module(context: DeviceContext, cuda_probe_directory) -> DeviceModule:
     device_info = context.device_info
     target = CompilationTarget(
         device_info.backend, "nvptx64-nvidia-cuda", device_info.architecture
@@ -53,8 +52,7 @@ def timer_module(context: DeviceContext) -> DeviceModule:
     if configured is not None:
         path = Path(configured)
     else:
-        image = resolve_device_image("llvm-libm", target=target)
-        path = image.image_path.parent / "tests" / "timer.cubin"
+        path = cuda_probe_directory(target) / "timer.cubin"
 
     return context.load_module(DeviceImage(path, target, "tests", (), None))
 

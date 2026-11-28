@@ -276,12 +276,12 @@ def test_launch_observes_the_latest_host_copy(
 @pytest.mark.parametrize(
     "config",
     [
-        LaunchConfig(grid_dim=(2, 1, 1), block_dim=(32, 1, 1)),
-        LaunchConfig(grid_dim=(2, 2, 1), block_dim=(5, 3, 1)),
-        LaunchConfig(grid_dim=(2, 2, 2), block_dim=(3, 2, 2)),
+        pytest.param(LaunchConfig(grid_dim=(2, 1, 1), block_dim=(32, 1, 1)), id="1d"),
+        pytest.param(LaunchConfig(grid_dim=(2, 2, 1), block_dim=(5, 3, 1)), id="2d"),
+        pytest.param(LaunchConfig(grid_dim=(2, 2, 2), block_dim=(3, 2, 2)), id="3d"),
     ],
 )
-def test_expf_evaluation_writes_only_the_requested_output_range(
+def test_evaluation_writes_only_the_requested_output_range(
     context: DeviceContext, image: DeviceImage, spec: KernelSpec, config: LaunchConfig
 ) -> None:
     count = prod(config.grid_dim) * prod(config.block_dim) - 7

@@ -102,7 +102,7 @@ def experiment_result(config: ExperimentConfig) -> ExperimentResult:
     )
     measurement = latency.LatencyMeasurement(
         inputs=inputs.InputBatch(
-            "central", {"x": np.ones(config.metric.sample.size, dtype=np.float32)}
+            "core", {"x": np.ones(config.metric.sample.size, dtype=np.float32)}
         ),
         elapsed_ticks=np.full(
             config.metric.sample.size,
@@ -249,7 +249,7 @@ def test_experiment_result_rejects_inconsistent_metadata_and_measurements(
     if mismatch == "backend":
         changes["device_info"] = replace(experiment_result.device_info, backend="hip")
     elif mismatch in ("measurement_device", "unknown_domain"):
-        result = library["central"]
+        result = library["core"]
         measurement = result.measurement
 
         if mismatch == "measurement_device":
@@ -295,10 +295,10 @@ def test_latency_results_reject_duplicate_measurement_domains(
     experiment_result: ExperimentResult,
 ) -> None:
     library = experiment_result.results[0]
-    central = library["central"]
+    core = library["core"]
 
     with pytest.raises(ValueError, match="at most one result per domain"):
-        replace(library, results=(central, central))
+        replace(library, results=(core, core))
 
 
 def test_latency_libraries_require_matching_domains(
@@ -354,8 +354,8 @@ def test_run_samples_inputs_within_each_domain_bounds(
         function=replace(
             config.function,
             domains={
-                **config.function.domains,
-                "wide": DomainConfig(
+                "core": config.function.domains["core"],
+                "shifted": DomainConfig(
                     generator=RandomGeneratorConfig(
                         name="random",
                         arguments={
@@ -371,7 +371,7 @@ def test_run_samples_inputs_within_each_domain_bounds(
     result = Experiment(config).run()
     batches = [item.measurement.inputs for item in result.results[0].results]
 
-    assert [batch.domain for batch in batches] == ["central", "wide"]
+    assert [batch.domain for batch in batches] == ["core", "shifted"]
 
     for batch in batches:
         assert set(batch.arguments) == {"x"}
@@ -388,7 +388,7 @@ def test_run_samples_inputs_within_each_domain_bounds(
         assert np.all(input_values <= bounds["high"])
 
 
-@pytest.mark.parametrize("domains", [None, ["wide"], ["wide", "central"]])
+@pytest.mark.parametrize("domains", [None, ["finite"], ["finite", "core"]])
 def test_selected_domain_inputs_are_reproducible(
     config: ExperimentConfig, domains: list[str] | None, execution
 ) -> None:
@@ -428,8 +428,8 @@ def test_identical_domains_use_distinct_streams(
         function=replace(
             config.function,
             domains={
-                "left": config.function.domains["central"],
-                "right": config.function.domains["central"],
+                "left": config.function.domains["core"],
+                "right": config.function.domains["core"],
             },
         ),
     )
@@ -569,8 +569,8 @@ def test_run_measures_each_library_with_the_same_domain_inputs(
 
     first = [call.args[0] for call in first_benchmark.measure.call_args_list]
     second = [call.args[0] for call in second_benchmark.measure.call_args_list]
-    assert [batch.domain for batch in first] == ["central", "wide"]
-    assert [batch.domain for batch in second] == ["central", "wide"]
+    assert [batch.domain for batch in first] == list(config.function.domains)
+    assert [batch.domain for batch in second] == list(config.function.domains)
 
     for left, right in zip(first, second, strict=True):
         for name in left.arguments:
@@ -633,7 +633,7 @@ def test_throughput_selects_a_complete_search_winner_and_confirms_its_rate(
                 "function=expf",
                 "metric=throughput",
                 "backend=cuda",
-                "run.domains=[central]",
+                "run.domains=[core]",
                 "metric.sample.size=2",
                 "metric.pass_count=1",
                 "metric.search.max_candidates=4",
@@ -748,7 +748,7 @@ def test_throughput_selects_a_complete_search_winner_and_confirms_its_rate(
     for _, batches in first_library[1:4]:
         np.testing.assert_array_equal(batches, first_library[0][1])
     for library in libraries:
-        result = library["central"]
+        result = library["core"]
         assert result.search_winner is not None
         assert (
             result.search_winner.measurement.launch.request.unroll_factor

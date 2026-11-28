@@ -141,9 +141,9 @@ def test_measure_retries_throttled_batches_and_analyze_uses_accepted_gpu_time(
     ]
     first = np.ones(1024, dtype=np.float32)
     second = np.full(1024, 2, dtype=np.float32)
-    batches = [InputBatch("central", {"x": array}) for array in (first, second)]
+    batches = [InputBatch("core", {"x": array}) for array in (first, second)]
 
-    measurement = benchmark.measure("central", batches)
+    measurement = benchmark.measure("core", batches)
 
     context.launch.assert_called_once()
     copies = [transfer.args[1] for transfer in context.copy_to_device.call_args_list]
@@ -196,8 +196,8 @@ def test_measure_keeps_partial_sample_and_analyze_rejects_it_on_timeout(
         return KernelProfile(duration_ms=1)
 
     context.launch_and_profile.side_effect = profile
-    batch = InputBatch("central", {"x": np.zeros(1024, dtype=np.float32)})
-    measurement = benchmark.measure("central", (batch, batch))
+    batch = InputBatch("core", {"x": np.zeros(1024, dtype=np.float32)})
+    measurement = benchmark.measure("core", (batch, batch))
 
     assert measurement.timed_out
     assert measurement.accepted_count == 1

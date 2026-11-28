@@ -15,8 +15,10 @@
 # ===----------------------------------------------------------------------=== #
 
 defaults:
-  - /schema/input_generator@domains.central.generator: random
-  - /schema/input_generator@domains.wide.generator: random
+  - /schema/input_generator@domains.core.generator: random
+  - /schema/input_generator@domains.finite.generator: random
+  - /schema/input_generator@domains.near_underflow.generator: random
+  - /schema/input_generator@domains.near_overflow.generator: random
   - _self_
 
 name: expf
@@ -29,7 +31,7 @@ signature:
       role: input
 
 domains:
-  central:
+  core:
     generator:
       name: random
       arguments:
@@ -37,11 +39,27 @@ domains:
           distribution: uniform
           low: -10.0
           high: 10.0
-  wide:
+  finite:
     generator:
       name: random
       arguments:
         x:
           distribution: uniform
-          low: -80.0
-          high: 80.0
+          low: -103.0
+          high: 88.0
+  near_underflow:
+    generator:
+      name: random
+      arguments:
+        x:
+          distribution: uniform
+          low: -105.0
+          high: -103.0
+  near_overflow:
+    generator:
+      name: random
+      arguments:
+        x:
+          distribution: uniform
+          low: 87.0
+          high: 90.0

@@ -116,7 +116,7 @@ def test_cli_runs_and_reports_experiment(
             *(["--details"] if show_details else []),
             "metric.sample.size=16",
             "metric.sample.timeout_s=25.0",
-            "run.domains=[wide,central]",
+            "run.domains=[finite,core]",
         ],
     )
 
@@ -127,7 +127,7 @@ def test_cli_runs_and_reports_experiment(
     assert config.function.name == "expf"
     assert config.metric.sample.size == 16
     assert config.metric.sample.timeout_s == 25.0
-    assert config.run.domains == ["wide", "central"]
+    assert config.run.domains == ["finite", "core"]
 
     experiment.run.assert_called_once_with()
     report.assert_called_once_with(

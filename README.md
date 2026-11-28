@@ -5,7 +5,7 @@ GPU Libm Bench is a benchmarking framework for evaluating GPU math libraries acr
 > [!WARNING]
 > This project is being developed as part of PhD research and is still at an early stage. Its interfaces, supported configurations, and benchmarking methodologies are subject to change.
 
-The current implementation measures latency and throughput of `expf` on NVIDIA GPUs using `llvm-libm` from LLVM-libc and `libdevice` from the CUDA Toolkit.
+The current implementation measures latency and throughput of `exp2f` and `expf` on NVIDIA GPUs using `llvm-libm` from LLVM-libc and `libdevice` from the CUDA Toolkit.
 
 ## Environment Setup
 
@@ -23,26 +23,34 @@ pixi install -e native
 
 ## Usage
 
-Run benchmarks from the repository root, selecting the function, metric, and backend:
+Measure latency and throughput from the repository root. This example runs CUDA libdevice's `exp2f` with flush-to-zero (FTZ) enabled on the `core` domain (`uniform(-10, 10)`):
 
 ```bash
-pixi run -e native gpu-libm-bench --details function=expf metric=latency backend=cuda
+for metric in latency throughput; do
+  pixi run -e native gpu-libm-bench --details \
+    function=exp2f \
+    metric="$metric" \
+    backend=cuda \
+    'run.libraries=[libdevice]' \
+    'run.domains=[core]' \
+    libraries.libdevice.nvvm_reflect.cuda-ftz.value=true
+done
 ```
 
-The command builds the required native backend and device images as needed, then runs the benchmark. `--details` adds experiment configuration and provenance to the report.
+The command builds the backend and device images as needed. Omit `run.libraries` or `run.domains` to run all available libraries or domains. `--details` prints configuration and build provenance.
 
-By default, the benchmark runs all available libraries that provide the selected function. To run only `libdevice`, for instance, add `run.libraries=[libdevice]`.
+### RTX 5070 results
 
-Use `metric=throughput` to measure throughput in Gcall/s.
+With CUDA Toolkit 13.4.92 and FTZ enabled, libdevice's `exp2f` compiles to a single `MUFU.EX2` instruction on this GPU (`sm_120`, 48 SMs). Reference values are evaluated at each run's mean SM clock (duration-weighted for throughput).
 
-The following latency results (in ns/call) come from separate runs on an NVIDIA GeForce RTX 5070.
+| Metric | Mean SM clock | Measured | Reference |
+| ------ | ------------: | -------: | --------: |
+| Latency | 2.865861 GHz | 6.2819 ns/call | ≈6.3 ns/call |
+| Throughput | 2.854875 GHz | 2,151.2 Gcall/s | 2,192.5 Gcall/s |
 
-| Domain | Input distribution | Library | Mean | StDev | Min | Max | Sample size |
-| ------ | ------------------ | ------- | ---: | ----: | --: | --: | ----------: |
-| central | uniform(-10, 10) | llvm-libm | 50.011 | 0.1092 | 49.941 | 50.195 | 8192 |
-| central | uniform(-10, 10) | libdevice | 18.058 | 0.0010558 | 18.055 | 18.059 | 8192 |
-| wide | uniform(-80, 80) | llvm-libm | 50.192 | 0.0013257 | 50.188 | 50.195 | 8192 |
-| wide | uniform(-80, 80) | libdevice | 18.058 | 0.0013526 | 18.055 | 18.059 | 8192 |
+Measured latency (with dependency-chain overhead subtracted) corresponds to 18.003 cycles/call, consistent with the ≈18 cycles/call (`18 ÷ 2.865861 GHz ≈ 6.3 ns/call`) reported for `MUFU.EX2` in a [GB202 microbenchmark (§5.2.5)](https://zartbot.github.io/micro_arch/nvidia/sm_120/05_instruction_level_characterization.html#525-sfu-transcendental-functions-p2-pipe).
+
+Throughput, including input loads and output checksums, reached 98.1% of the `16 results/cycle/SM` peak (`16 × 48 SMs × 2.854875 GHz = 2,192.5 Gcall/s`) for the operation implemented here by `MUFU.EX2`, as listed in the [NVIDIA CUDA Best Practices Guide, Arithmetic Instructions](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/#arithmetic-instructions).
 
 ## Contributing
 

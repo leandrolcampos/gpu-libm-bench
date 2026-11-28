@@ -86,7 +86,7 @@ def module(context: DeviceContext) -> DeviceModule:
 
 
 @pytest.fixture
-def latency_module(context: DeviceContext) -> DeviceModule:
+def latency_module(context: DeviceContext, cuda_probe_directory) -> DeviceModule:
     device_info = context.device_info
     target = CompilationTarget("cuda", "nvptx64-nvidia-cuda", device_info.architecture)
 
@@ -94,8 +94,7 @@ def latency_module(context: DeviceContext) -> DeviceModule:
     if configured is not None:
         path = Path(configured)
     else:
-        image = resolve_device_image("llvm-libm", target=target)
-        path = image.image_path.parent / "tests" / "latency.cubin"
+        path = cuda_probe_directory(target) / "latency.cubin"
 
     return context.load_module(DeviceImage(path, target, "tests", (), None))
 
@@ -155,7 +154,7 @@ def test_latency_benchmark_preserves_evaluation_results(
         observed.append(value[0])
 
     monkeypatch.setattr(context, "launch", record_result)
-    benchmark.measure(inputs.InputBatch("central", {"x": source}))
+    benchmark.measure(inputs.InputBatch("core", {"x": source}))
 
     expected_results = np.concatenate((expected[:3], expected))
     np.testing.assert_array_equal(observed, expected_results.view(np.uint32))
