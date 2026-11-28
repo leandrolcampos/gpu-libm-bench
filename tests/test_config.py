@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Test loading and validation of build and experiment configurations."""
+"""Tests for loading and validation of build and experiment configurations."""
 
 from dataclasses import dataclass
 

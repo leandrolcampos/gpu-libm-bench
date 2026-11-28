@@ -130,7 +130,7 @@ class ThroughputConfig(MetricConfig):
 
 
 # ===----------------------------------------------------------------------=== #
-# Backends and libraries
+# Backends, toolchains, and libraries
 # ===----------------------------------------------------------------------=== #
 
 

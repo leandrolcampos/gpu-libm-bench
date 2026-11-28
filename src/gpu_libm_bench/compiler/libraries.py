@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Resolve math libraries for a compilation target."""
+"""Math library resolution across compilation targets."""
 
 import re
 from dataclasses import dataclass

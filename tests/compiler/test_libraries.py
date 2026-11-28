@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Test math library resolution for compilation targets."""
+"""Tests for math library resolution across compilation targets."""
 
 from pathlib import Path
 
