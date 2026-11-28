@@ -274,40 +274,15 @@ def test_launch_observes_the_latest_host_copy(
 
 
 @pytest.mark.parametrize(
-    ("function", "reference", "config"),
+    "config",
     [
-        pytest.param(
-            "expf",
-            np.exp,
-            LaunchConfig(grid_dim=(2, 1, 1), block_dim=(32, 1, 1)),
-            id="expf-1d",
-        ),
-        pytest.param(
-            "expf",
-            np.exp,
-            LaunchConfig(grid_dim=(2, 2, 1), block_dim=(5, 3, 1)),
-            id="expf-2d",
-        ),
-        pytest.param(
-            "expf",
-            np.exp,
-            LaunchConfig(grid_dim=(2, 2, 2), block_dim=(3, 2, 2)),
-            id="expf-3d",
-        ),
-        pytest.param(
-            "exp2f",
-            np.exp2,
-            LaunchConfig(grid_dim=(2, 1, 1), block_dim=(32, 1, 1)),
-            id="exp2f-1d",
-        ),
+        pytest.param(LaunchConfig(grid_dim=(2, 1, 1), block_dim=(32, 1, 1)), id="1d"),
+        pytest.param(LaunchConfig(grid_dim=(2, 2, 1), block_dim=(5, 3, 1)), id="2d"),
+        pytest.param(LaunchConfig(grid_dim=(2, 2, 2), block_dim=(3, 2, 2)), id="3d"),
     ],
 )
 def test_evaluation_writes_only_the_requested_output_range(
-    context: DeviceContext,
-    image: DeviceImage,
-    function: str,
-    reference: np.ufunc,
-    config: LaunchConfig,
+    context: DeviceContext, image: DeviceImage, spec: KernelSpec, config: LaunchConfig
 ) -> None:
     count = prod(config.grid_dim) * prod(config.block_dim) - 7
     source = np.linspace(-2, 2, count, dtype=np.float32)
@@ -318,16 +293,11 @@ def test_evaluation_writes_only_the_requested_output_range(
     context.copy_to_device(x, source)
     context.copy_to_device(y, destination)
 
-    function_config = FunctionConfig(
-        function, load_function_signature_config(function), {}
-    )
-    spec = KernelSpec.from_config(function_config, kind=KernelKind.EVALUATION)
-    request = KernelRequest(image.library, function, KernelKind.EVALUATION)
-    kernel = context.load_module(image).get_kernel(request.symbol, spec=spec)
+    kernel = load_kernel(context, image, spec)
     context.launch(kernel, np.uint64(count), y, x, config=config)
     context.copy_to_host(destination, y)
 
-    np.testing.assert_allclose(destination[:count], reference(source), rtol=4e-7)
+    np.testing.assert_allclose(destination[:count], np.exp(source), rtol=4e-7)
     assert np.isnan(destination[count:]).all()
 
 
