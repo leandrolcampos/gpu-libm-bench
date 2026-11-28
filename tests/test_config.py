@@ -113,6 +113,7 @@ def test_other_metrics_use_their_own_schema() -> None:
 
 
 def test_nvvm_reflect_accepts_hydra_overrides() -> None:
+    register_config_schema()
     with initialize_config_module(config_module="gpu_libm_bench.configs.yaml"):
         config = compose(
             config_name="build_config",
@@ -133,6 +134,13 @@ def test_build_configuration_allows_no_library(build_config: DictConfig) -> None
     assert validate_build_config(build_config).library is None
 
 
+@pytest.mark.parametrize("field", ["backend.name", "library.name"])
+def test_build_rejects_empty_names(build_config: DictConfig, field: str) -> None:
+    OmegaConf.update(build_config, field, " ")
+    with pytest.raises(ValueError, match=f"{field} must not be empty"):
+        validate_build_config(build_config)
+
+
 @pytest.mark.parametrize("symbol", ["", " "])
 def test_library_function_rejects_an_empty_symbol(
     build_config: DictConfig, symbol: str
@@ -140,13 +148,6 @@ def test_library_function_rejects_an_empty_symbol(
     build_config.library.functions.expf.symbol = symbol
 
     with pytest.raises(ValueError, match="function 'expf'.*symbol must not be empty"):
-        validate_build_config(build_config)
-
-
-@pytest.mark.parametrize("field", ["backend.name", "library.name"])
-def test_build_rejects_empty_names(build_config: DictConfig, field: str) -> None:
-    OmegaConf.update(build_config, field, " ")
-    with pytest.raises(ValueError, match=f"{field} must not be empty"):
         validate_build_config(build_config)
 
 
@@ -242,15 +243,6 @@ def test_library_catalog_names_must_be_consistent(
         validate_experiment_config(experiment_config)
 
 
-@pytest.mark.parametrize("selection", [[], ["missing"], ["llvm-libm", "llvm-libm"]])
-def test_invalid_library_selection(
-    experiment_config: DictConfig, selection: list[str]
-) -> None:
-    experiment_config.run.libraries = selection
-    with pytest.raises(ValueError, match="run.libraries"):
-        validate_experiment_config(experiment_config)
-
-
 def test_library_availability_is_not_checked_during_config_validation(
     experiment_config: DictConfig,
 ) -> None:
@@ -259,3 +251,12 @@ def test_library_availability_is_not_checked_during_config_validation(
     config = validate_experiment_config(experiment_config)
 
     assert config.libraries["llvm-libm"].backends == {}
+
+
+@pytest.mark.parametrize("selection", [[], ["missing"], ["llvm-libm", "llvm-libm"]])
+def test_invalid_library_selection(
+    experiment_config: DictConfig, selection: list[str]
+) -> None:
+    experiment_config.run.libraries = selection
+    with pytest.raises(ValueError, match="run.libraries"):
+        validate_experiment_config(experiment_config)
