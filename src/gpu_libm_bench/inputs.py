@@ -45,11 +45,20 @@ _INPUT_DTYPES: dict[str, FloatType] = {
 @dataclass(frozen=True, slots=True)
 class InputBatch:
     domain: str
-    arguments: dict[str, NDArray[Scalar]]
+    inputs: dict[str, NDArray[Scalar]]
 
     @property
     def size(self) -> int:
-        return len(next(iter(self.arguments.values())))
+        return len(next(iter(self.inputs.values())))
+
+    def __getitem__(self, key: slice) -> "InputBatch":
+        if not isinstance(key, slice):
+            raise TypeError("InputBatch indices must be slices")
+
+        return InputBatch(
+            domain=self.domain,
+            inputs={name: values[key] for name, values in self.inputs.items()},
+        )
 
 
 class InputGenerator(ABC):
@@ -69,11 +78,16 @@ class InputGenerator(ABC):
     @abstractmethod
     def batches(
         self,
-        batch_size: int | None = None,
+        batch_size: int,
         *,
-        batch_count: int | None = None,
-        drop_remainder: bool = False,
+        num_batches: int | None = None,
     ) -> Iterator[InputBatch]: ...
+
+    def batch(self, batch_size: int) -> InputBatch:
+        return next(self.batches(batch_size, num_batches=1))
+
+    @abstractmethod
+    def spawn(self, count: int) -> tuple["InputGenerator", ...]: ...
 
 
 class RandomGenerator(InputGenerator):
@@ -81,24 +95,23 @@ class RandomGenerator(InputGenerator):
         self,
         distributions: Mapping[str, Distribution[Scalar]],
         *,
-        sample_size: int | None,
         domain: str,
         rng: np.random.Generator,
     ) -> None:
         if not distributions:
             raise ValueError("at least one input distribution is required")
 
-        if sample_size is not None:
-            sample_size = _normalize_positive_integer(sample_size, "sample_size")
-
         if not isinstance(rng, np.random.Generator):
             raise TypeError("rng must be a NumPy Generator")
 
-        self._distributions = dict(distributions)
-        names = sorted(self._distributions)
-        self._rngs = dict(zip(names, rng.spawn(len(names)), strict=True))
-        self._sample_size = sample_size
         self._domain = domain
+        self._distributions = dict(distributions)
+
+        self._rng = deepcopy(rng)
+        input_names = sorted(self._distributions)
+        self._input_rngs = dict(
+            zip(input_names, rng.spawn(len(input_names)), strict=True)
+        )
 
     @staticmethod
     def from_config(
@@ -109,7 +122,7 @@ class RandomGenerator(InputGenerator):
         if not isinstance(config, RandomGeneratorConfig):
             raise ValueError("random input generation requires RandomGeneratorConfig")
 
-        distributions = _distributions_from_config(signature, config.arguments)
+        distributions = _distributions_from_config(signature, config.inputs)
         return RandomGenerator(distributions, **kwargs)
 
     def __str__(self) -> str:
@@ -120,37 +133,36 @@ class RandomGenerator(InputGenerator):
 
     def batches(
         self,
-        batch_size: int | None = None,
+        batch_size: int,
         *,
-        batch_count: int | None = None,
-        drop_remainder: bool = False,
+        num_batches: int | None = None,
     ) -> Iterator[InputBatch]:
-        batch_size = (
-            1
-            if batch_size is None
-            else _normalize_positive_integer(batch_size, "batch_size")
+        batch_size = _normalize_positive_integer(batch_size, "batch_size")
+        if num_batches is not None:
+            num_batches = _normalize_positive_integer(num_batches, "num_batches")
+        return self._generate_batches(batch_size, num_batches)
+
+    def spawn(self, count: int) -> tuple["RandomGenerator", ...]:
+        count = _normalize_positive_integer(count, "count")
+        return tuple(
+            RandomGenerator(self._distributions, domain=self._domain, rng=child_rng)
+            for child_rng in deepcopy(self._rng).spawn(count)
         )
-        sample_size = self._sample_size
-        if batch_count is not None:
-            sample_size = batch_size * _normalize_positive_integer(
-                batch_count, "batch_count"
-            )
-        if sample_size is None:
-            raise ValueError("batch_count is required when sample_size is unspecified")
 
-        rngs = deepcopy(self._rngs)
-        for start in range(0, sample_size, batch_size):
-            size = min(batch_size, sample_size - start)
-            if drop_remainder and size < batch_size:
-                return
-
+    def _generate_batches(
+        self, batch_size: int, num_batches: int | None
+    ) -> Iterator[InputBatch]:
+        input_rngs = deepcopy(self._input_rngs)
+        produced = 0
+        while num_batches is None or produced < num_batches:
             yield InputBatch(
                 domain=self._domain,
-                arguments={
-                    name: distribution(rngs[name], size)
+                inputs={
+                    name: distribution(input_rngs[name], batch_size)
                     for name, distribution in self._distributions.items()
                 },
             )
+            produced += 1
 
 
 def _distributions_from_config(
@@ -166,8 +178,7 @@ def _distributions_from_config(
             dtype = _INPUT_DTYPES[argument.type]
         except KeyError as error:
             raise ValueError(
-                f"unsupported input type {argument.type!r} "
-                f"for argument {argument.name!r}"
+                f"unsupported input type {argument.type!r} for input {argument.name!r}"
             ) from error
 
         try:
@@ -175,7 +186,7 @@ def _distributions_from_config(
                 parameters[argument.name], dtype=dtype
             )
         except (TypeError, ValueError) as error:
-            raise ValueError(f"argument {argument.name!r}: {error}") from error
+            raise ValueError(f"input {argument.name!r}: {error}") from error
 
     return distributions
 

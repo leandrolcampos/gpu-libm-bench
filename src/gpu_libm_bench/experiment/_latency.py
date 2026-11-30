@@ -103,7 +103,7 @@ def run(
     context: DeviceContext,
     function: FunctionConfig,
     image_build_infos: Sequence[DeviceImageBuildInfo],
-    input_generators: Sequence[inputs.InputGenerator],
+    input_generators: Mapping[str, inputs.InputGenerator],
     *,
     sample_size: int,
     timeout_s: float,
@@ -145,15 +145,14 @@ def run(
             measurements = tuple(
                 analyze(
                     benchmark.measure(
-                        batch,
+                        generator.batch(sample_size),
                         record_clocks=should_discount_chain_cost
                         and chain_cost.cycles_per_call is not None,
                     ),
                     chain_cost=chain_cost,
                     should_discount_chain_cost=should_discount_chain_cost,
                 )
-                for generator in input_generators
-                for batch in generator.batches(batch_size=sample_size)
+                for generator in input_generators.values()
             )
         except TimeoutError as error:
             raise TimeoutError(f"{function.name} ({image.library}): {error}") from error

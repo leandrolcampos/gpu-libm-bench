@@ -28,9 +28,10 @@
 namespace gpu_libm_bench {
 
 template <auto Function, typename OutputType, typename... InputTypes>
-void evaluate(uint64_t Count, OutputType *Output, const InputTypes *...Inputs) {
+void evaluate(uint64_t BatchSize, OutputType *Output,
+              const InputTypes *...Inputs) {
   uint64_t Index = gpu::globalThreadId();
-  if (Index < Count)
+  if (Index < BatchSize)
     Output[Index] = Function(Inputs[Index]...);
 }
 

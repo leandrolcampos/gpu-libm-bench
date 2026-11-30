@@ -220,21 +220,23 @@ def test_signature_requires_an_input_argument(experiment_config: DictConfig) -> 
     ("names", "valid"),
     [([], False), (["x", "out"], False), (["x"], True)],
 )
-def test_domain_arguments_must_match_only_signature_inputs(
+def test_domain_inputs_must_match_only_signature_inputs(
     experiment_config: DictConfig, names: list[str], valid: bool
 ) -> None:
     experiment_config.function.signature.arguments.append(
         ArgumentConfig(name="out", type="float*", role="output")
     )
 
-    experiment_config.function.domains.finite.generator.arguments = {
+    experiment_config.function.domains.finite.generator.inputs = {
         name: {"distribution": "uniform", "low": -1, "high": 1} for name in names
     }
 
     if valid:
         validate_experiment_config(experiment_config)
     else:
-        with pytest.raises(ValueError, match="domain 'finite'.*input signature"):
+        with pytest.raises(
+            ValueError, match="domain 'finite'.*signature input arguments"
+        ):
             validate_experiment_config(experiment_config)
 
 
@@ -269,18 +271,17 @@ def test_function_catalog_generates_inputs_for_every_domain(function_name: str) 
         generator = InputGenerator.from_config(
             domain.generator,
             function.signature,
-            sample_size=batch_size,
             domain=name,
             rng=np.random.default_rng(42),
         )
-        (batch,) = generator.batches(batch_size)
+        batch = generator.batch(batch_size)
         assert batch.domain == name
         assert {
-            argument: values.dtype for argument, values in batch.arguments.items()
+            input_name: values.dtype for input_name, values in batch.inputs.items()
         } == expected_dtypes, name
-        assert all(
-            values.shape == (batch_size,) for values in batch.arguments.values()
-        ), name
+        assert all(values.shape == (batch_size,) for values in batch.inputs.values()), (
+            name
+        )
 
 
 def test_library_catalog_names_must_be_consistent(

@@ -71,7 +71,7 @@ def test_throughput_preserves_all_arguments_for_scalar_signatures(
         (
             KernelArgument("pass_count", "uint32", False),
             KernelArgument("mask", "uint32", False),
-            KernelArgument("count", "uint64", False),
+            KernelArgument("batch_size", "uint64", False),
             KernelArgument("checksums", checksum.dtype.name, True),
             KernelArgument("observed_inputs", "uint64", True),
             KernelArgument("observed_count", "uint64", True),

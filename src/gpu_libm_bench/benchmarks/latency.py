@@ -231,7 +231,7 @@ class LatencyBenchmark:
         require_clock: bool = False,
     ) -> NDArray[np.uint64]:
         input_arrays = tuple(
-            batch.arguments[input_argument.name]
+            batch.inputs[input_argument.name]
             for input_argument in self._input_arguments
         )
 
@@ -304,14 +304,14 @@ class LatencyBenchmark:
         return elapsed_ticks
 
     def _snapshot_batch(self, batch: inputs.InputBatch) -> inputs.InputBatch:
-        if set(batch.arguments) != {
+        if set(batch.inputs) != {
             input_argument.name for input_argument in self._input_arguments
         }:
             raise ValueError("latency inputs must match the kernel input arguments")
 
         size: int | None = None
         for input_argument in self._input_arguments:
-            source = batch.arguments[input_argument.name]
+            source = batch.inputs[input_argument.name]
             label = f"latency input {input_argument.name!r}"
 
             if not isinstance(source, np.ndarray):
@@ -328,7 +328,7 @@ class LatencyBenchmark:
         return inputs.InputBatch(
             batch.domain,
             {
-                input_argument.name: batch.arguments[input_argument.name].copy()
+                input_argument.name: batch.inputs[input_argument.name].copy()
                 for input_argument in self._input_arguments
             },
         )

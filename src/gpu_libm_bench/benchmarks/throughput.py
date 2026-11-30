@@ -46,7 +46,7 @@ from ._throttle import recovery_delay_s
 _THROUGHPUT_PREFIX_ARGUMENTS = (
     ("pass_count", False, "uint32"),
     ("mask", False, "uint32"),
-    ("count", False, "uint64"),
+    ("batch_size", False, "uint64"),
     ("checksums", True, None),
 )
 
@@ -207,7 +207,7 @@ class ThroughputBenchmark:
         arguments: tuple[DeviceBuffer[Any] | Scalar, ...] = (
             self._pass_count,
             throughput_dtypes["mask"].type(0),
-            throughput_dtypes["count"].type(launch.batch_size),
+            throughput_dtypes["batch_size"].type(launch.batch_size),
             buffers.checksums,
             *buffers.inputs,
         )
@@ -316,15 +316,15 @@ class ThroughputBenchmark:
                 f"expected batch for domain {domain!r}, got {batch.domain!r}"
             )
         expected_names = {argument.name for argument in self._input_arguments}
-        if batch.arguments.keys() != expected_names:
+        if batch.inputs.keys() != expected_names:
             raise ValueError(
                 f"expected input arguments {sorted(expected_names)} for domain "
-                f"{domain!r}, got {sorted(batch.arguments)}"
+                f"{domain!r}, got {sorted(batch.inputs)}"
             )
 
         arrays = []
         for argument in self._input_arguments:
-            source = batch.arguments[argument.name]
+            source = batch.inputs[argument.name]
             label = f"throughput input {argument.name!r}"
             if not isinstance(source, np.ndarray):
                 raise TypeError(

@@ -54,7 +54,7 @@ class InputGeneratorConfig:
 
 @dataclass
 class RandomGeneratorConfig(InputGeneratorConfig):
-    arguments: dict[str, DistributionConfig]
+    inputs: dict[str, DistributionConfig]
 
 
 @dataclass
@@ -84,6 +84,27 @@ class MetricConfig:
 class SampleConfig:
     size: int
     timeout_s: float
+
+
+@dataclass
+class SamplingConfig:
+    min_observations: int
+    max_observations: int
+    confidence_level: float
+    max_relative_error: float
+
+
+@dataclass
+class StationarityConfig:
+    enabled: bool
+    confidence_level: float
+    relative_tolerance: float
+
+
+@dataclass
+class WarmupConfig:
+    initial_launches: int
+    between_kernel_launches: int
 
 
 @dataclass
@@ -371,8 +392,8 @@ def _validate_function_inputs(
         generator = function.domains[name].generator
         if (
             isinstance(generator, RandomGeneratorConfig)
-            and set(generator.arguments) != inputs
+            and set(generator.inputs) != inputs
         ):
             raise ValueError(
-                f"domain {name!r} arguments must match the input signature"
+                f"domain {name!r} inputs must match the signature input arguments"
             )

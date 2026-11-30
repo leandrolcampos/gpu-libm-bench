@@ -328,7 +328,9 @@ def test_latency_libraries_require_matching_domains(
 # Input generation
 
 
-def test_throughput_requires_at_least_two_confirmation_generators() -> None:
+def test_throughput_requires_at_least_two_confirmation_generators(
+    execution,
+) -> None:
     register_config_schema()
     with initialize_config_module(config_module="gpu_libm_bench.configs.yaml"):
         composed = compose(
@@ -343,7 +345,43 @@ def test_throughput_requires_at_least_two_confirmation_generators() -> None:
 
     config = validate_experiment_config(composed)
     with pytest.raises(ValueError, match=r"metric\.confirmation\.repetitions must"):
-        Experiment(config)
+        Experiment(config).run()
+
+
+def test_experiment_init_is_metric_agnostic_and_canonicalizes_domain_streams() -> None:
+    register_config_schema()
+    with initialize_config_module(config_module="gpu_libm_bench.configs.yaml"):
+        latency_config = validate_experiment_config(
+            compose(
+                config_name="experiment_config",
+                overrides=[
+                    "function=expf",
+                    "metric=latency",
+                    "backend=cuda",
+                    "run.domains=[finite,core]",
+                ],
+            )
+        )
+        throughput_config = validate_experiment_config(
+            compose(
+                config_name="experiment_config",
+                overrides=[
+                    "function=expf",
+                    "metric=throughput",
+                    "backend=cuda",
+                    "run.domains=[core,finite]",
+                ],
+            )
+        )
+
+    latency_experiment = Experiment(latency_config)
+    throughput_experiment = Experiment(throughput_config)
+
+    for domain in ("core", "finite"):
+        np.testing.assert_array_equal(
+            latency_experiment._input_generators[domain].batch(16).inputs["x"],
+            throughput_experiment._input_generators[domain].batch(16).inputs["x"],
+        )
 
 
 def test_run_samples_inputs_within_each_domain_bounds(
@@ -358,7 +396,7 @@ def test_run_samples_inputs_within_each_domain_bounds(
                 "shifted": DomainConfig(
                     generator=RandomGeneratorConfig(
                         name="random",
-                        arguments={
+                        inputs={
                             "x": {"distribution": "uniform", "low": 20, "high": 30}
                         },
                     )
@@ -374,12 +412,12 @@ def test_run_samples_inputs_within_each_domain_bounds(
     assert [batch.domain for batch in batches] == ["core", "shifted"]
 
     for batch in batches:
-        assert set(batch.arguments) == {"x"}
-        input_values = batch.arguments["x"]
+        assert set(batch.inputs) == {"x"}
+        input_values = batch.inputs["x"]
 
         generator = config.function.domains[batch.domain].generator
         assert isinstance(generator, RandomGeneratorConfig)
-        bounds = generator.arguments["x"]
+        bounds = generator.inputs["x"]
 
         assert input_values.dtype == np.dtype(np.float32)
         assert input_values.shape == (config.metric.sample.size,)
@@ -406,8 +444,8 @@ def test_selected_domain_inputs_are_reproducible(
     for repeated in (experiment.run(), Experiment(config).run()):
         for domain, result in repeated.results[0].items():
             np.testing.assert_array_equal(
-                result.measurement.inputs.arguments["x"].view(np.uint32),
-                first[domain].measurement.inputs.arguments["x"].view(np.uint32),
+                result.measurement.inputs.inputs["x"].view(np.uint32),
+                first[domain].measurement.inputs.inputs["x"].view(np.uint32),
             )
 
     changed_seed = replace(config, run=replace(config.run, seed=123))
@@ -415,8 +453,8 @@ def test_selected_domain_inputs_are_reproducible(
     domain = next(iter(first))
 
     assert not np.array_equal(
-        changed[domain].measurement.inputs.arguments["x"],
-        first[domain].measurement.inputs.arguments["x"],
+        changed[domain].measurement.inputs.inputs["x"],
+        first[domain].measurement.inputs.inputs["x"],
     )
 
 
@@ -436,8 +474,8 @@ def test_identical_domains_use_distinct_streams(
     results = Experiment(paired).run().results[0]
 
     assert not np.array_equal(
-        results["left"].measurement.inputs.arguments["x"],
-        results["right"].measurement.inputs.arguments["x"],
+        results["left"].measurement.inputs.inputs["x"],
+        results["right"].measurement.inputs.inputs["x"],
     )
 
 
@@ -456,8 +494,8 @@ with initialize_config_module(config_module="gpu_libm_bench.configs.yaml"):
 generator = next(
     iter(Experiment(validate_experiment_config(config))._input_generators.values())
 )
-batch = next(generator.batches(batch_size=32))
-print(batch.arguments["x"].tobytes().hex())
+batch = generator.batch(32)
+print(batch.inputs["x"].tobytes().hex())
 """
     outputs = []
     for _ in range(2):
@@ -573,8 +611,8 @@ def test_run_measures_each_library_with_the_same_domain_inputs(
     assert [batch.domain for batch in second] == list(config.function.domains)
 
     for left, right in zip(first, second, strict=True):
-        for name in left.arguments:
-            np.testing.assert_array_equal(left.arguments[name], right.arguments[name])
+        for name in left.inputs:
+            np.testing.assert_array_equal(left.inputs[name], right.inputs[name])
 
     assert result.device_info == context.device_info
     assert result.config.backend.architecture == "sm_120"
@@ -706,7 +744,7 @@ def test_throughput_selects_a_complete_search_winner_and_confirms_its_rate(
                         )
                         rate = (90.0, 112.0)[repetition % 2]
             observed.append(
-                (launch.batch_size, tuple(batch.arguments["x"] for batch in batches))
+                (launch.batch_size, tuple(batch.inputs["x"] for batch in batches))
             )
             return throughput.ThroughputMeasurement(
                 domain=domain,
