@@ -127,7 +127,9 @@ class Experiment:
         domain_rngs = dict(
             zip(stream_names, inputs_rng.spawn(len(stream_names)), strict=True)
         )
-        names = function.domains if config.run.domains is None else config.run.domains
+        domain_names = (
+            function.domains if config.run.domains is None else config.run.domains
+        )
         self._input_generators: dict[str, inputs.InputGenerator] = {
             name: inputs.InputGenerator.from_config(
                 function.domains[name].generator,
@@ -135,7 +137,7 @@ class Experiment:
                 domain=name,
                 rng=domain_rngs[name],
             )
-            for name in names
+            for name in domain_names
         }
         self.generator_descriptions = {
             name: str(generator) for name, generator in self._input_generators.items()

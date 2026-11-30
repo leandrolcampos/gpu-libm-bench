@@ -54,6 +54,7 @@ class InputBatch:
     def __getitem__(self, key: slice) -> "InputBatch":
         if not isinstance(key, slice):
             raise TypeError("InputBatch indices must be slices")
+
         return InputBatch(
             domain=self.domain,
             inputs={name: values[key] for name, values in self.inputs.items()},
@@ -103,13 +104,14 @@ class RandomGenerator(InputGenerator):
         if not isinstance(rng, np.random.Generator):
             raise TypeError("rng must be a NumPy Generator")
 
+        self._domain = domain
         self._distributions = dict(distributions)
+
         self._rng = deepcopy(rng)
         input_names = sorted(self._distributions)
         self._input_rngs = dict(
             zip(input_names, rng.spawn(len(input_names)), strict=True)
         )
-        self._domain = domain
 
     @staticmethod
     def from_config(
@@ -135,19 +137,16 @@ class RandomGenerator(InputGenerator):
         *,
         num_batches: int | None = None,
     ) -> Iterator[InputBatch]:
-        size = _normalize_positive_integer(batch_size, "batch_size")
-        count = (
-            None
-            if num_batches is None
-            else _normalize_positive_integer(num_batches, "num_batches")
-        )
-        return self._generate_batches(size, count)
+        batch_size = _normalize_positive_integer(batch_size, "batch_size")
+        if num_batches is not None:
+            num_batches = _normalize_positive_integer(num_batches, "num_batches")
+        return self._generate_batches(batch_size, num_batches)
 
     def spawn(self, count: int) -> tuple["RandomGenerator", ...]:
-        normalized = _normalize_positive_integer(count, "count")
+        count = _normalize_positive_integer(count, "count")
         return tuple(
             RandomGenerator(self._distributions, domain=self._domain, rng=child_rng)
-            for child_rng in deepcopy(self._rng).spawn(normalized)
+            for child_rng in deepcopy(self._rng).spawn(count)
         )
 
     def _generate_batches(

@@ -55,6 +55,24 @@ def test_input_batch_size_and_slicing() -> None:
         _ = batch[0]  # type: ignore[index]
 
 
+def test_factory_rejects_unknown_arguments() -> None:
+    with pytest.raises(TypeError, match="unexpected keyword argument 'unknown'"):
+        inputs.InputGenerator.from_config(
+            GENERATOR_CONFIG,
+            SIGNATURE,
+            domain="core",
+            rng=np.random.default_rng(42),
+            unknown=True,
+        )
+
+
+def test_random_generator_requires_numpy_rng() -> None:
+    with pytest.raises(TypeError, match="rng must be a NumPy Generator"):
+        inputs.InputGenerator.from_config(
+            GENERATOR_CONFIG, SIGNATURE, domain="core", rng=None
+        )
+
+
 def test_random_generator_uses_distinct_input_streams() -> None:
     signature = SignatureConfig(
         "void",
@@ -79,24 +97,6 @@ def test_random_generator_uses_distinct_input_streams() -> None:
     assert batch.size == 32
     assert set(batch.inputs) == {"x", "y"}
     assert not np.array_equal(batch.inputs["x"], batch.inputs["y"])
-
-
-def test_factory_rejects_unknown_arguments() -> None:
-    with pytest.raises(TypeError, match="unexpected keyword argument 'unknown'"):
-        inputs.InputGenerator.from_config(
-            GENERATOR_CONFIG,
-            SIGNATURE,
-            domain="core",
-            rng=np.random.default_rng(42),
-            unknown=True,
-        )
-
-
-def test_random_generator_requires_numpy_rng() -> None:
-    with pytest.raises(TypeError, match="rng must be a NumPy Generator"):
-        inputs.InputGenerator.from_config(
-            GENERATOR_CONFIG, SIGNATURE, domain="core", rng=None
-        )
 
 
 def test_generator_description_preserves_input_order_without_consuming_rng() -> None:
@@ -210,6 +210,23 @@ def test_batch_iterators_are_lazy_and_independent() -> None:
     assert [batch.size for batch in right] == [2, 2]
 
 
+@pytest.mark.parametrize(
+    ("count", "error"), [(0, ValueError), (True, TypeError), (1.5, TypeError)]
+)
+def test_spawn_rejects_invalid_count(
+    count: int | float, error: type[Exception]
+) -> None:
+    generator = inputs.InputGenerator.from_config(
+        GENERATOR_CONFIG,
+        SIGNATURE,
+        domain="core",
+        rng=np.random.default_rng(42),
+    )
+
+    with pytest.raises(error, match="count"):
+        generator.spawn(count)  # type: ignore[arg-type]
+
+
 def test_spawn_is_pure_idempotent_and_produces_independent_streams() -> None:
     generator = inputs.InputGenerator.from_config(
         GENERATOR_CONFIG,
@@ -235,20 +252,3 @@ def test_spawn_is_pure_idempotent_and_produces_independent_streams() -> None:
     assert not np.array_equal(samples[0], samples[2])
     assert not np.array_equal(samples[1], samples[2])
     assert not np.array_equal(samples[0], parent_before)
-
-
-@pytest.mark.parametrize(
-    ("count", "error"), [(0, ValueError), (True, TypeError), (1.5, TypeError)]
-)
-def test_spawn_rejects_invalid_count(
-    count: int | float, error: type[Exception]
-) -> None:
-    generator = inputs.InputGenerator.from_config(
-        GENERATOR_CONFIG,
-        SIGNATURE,
-        domain="core",
-        rng=np.random.default_rng(42),
-    )
-
-    with pytest.raises(error, match="count"):
-        generator.spawn(count)  # type: ignore[arg-type]
