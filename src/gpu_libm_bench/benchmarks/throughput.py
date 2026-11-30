@@ -316,15 +316,15 @@ class ThroughputBenchmark:
                 f"expected batch for domain {domain!r}, got {batch.domain!r}"
             )
         expected_names = {argument.name for argument in self._input_arguments}
-        if batch.arguments.keys() != expected_names:
+        if batch.inputs.keys() != expected_names:
             raise ValueError(
                 f"expected input arguments {sorted(expected_names)} for domain "
-                f"{domain!r}, got {sorted(batch.arguments)}"
+                f"{domain!r}, got {sorted(batch.inputs)}"
             )
 
         arrays = []
         for argument in self._input_arguments:
-            source = batch.arguments[argument.name]
+            source = batch.inputs[argument.name]
             label = f"throughput input {argument.name!r}"
             if not isinstance(source, np.ndarray):
                 raise TypeError(

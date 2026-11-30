@@ -114,9 +114,11 @@ def run(
     function: FunctionConfig,
     image_build_infos: Sequence[DeviceImageBuildInfo],
     input_generators: Mapping[str, inputs.InputGenerator],
-    confirmation_generators: Mapping[str, tuple[inputs.InputGenerator, ...]],
     metric: ThroughputConfig,
 ) -> tuple[ThroughputResults, ...]:
+    if metric.confirmation.repetitions < 2:
+        raise ValueError("metric.confirmation.repetitions must be at least 2")
+
     kind = KernelKind.THROUGHPUT
     spec = KernelSpec.from_config(function, kind=kind)
     results = []
@@ -141,18 +143,20 @@ def run(
             kernels,
             search=metric.search,
         )
-        domains = {
-            domain: _measure_domain(
+        domains = {}
+        for domain, generator in input_generators.items():
+            search_generator, *confirmation_generators = generator.spawn(
+                1 + metric.confirmation.repetitions
+            )
+            domains[domain] = _measure_domain(
                 context,
                 kernels,
                 plan,
                 metric,
                 domain,
-                generator,
-                confirmation_generators[domain],
+                search_generator,
+                tuple(confirmation_generators),
             )
-            for domain, generator in input_generators.items()
-        }
         results.append(ThroughputResults(image_build_info, plan, domains))
 
     return tuple(results)
@@ -183,9 +187,7 @@ def _measure_domain(
         )
         return benchmark.measure(
             domain,
-            generator.batches(
-                batch_size=launch.batch_size, batch_count=metric.sample.size
-            ),
+            generator.batches(launch.batch_size, num_batches=metric.sample.size),
         )
 
     search_measurements = tuple(

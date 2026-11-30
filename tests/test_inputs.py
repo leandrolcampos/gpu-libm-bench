@@ -14,8 +14,9 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Tests for finite, reproducible input generation and lazy batching."""
+"""Tests for reproducible input generation, lazy batching, and stream spawning."""
 
+from itertools import islice
 from unittest.mock import Mock
 
 import numpy as np
@@ -34,7 +35,27 @@ INPUTS = {"x": {"distribution": "uniform", "low": -1, "high": 1}}
 GENERATOR_CONFIG = RandomGeneratorConfig(name="random", inputs=INPUTS)
 
 
-def test_random_generator_uses_distinct_argument_streams() -> None:
+def test_input_batch_size_and_slicing() -> None:
+    batch = inputs.InputBatch(
+        domain="core",
+        inputs={
+            "x": np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32),
+            "y": np.array([10.0, 20.0, 30.0, 40.0], dtype=np.float64),
+        },
+    )
+
+    assert batch.size == 4
+    sliced = batch[1:3]
+    assert sliced.domain == "core"
+    assert sliced.size == 2
+    np.testing.assert_array_equal(sliced.inputs["x"], [2.0, 3.0])
+    np.testing.assert_array_equal(sliced.inputs["y"], [20.0, 30.0])
+
+    with pytest.raises(TypeError, match="slices"):
+        _ = batch[0]  # type: ignore[index]
+
+
+def test_random_generator_uses_distinct_input_streams() -> None:
     signature = SignatureConfig(
         "void",
         [
@@ -48,16 +69,16 @@ def test_random_generator_uses_distinct_argument_streams() -> None:
             name="random", inputs={"x": INPUTS["x"], "y": INPUTS["x"]}
         ),
         signature,
-        sample_size=32,
         domain="paired",
         rng=np.random.default_rng(42),
     )
 
-    batch = next(generator.batches(batch_size=32))
+    batch = generator.batch(32)
 
     assert batch.domain == "paired"
-    assert set(batch.arguments) == {"x", "y"}
-    assert not np.array_equal(batch.arguments["x"], batch.arguments["y"])
+    assert batch.size == 32
+    assert set(batch.inputs) == {"x", "y"}
+    assert not np.array_equal(batch.inputs["x"], batch.inputs["y"])
 
 
 def test_factory_rejects_unknown_arguments() -> None:
@@ -65,55 +86,39 @@ def test_factory_rejects_unknown_arguments() -> None:
         inputs.InputGenerator.from_config(
             GENERATOR_CONFIG,
             SIGNATURE,
-            sample_size=5,
             domain="core",
             rng=np.random.default_rng(42),
             unknown=True,
         )
 
 
-@pytest.mark.parametrize(
-    ("sample_size", "error"), [(0, ValueError), (True, TypeError), (1.5, TypeError)]
-)
-def test_invalid_sample_size_is_rejected(
-    sample_size: int | float, error: type[Exception]
-) -> None:
-    with pytest.raises(error, match="sample_size"):
-        inputs.RandomGenerator(
-            {"x": Uniform(low=-1, high=1, dtype=np.float32)},
-            sample_size=sample_size,
-            domain="core",
-            rng=np.random.default_rng(42),
-        )
-
-
 def test_random_generator_requires_numpy_rng() -> None:
     with pytest.raises(TypeError, match="rng must be a NumPy Generator"):
         inputs.InputGenerator.from_config(
-            GENERATOR_CONFIG, SIGNATURE, sample_size=5, domain="core", rng=None
+            GENERATOR_CONFIG, SIGNATURE, domain="core", rng=None
         )
 
 
-def test_generator_description_preserves_argument_order_without_consuming_rng() -> None:
+def test_generator_description_preserves_input_order_without_consuming_rng() -> None:
     distributions = {
         "x": Uniform(low=-1, high=1, dtype=np.float32),
         "y": Uniform(low=2, high=3, dtype=np.float64),
     }
     generator = inputs.RandomGenerator(
-        distributions, sample_size=16, domain="paired", rng=np.random.default_rng(42)
+        distributions, domain="paired", rng=np.random.default_rng(42)
     )
     reference = inputs.RandomGenerator(
-        distributions, sample_size=16, domain="paired", rng=np.random.default_rng(42)
+        distributions, domain="paired", rng=np.random.default_rng(42)
     )
 
     description = str(generator)
     assert description == "x: uniform(-1, 1)\ny: uniform(2, 3)"
 
-    actual = next(generator.batches(16))
-    expected = next(reference.batches(16))
+    actual = generator.batch(16)
+    expected = reference.batch(16)
 
     for name in distributions:
-        np.testing.assert_array_equal(actual.arguments[name], expected.arguments[name])
+        np.testing.assert_array_equal(actual.inputs[name], expected.inputs[name])
 
 
 @pytest.mark.parametrize(
@@ -125,64 +130,125 @@ def test_invalid_batch_size_is_rejected(
     generator = inputs.InputGenerator.from_config(
         GENERATOR_CONFIG,
         SIGNATURE,
-        sample_size=5,
         domain="core",
         rng=np.random.default_rng(42),
     )
 
     with pytest.raises(error, match="batch_size"):
-        next(generator.batches(batch_size))
+        generator.batches(batch_size)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
-    ("batch_size", "drop_remainder", "expected_sizes"),
-    [
-        (None, False, [1, 1, 1, 1, 1]),
-        (None, True, [1, 1, 1, 1, 1]),
-        (3, False, [3, 2]),
-        (3, True, [3]),
-        (5, True, [5]),
-        (8, False, [5]),
-        (8, True, []),
-    ],
+    ("num_batches", "error"), [(0, ValueError), (True, TypeError), (1.5, TypeError)]
 )
-def test_batch_iteration_is_finite_and_reproducible(
-    batch_size: int | None, drop_remainder: bool, expected_sizes: list[int]
+def test_invalid_num_batches_is_rejected(
+    num_batches: int | float, error: type[Exception]
 ) -> None:
     generator = inputs.InputGenerator.from_config(
         GENERATOR_CONFIG,
         SIGNATURE,
-        sample_size=5,
         domain="core",
         rng=np.random.default_rng(42),
     )
 
-    first = list(generator.batches(batch_size, drop_remainder=drop_remainder))
-    second = list(generator.batches(batch_size, drop_remainder=drop_remainder))
+    with pytest.raises(error, match="num_batches"):
+        generator.batches(4, num_batches=num_batches)  # type: ignore[arg-type]
 
-    assert [batch.size for batch in first] == expected_sizes
-    assert [batch.size for batch in second] == expected_sizes
-    for left, right in zip(first, second, strict=True):
-        np.testing.assert_array_equal(left.arguments["x"], right.arguments["x"])
+
+def test_batch_iteration_supports_finite_and_unbounded_streams() -> None:
+    generator = inputs.InputGenerator.from_config(
+        GENERATOR_CONFIG,
+        SIGNATURE,
+        domain="core",
+        rng=np.random.default_rng(42),
+    )
+
+    first = list(generator.batches(3, num_batches=4))
+    second = list(generator.batches(3, num_batches=4))
+    unbounded = list(islice(generator.batches(3), 4))
+
+    assert [batch.size for batch in first] == [3, 3, 3, 3]
+    for left, right, stream in zip(first, second, unbounded, strict=True):
+        np.testing.assert_array_equal(left.inputs["x"], right.inputs["x"])
+        np.testing.assert_array_equal(left.inputs["x"], stream.inputs["x"])
+
+
+def test_batch_stream_is_invariant_across_batch_sizes() -> None:
+    generator = inputs.InputGenerator.from_config(
+        GENERATOR_CONFIG,
+        SIGNATURE,
+        domain="core",
+        rng=np.random.default_rng(42),
+    )
+
+    single = generator.batch(16).inputs["x"]
+    chunked = np.concatenate(
+        [batch.inputs["x"] for batch in generator.batches(4, num_batches=4)]
+    )
+
+    np.testing.assert_array_equal(single.view(np.uint32), chunked.view(np.uint32))
 
 
 def test_batch_iterators_are_lazy_and_independent() -> None:
     distribution = Mock(wraps=Uniform(low=-1, high=1, dtype=np.float32))
     generator = inputs.RandomGenerator(
         {"x": distribution},
-        sample_size=5,
         domain="core",
         rng=np.random.default_rng(42),
     )
-    left = generator.batches(2)
-    right = generator.batches(2)
+    left = generator.batches(2, num_batches=3)
+    right = generator.batches(2, num_batches=3)
     distribution.assert_not_called()
 
     first = next(left)
     second = next(left)
     repeated = next(right)
 
-    np.testing.assert_array_equal(first.arguments["x"], repeated.arguments["x"])
-    assert not np.array_equal(first.arguments["x"], second.arguments["x"])
-    assert [batch.size for batch in left] == [1]
-    assert [batch.size for batch in right] == [2, 1]
+    np.testing.assert_array_equal(first.inputs["x"], repeated.inputs["x"])
+    assert not np.array_equal(first.inputs["x"], second.inputs["x"])
+    assert [batch.size for batch in left] == [2]
+    assert [batch.size for batch in right] == [2, 2]
+
+
+def test_spawn_is_pure_idempotent_and_produces_independent_streams() -> None:
+    generator = inputs.InputGenerator.from_config(
+        GENERATOR_CONFIG,
+        SIGNATURE,
+        domain="core",
+        rng=np.random.default_rng(42),
+    )
+    parent_before = generator.batch(32).inputs["x"]
+
+    first_triple = generator.spawn(3)
+    second_triple = generator.spawn(3)
+    parent_after = generator.batch(32).inputs["x"]
+
+    np.testing.assert_array_equal(parent_before, parent_after)
+
+    samples = [child.batch(32).inputs["x"] for child in first_triple]
+    repeated = [child.batch(32).inputs["x"] for child in second_triple]
+
+    for left, right in zip(samples, repeated, strict=True):
+        np.testing.assert_array_equal(left, right)
+
+    assert not np.array_equal(samples[0], samples[1])
+    assert not np.array_equal(samples[0], samples[2])
+    assert not np.array_equal(samples[1], samples[2])
+    assert not np.array_equal(samples[0], parent_before)
+
+
+@pytest.mark.parametrize(
+    ("count", "error"), [(0, ValueError), (True, TypeError), (1.5, TypeError)]
+)
+def test_spawn_rejects_invalid_count(
+    count: int | float, error: type[Exception]
+) -> None:
+    generator = inputs.InputGenerator.from_config(
+        GENERATOR_CONFIG,
+        SIGNATURE,
+        domain="core",
+        rng=np.random.default_rng(42),
+    )
+
+    with pytest.raises(error, match="count"):
+        generator.spawn(count)  # type: ignore[arg-type]

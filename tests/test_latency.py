@@ -174,8 +174,8 @@ def test_measurement_preserves_input_association_and_excludes_warmup(
     )
 
     values.fill(-1)
-    batch.arguments.clear()
-    np.testing.assert_array_equal(measurement.inputs.arguments[name], [11, 22, 33])
+    batch.inputs.clear()
+    np.testing.assert_array_equal(measurement.inputs.inputs[name], [11, 22, 33])
 
 
 @pytest.mark.parametrize(

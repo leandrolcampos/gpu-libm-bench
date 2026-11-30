@@ -87,6 +87,27 @@ class SampleConfig:
 
 
 @dataclass
+class SamplingConfig:
+    min_observations: int
+    max_observations: int
+    confidence_level: float
+    max_relative_error: float
+
+
+@dataclass
+class StationarityConfig:
+    enabled: bool
+    confidence_level: float
+    relative_tolerance: float
+
+
+@dataclass
+class WarmupConfig:
+    initial_launches: int
+    between_kernel_launches: int
+
+
+@dataclass
 class ThrottleConfig:
     min_clock_ratio: float
     initial_delay_s: float
