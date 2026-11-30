@@ -46,7 +46,7 @@ from ._throttle import recovery_delay_s
 _THROUGHPUT_PREFIX_ARGUMENTS = (
     ("pass_count", False, "uint32"),
     ("mask", False, "uint32"),
-    ("count", False, "uint64"),
+    ("batch_size", False, "uint64"),
     ("checksums", True, None),
 )
 
@@ -207,7 +207,7 @@ class ThroughputBenchmark:
         arguments: tuple[DeviceBuffer[Any] | Scalar, ...] = (
             self._pass_count,
             throughput_dtypes["mask"].type(0),
-            throughput_dtypes["count"].type(launch.batch_size),
+            throughput_dtypes["batch_size"].type(launch.batch_size),
             buffers.checksums,
             *buffers.inputs,
         )

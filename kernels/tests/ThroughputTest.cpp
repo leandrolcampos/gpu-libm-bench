@@ -65,33 +65,34 @@ static double observeMixedInputs(long X, unsigned int Y, int Z, double W) {
 }
 
 template <auto Function, typename StorageType, typename... InputTypes>
-static void probeInputs(uint32_t PassCount, uint32_t ZeroMask, uint64_t Count,
-                        StorageType *Checksum, uint64_t *ObservedInputs,
-                        uint64_t *ObservedCount, const InputTypes *...Inputs) {
+static void probeInputs(uint32_t PassCount, uint32_t ZeroMask,
+                        uint64_t BatchSize, StorageType *Checksum,
+                        uint64_t *ObservedInputs, uint64_t *ObservedCount,
+                        const InputTypes *...Inputs) {
   Trace = ObservedInputs;
   CallCount = 0;
-  TraceCapacity = Count * PassCount;
+  TraceCapacity = BatchSize * PassCount;
 
-  measureThroughput<Function, 2>(PassCount, ZeroMask, Count, Checksum,
+  measureThroughput<Function, 2>(PassCount, ZeroMask, BatchSize, Checksum,
                                  Inputs...);
 
   ObservedCount[0] = CallCount;
 }
 
 extern "C" __gpu_kernel void
-halfBinaryThroughputProbe(uint32_t PassCount, uint32_t ZeroMask, uint64_t Count,
-                          uint16_t *Checksum, uint64_t *ObservedInputs,
-                          uint64_t *ObservedCount, const _Float16 *X,
-                          const _Float16 *Y) {
-  probeInputs<observeHalfInputs>(PassCount, ZeroMask, Count, Checksum,
+halfBinaryThroughputProbe(uint32_t PassCount, uint32_t ZeroMask,
+                          uint64_t BatchSize, uint16_t *Checksum,
+                          uint64_t *ObservedInputs, uint64_t *ObservedCount,
+                          const _Float16 *X, const _Float16 *Y) {
+  probeInputs<observeHalfInputs>(PassCount, ZeroMask, BatchSize, Checksum,
                                  ObservedInputs, ObservedCount, X, Y);
 }
 
 extern "C" __gpu_kernel void
-mixedThroughputProbe(uint32_t PassCount, uint32_t ZeroMask, uint64_t Count,
+mixedThroughputProbe(uint32_t PassCount, uint32_t ZeroMask, uint64_t BatchSize,
                      uint64_t *Checksum, uint64_t *ObservedInputs,
                      uint64_t *ObservedCount, const long *X,
                      const unsigned int *Y, const int *Z, const double *W) {
-  probeInputs<observeMixedInputs>(PassCount, ZeroMask, Count, Checksum,
+  probeInputs<observeMixedInputs>(PassCount, ZeroMask, BatchSize, Checksum,
                                   ObservedInputs, ObservedCount, X, Y, Z, W);
 }

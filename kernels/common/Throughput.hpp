@@ -101,8 +101,9 @@ void evaluateGroup(uint32_t PassCount, uint32_t ZeroMask,
 
 template <auto Function, unsigned UnrollFactor, typename StorageType,
           typename... InputTypes>
-void measureThroughput(uint32_t PassCount, uint32_t ZeroMask, uint64_t Count,
-                       StorageType *Checksums, const InputTypes *...Inputs) {
+void measureThroughput(uint32_t PassCount, uint32_t ZeroMask,
+                       uint64_t BatchSize, StorageType *Checksums,
+                       const InputTypes *...Inputs) {
   static_assert(UnrollFactor > 0, "unroll factor must be positive");
   static_assert(sizeof...(InputTypes) > 0, "at least one input is required");
 
@@ -115,7 +116,7 @@ void measureThroughput(uint32_t PassCount, uint32_t ZeroMask, uint64_t Count,
   uint64_t Index = ThreadId;
 
 #pragma clang loop unroll(disable)
-  for (; Index < Count && Count - Index > (UnrollFactor - 1) * Stride;
+  for (; Index < BatchSize && BatchSize - Index > (UnrollFactor - 1) * Stride;
        Index += UnrollFactor * Stride)
     detail::throughput::evaluateGroup<Function>(
         PassCount, ZeroMask, Accumulators,
@@ -129,7 +130,7 @@ void measureThroughput(uint32_t PassCount, uint32_t ZeroMask, uint64_t Count,
     Checksum[0] ^= Accumulators[AccumulatorIndex];
 
 #pragma clang loop unroll(disable)
-  for (; Index < Count; Index += Stride)
+  for (; Index < BatchSize; Index += Stride)
     detail::throughput::evaluateGroup<Function>(
         PassCount, ZeroMask, Checksum,
         detail::throughput::InputGroup<InputTypes, 1>(Inputs + Index,
