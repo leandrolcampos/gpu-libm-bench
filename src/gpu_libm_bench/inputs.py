@@ -109,7 +109,7 @@ class RandomGenerator(InputGenerator):
         if not isinstance(config, RandomGeneratorConfig):
             raise ValueError("random input generation requires RandomGeneratorConfig")
 
-        distributions = _distributions_from_config(signature, config.arguments)
+        distributions = _distributions_from_config(signature, config.inputs)
         return RandomGenerator(distributions, **kwargs)
 
     def __str__(self) -> str:

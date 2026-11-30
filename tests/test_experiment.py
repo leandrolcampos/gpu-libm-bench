@@ -358,7 +358,7 @@ def test_run_samples_inputs_within_each_domain_bounds(
                 "shifted": DomainConfig(
                     generator=RandomGeneratorConfig(
                         name="random",
-                        arguments={
+                        inputs={
                             "x": {"distribution": "uniform", "low": 20, "high": 30}
                         },
                     )
@@ -379,7 +379,7 @@ def test_run_samples_inputs_within_each_domain_bounds(
 
         generator = config.function.domains[batch.domain].generator
         assert isinstance(generator, RandomGeneratorConfig)
-        bounds = generator.arguments["x"]
+        bounds = generator.inputs["x"]
 
         assert input_values.dtype == np.dtype(np.float32)
         assert input_values.shape == (config.metric.sample.size,)

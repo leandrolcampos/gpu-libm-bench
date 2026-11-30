@@ -34,7 +34,7 @@ domains:
   core:
     generator:
       name: random
-      arguments:
+      inputs:
         x:
           distribution: uniform
           low: -10.0
@@ -42,7 +42,7 @@ domains:
   finite:
     generator:
       name: random
-      arguments:
+      inputs:
         x:
           distribution: uniform
           low: -103.0
@@ -50,7 +50,7 @@ domains:
   near_underflow:
     generator:
       name: random
-      arguments:
+      inputs:
         x:
           distribution: uniform
           low: -105.0
@@ -58,7 +58,7 @@ domains:
   near_overflow:
     generator:
       name: random
-      arguments:
+      inputs:
         x:
           distribution: uniform
           low: 87.0

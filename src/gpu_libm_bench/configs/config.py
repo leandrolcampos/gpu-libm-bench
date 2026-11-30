@@ -54,7 +54,7 @@ class InputGeneratorConfig:
 
 @dataclass
 class RandomGeneratorConfig(InputGeneratorConfig):
-    arguments: dict[str, DistributionConfig]
+    inputs: dict[str, DistributionConfig]
 
 
 @dataclass
@@ -371,8 +371,8 @@ def _validate_function_inputs(
         generator = function.domains[name].generator
         if (
             isinstance(generator, RandomGeneratorConfig)
-            and set(generator.arguments) != inputs
+            and set(generator.inputs) != inputs
         ):
             raise ValueError(
-                f"domain {name!r} arguments must match the input signature"
+                f"domain {name!r} inputs must match the signature input arguments"
             )

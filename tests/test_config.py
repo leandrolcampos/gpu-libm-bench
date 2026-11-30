@@ -220,21 +220,23 @@ def test_signature_requires_an_input_argument(experiment_config: DictConfig) -> 
     ("names", "valid"),
     [([], False), (["x", "out"], False), (["x"], True)],
 )
-def test_domain_arguments_must_match_only_signature_inputs(
+def test_domain_inputs_must_match_only_signature_inputs(
     experiment_config: DictConfig, names: list[str], valid: bool
 ) -> None:
     experiment_config.function.signature.arguments.append(
         ArgumentConfig(name="out", type="float*", role="output")
     )
 
-    experiment_config.function.domains.finite.generator.arguments = {
+    experiment_config.function.domains.finite.generator.inputs = {
         name: {"distribution": "uniform", "low": -1, "high": 1} for name in names
     }
 
     if valid:
         validate_experiment_config(experiment_config)
     else:
-        with pytest.raises(ValueError, match="domain 'finite'.*input signature"):
+        with pytest.raises(
+            ValueError, match="domain 'finite'.*signature input arguments"
+        ):
             validate_experiment_config(experiment_config)
 
 

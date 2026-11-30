@@ -30,8 +30,8 @@ from gpu_libm_bench.configs import (
 from gpu_libm_bench.distributions import Uniform
 
 SIGNATURE = SignatureConfig("float", [ArgumentConfig("x", "float", "input")])
-ARGUMENTS = {"x": {"distribution": "uniform", "low": -1, "high": 1}}
-GENERATOR_CONFIG = RandomGeneratorConfig(name="random", arguments=ARGUMENTS)
+INPUTS = {"x": {"distribution": "uniform", "low": -1, "high": 1}}
+GENERATOR_CONFIG = RandomGeneratorConfig(name="random", inputs=INPUTS)
 
 
 def test_random_generator_uses_distinct_argument_streams() -> None:
@@ -45,7 +45,7 @@ def test_random_generator_uses_distinct_argument_streams() -> None:
     )
     generator = inputs.InputGenerator.from_config(
         RandomGeneratorConfig(
-            name="random", arguments={"x": ARGUMENTS["x"], "y": ARGUMENTS["x"]}
+            name="random", inputs={"x": INPUTS["x"], "y": INPUTS["x"]}
         ),
         signature,
         sample_size=32,
