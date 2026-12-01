@@ -25,4 +25,4 @@ extern "C" inline double gpu_libm_bench_id(double X) { return X; }
 #define LIBM_FUNCTION_ARG_TYPE double
 #define LIBM_FUNCTION_RETURN_TYPE double
 
-#include "UnaryKernels.inc" // IWYU pragma: keep
+#include "IdentityKernels.inc" // IWYU pragma: keep

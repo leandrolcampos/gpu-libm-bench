@@ -43,7 +43,9 @@ class KernelKind(StrEnum):
 
     @property
     def unroll_factors(self) -> tuple[int, ...]:
-        return (1, 2, 4, 8) if self is KernelKind.THROUGHPUT else ()
+        if self in {KernelKind.LATENCY, KernelKind.THROUGHPUT}:
+            return (1, 2, 4, 8)
+        return ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,9 +61,13 @@ class KernelRequest:
                 type(self.unroll_factor) is not int
                 or self.unroll_factor not in self.kind.unroll_factors
             ):
-                raise ValueError("throughput unroll_factor must be 1, 2, 4, or 8")
+                raise ValueError(
+                    f"{self.kind.value} unroll_factor must be 1, 2, 4, or 8"
+                )
         elif self.unroll_factor is not None:
-            raise ValueError("unroll_factor is only supported for throughput kernels")
+            raise ValueError(
+                "unroll_factor is only supported for latency and throughput kernels"
+            )
 
     @property
     def symbol(self) -> str:
@@ -113,6 +119,7 @@ def _latency_spec(signature: "SignatureConfig") -> KernelSpec:
         (
             KernelArgument("pass_count", "uint32", False),
             KernelArgument("chain_length", "uint32", False),
+            KernelArgument("batch_size", "uint64", False),
             KernelArgument("mask", storage_dtype, True),
             KernelArgument("elapsed_ticks", "uint64", True),
             KernelArgument("output", storage_dtype, True),

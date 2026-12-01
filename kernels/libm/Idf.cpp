@@ -25,4 +25,4 @@ extern "C" inline float gpu_libm_bench_idf(float X) { return X; }
 #define LIBM_FUNCTION_ARG_TYPE float
 #define LIBM_FUNCTION_RETURN_TYPE float
 
-#include "UnaryKernels.inc" // IWYU pragma: keep
+#include "IdentityKernels.inc" // IWYU pragma: keep
