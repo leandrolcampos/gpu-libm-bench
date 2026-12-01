@@ -27,6 +27,7 @@ from omegaconf import DictConfig, OmegaConf
 
 from gpu_libm_bench.configs import (
     ArgumentConfig,
+    LatencyConfig,
     MetricConfig,
     register_config_schema,
     validate_build_config,
@@ -83,6 +84,29 @@ def test_library_function_resolves_an_alias(build_config: DictConfig) -> None:
 
     assert library is not None
     assert library.symbol_for("expf") == "__nv_expf"
+
+
+def test_latency_metric_config_loads_packaged_defaults(
+    experiment_config: DictConfig,
+) -> None:
+    metric = validate_experiment_config(experiment_config).metric
+
+    assert isinstance(metric, LatencyConfig)
+    assert metric.name == "latency"
+    assert metric.unit == "ns/call"
+    assert metric.case_timeout_s == 60.0
+    assert metric.batch.min_size == 1
+    assert metric.batch.max_size == 2048
+    assert metric.chain.unroll_factors == [1, 2, 4, 8]
+    assert metric.chain.pass_count == 2
+    assert metric.chain.min_length == 64
+    assert metric.chain.max_length == 16384
+    assert metric.chain.discount_dependency_cost is True
+    assert metric.sampling.min_observations == 2048
+    assert metric.sampling.max_observations == 32768
+    assert metric.stationarity.enabled is True
+    assert metric.warmup.initial_launches == 4
+    assert metric.warmup.between_kernel_launches == 1
 
 
 def test_other_metrics_use_their_own_schema() -> None:

@@ -181,12 +181,12 @@ class Experiment:
                         config.function,
                         image_build_infos,
                         self._input_generators,
-                        sample_size=metric.sample.size,
-                        timeout_s=metric.sample.timeout_s,
-                        chain_length=metric.chain_length,
-                        warmup_runs=metric.warmup_runs,
+                        sample_size=metric.sampling.min_observations,
+                        timeout_s=metric.case_timeout_s,
+                        chain_length=metric.chain.min_length,
+                        warmup_runs=metric.warmup.initial_launches,
                         throttle=metric.throttle,
-                        should_discount_chain_cost=metric.should_discount_chain_cost,
+                        should_discount_chain_cost=metric.chain.discount_dependency_cost,
                     )
                 case ThroughputConfig():
                     results = _throughput.run(
