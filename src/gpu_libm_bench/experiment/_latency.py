@@ -262,8 +262,12 @@ def _prepare_benchmarks(
     first_module = modules[0]
     dependency_cost = estimate_dependency_cost(
         context,
-        first_module.get_kernel(f"{identity.name}Latency16", spec=identity_spec),
-        first_module.get_kernel(f"{identity.name}Latency64", spec=identity_spec),
+        control_unroll16=first_module.get_kernel(
+            f"{identity.name}Latency16", spec=identity_spec
+        ),
+        control_unroll64=first_module.get_kernel(
+            f"{identity.name}Latency64", spec=identity_spec
+        ),
         warmup_launches=config.warmup.initial_launches,
         throttle_config=config.throttle,
     )

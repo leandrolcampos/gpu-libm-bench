@@ -99,15 +99,37 @@ def compute_latencies(
         batch_clock_frequencies_hz=batch_clock_frequencies_hz,
         discount=discount,
     )
+
+    # The kernel records ticks for the final pass only.
     latencies = timer_info.to_ns(elapsed_ticks) / chain_length
     if discount.cycles_per_call is None or not elapsed_ticks.size:
         return LatencyObservations(latencies)
 
-    clocks = np.asarray(batch_clock_frequencies_hz, dtype=np.float64)
+    # Dependency cost is estimated as constant in cycles/call; convert per batch clock.
+    gpu_clocks_hz = np.asarray(batch_clock_frequencies_hz, dtype=np.float64)
     dependency_costs_ns = np.repeat(
-        discount.cycles_per_call * 1e9 / clocks, batch_observation_counts
+        discount.cycles_per_call * 1e9 / gpu_clocks_hz, batch_observation_counts
     )
     return LatencyObservations(
         latencies=latencies - dependency_costs_ns,
         mean_dependency_cost_discount=float(np.mean(dependency_costs_ns)),
+    )
+
+
+def require_positive_mean_latency(
+    sample_mean: float,
+    *,
+    domain: str,
+    mean_dependency_cost_discount: float | None = None,
+) -> None:
+    if isfinite(sample_mean) and sample_mean > 0.0:
+        return
+    detail = f"mean {sample_mean} ns/call"
+    if mean_dependency_cost_discount is not None:
+        detail = (
+            f"{detail}, dependency cost discount "
+            f"{mean_dependency_cost_discount} ns/call"
+        )
+    raise ValueError(
+        f"latency mean for {domain!r} must be finite and positive ({detail})"
     )

@@ -14,10 +14,10 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Timer quantum and dependency cost estimation."""
+"""Timer quantum and dependency cost calibration with identity kernels."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from math import gcd, isfinite
 from time import monotonic
 
@@ -42,6 +42,7 @@ _MAX_RELATIVE_SLOPE_DIFFERENCE = 0.05
 class DependencyCostEstimate:
     lengths: tuple[int, ...]
     timer_quantum_ns: float
+    _: KW_ONLY
     cycles_per_call: float | None = None
     cycles_per_call_u16: float | None = None
     cycles_per_call_u64: float | None = None
@@ -63,14 +64,14 @@ class DependencyCostEstimate:
 
 def estimate_dependency_cost(
     context: DeviceContext,
-    control_u16: DeviceKernel,
-    control_u64: DeviceKernel,
     *,
+    control_unroll16: DeviceKernel,
+    control_unroll64: DeviceKernel,
     warmup_launches: int = 4,
     throttle_config: ThrottleConfig | None = None,
     timeout_s: float = 10.0,
 ) -> DependencyCostEstimate:
-    if control_u16.spec != control_u64.spec:
+    if control_unroll16.spec != control_unroll64.spec:
         raise ValueError("identity control kernels must share the same kernel spec")
     if warmup_launches < 0:
         raise ValueError("warmup_launches must be nonnegative")
@@ -80,7 +81,7 @@ def estimate_dependency_cost(
     throttle = (
         None if throttle_config is None else ThrottlePolicy.from_config(throttle_config)
     )
-    runner = KernelRunner(context, control_u16.spec, throttle=throttle)
+    runner = KernelRunner(context, control_unroll16.spec, throttle=throttle)
     if len(runner.input_arguments) != 1:
         raise ValueError("identity control kernels must declare a single input")
 
@@ -96,7 +97,7 @@ def estimate_dependency_cost(
     observed_ticks: list[NDArray[np.uint64]] = []
     try:
         runner.warmup(
-            control_u16,
+            control_unroll16,
             batch[:1],
             pass_count=_PASS_COUNT,
             chain_length=_SHORT_LENGTH,
@@ -105,7 +106,7 @@ def estimate_dependency_cost(
         )
         # Short probe exposes small tick differences for timer-quantum GCD.
         short_ticks, _ = runner.measure_batch(
-            control_u16,
+            control_unroll16,
             batch,
             pass_count=_PASS_COUNT,
             chain_length=_SHORT_LENGTH,
@@ -114,7 +115,7 @@ def estimate_dependency_cost(
         observed_ticks.append(short_ticks)
         cycles_u16, resolution_u16, ticks_u16 = _measure_control_cycles(
             runner,
-            control_u16,
+            control_unroll16,
             batch,
             lengths,
             timer_hz=timer_hz,
@@ -123,7 +124,7 @@ def estimate_dependency_cost(
         observed_ticks.extend(ticks_u16)
         cycles_u64, resolution_u64, ticks_u64 = _measure_control_cycles(
             runner,
-            control_u64,
+            control_unroll64,
             batch,
             lengths,
             timer_hz=timer_hz,
@@ -157,10 +158,10 @@ def _measure_control_cycles(
     deadline: float,
 ) -> tuple[NDArray[np.float64], float, list[NDArray[np.uint64]]]:
     cycles = np.empty((len(lengths), batch.size), dtype=np.float64)
-    resolution_cycles = 0.0
+    max_cycles_per_timer_tick = 0.0
     observed_ticks: list[NDArray[np.uint64]] = []
     for row, length in enumerate(lengths):
-        ticks, clock_hz = runner.measure_batch(
+        ticks, gpu_clock_hz = runner.measure_batch(
             kernel,
             batch,
             pass_count=_PASS_COUNT,
@@ -168,12 +169,12 @@ def _measure_control_cycles(
             deadline=deadline,
             require_clock=True,
         )
-        assert clock_hz is not None
+        assert gpu_clock_hz is not None
         observed_ticks.append(ticks)
-        cycles_per_tick = clock_hz / timer_hz
+        cycles_per_tick = gpu_clock_hz / timer_hz
         cycles[row] = ticks * cycles_per_tick
-        resolution_cycles = max(resolution_cycles, cycles_per_tick)
-    return cycles, resolution_cycles, observed_ticks
+        max_cycles_per_timer_tick = max(max_cycles_per_timer_tick, cycles_per_tick)
+    return cycles, max_cycles_per_timer_tick, observed_ticks
 
 
 def _estimate_timer_quantum_ns(
@@ -182,6 +183,7 @@ def _estimate_timer_quantum_ns(
     positive_ticks = [
         int(tick) for ticks in tick_arrays for tick in ticks if int(tick) > 0
     ]
+    # Fall back to one nominal tick when no positive reading is available.
     tick_gcd = gcd(*positive_ticks) if positive_ticks else 1
     return tick_gcd * 1e9 / timer_hz
 
@@ -212,6 +214,7 @@ def _estimate_differential_cost(
             failure_reason=reason_u64,
         )
 
+    # Cancel the loop-branch cost (modeled as 1/unroll): (64*c64 - 16*c16) / 48.
     differential_cycles = (4.0 * slope_u64 - slope_u16) / 3.0
     if not isfinite(differential_cycles) or differential_cycles <= 0.0:
         return DependencyCostEstimate(
@@ -234,12 +237,17 @@ def _estimate_differential_cost(
 def _fit_control_slope(
     lengths: tuple[int, ...],
     cycles: NDArray[np.float64],
-    resolution_cycles: float,
+    max_cycles_per_timer_tick: float,
 ) -> tuple[float | None, str | None]:
     medians = np.median(cycles, axis=1)
-    deviations = np.median(np.abs(cycles - medians[:, None]), axis=1)
+    median_absolute_deviations = np.median(np.abs(cycles - medians[:, None]), axis=1)
     growth = np.diff(medians)
-    if np.any(growth <= resolution_cycles + deviations[:-1] + deviations[1:]):
+    growth_threshold_cycles = (
+        max_cycles_per_timer_tick
+        + median_absolute_deviations[:-1]
+        + median_absolute_deviations[1:]
+    )
+    if np.any(growth <= growth_threshold_cycles):
         return None, "growth indistinguishable from noise"
 
     slopes = growth / np.diff(lengths)

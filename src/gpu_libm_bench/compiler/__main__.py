@@ -17,9 +17,11 @@
 """Command-line configuration and compilation of native backends and GPU kernels."""
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
 from itertools import groupby
+from os.path import abspath
 from pathlib import Path
 from typing import cast
 
@@ -361,12 +363,19 @@ def _compile_library_kernels(
     )
 
     if arguments.tidy:
-        configured_build = cast(CMakeBuild, build)
-        run_tool(
-            ["run-clang-tidy", "-quiet", "-p", configured_build.build_directory],
-            stream=True,
-            timeout=None,
+        build_directory = cast(CMakeBuild, build).build_directory
+        database = json.loads(
+            (build_directory / "compile_commands.json").read_text(encoding="utf-8")
         )
+        sources = sorted(
+            {abspath(Path(entry["directory"]) / entry["file"]) for entry in database}
+        )
+        if sources:
+            run_tool(
+                ["clang-tidy", "-quiet", "-p", build_directory, *sources],
+                stream=True,
+                timeout=None,
+            )
 
 
 if __name__ == "__main__":

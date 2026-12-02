@@ -135,7 +135,13 @@ def experiment() -> ExperimentResult:
         measurement = LatencyMeasurement(
             domain=name,
             device_info=device_info,
-            calibration=LatencyCalibration(4, 2, 512, 2, 32.0),
+            calibration=LatencyCalibration(
+                unroll_factor=4,
+                pass_count=2,
+                chain_length=512,
+                batch_size=2,
+                timer_quantum_ns=32.0,
+            ),
             elapsed_ticks=np.full(2, 987654321, dtype=np.uint64),
             batch_observation_counts=(2,),
             batch_clock_frequencies_hz=(2e9,),
@@ -517,10 +523,18 @@ def test_report_stationarity_details(
     contrasts = (
         (
             LatencyContrastResult(
-                "2x_chain", 2, 1024, chain_bounds, chain_drift_bounds
+                name="2x_chain",
+                pass_count=2,
+                chain_length=1024,
+                bounds=chain_bounds,
+                drift_bounds=chain_drift_bounds,
             ),
             LatencyContrastResult(
-                "plus_1_pass", 3, 512, bounds, RatioBounds(1.0, 0.98, 1.02)
+                name="plus_1_pass",
+                pass_count=3,
+                chain_length=512,
+                bounds=bounds,
+                drift_bounds=RatioBounds(1.0, 0.98, 1.02),
             ),
         )
         if has_contrasts

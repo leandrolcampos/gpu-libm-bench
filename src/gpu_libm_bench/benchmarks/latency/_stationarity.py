@@ -42,7 +42,7 @@ _MIN_ROUNDS = 16
 _MAX_ROUNDS = 64
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class _CheckVariant:
     name: str
     pass_count: int
@@ -56,7 +56,7 @@ class LatencyStationarityStatus(StrEnum):
     DISABLED = "disabled"
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class LatencyContrastResult:
     name: str
     pass_count: int
@@ -110,13 +110,22 @@ class LatencyStationarityChecker:
     ) -> None:
         self._runner = runner
         self._kernel = kernel
+        # Check sensitivity to a longer chain and to one extra warmup pass.
         self._variants = (
-            _CheckVariant("ref", calibration.pass_count, calibration.chain_length),
             _CheckVariant(
-                "2x_chain", calibration.pass_count, 2 * calibration.chain_length
+                name="ref",
+                pass_count=calibration.pass_count,
+                chain_length=calibration.chain_length,
             ),
             _CheckVariant(
-                "plus_1_pass", calibration.pass_count + 1, calibration.chain_length
+                name="2x_chain",
+                pass_count=calibration.pass_count,
+                chain_length=2 * calibration.chain_length,
+            ),
+            _CheckVariant(
+                name="plus_1_pass",
+                pass_count=calibration.pass_count + 1,
+                chain_length=calibration.chain_length,
             ),
         )
         self._batches = (
@@ -157,10 +166,12 @@ class LatencyStationarityChecker:
         if self._result is not None:
             return
 
+        # Measure all variants on the same batch in rotated order; commit only
+        # complete rounds so paired contrasts remain aligned.
         batch = next(self._batches)
         round_means = {}
         for variant in rotate_latin_square(self._variants, self._num_rounds):
-            mean = self._measure_round_mean(
+            mean = self._measure_variant_mean(
                 batch,
                 pass_count=variant.pass_count,
                 chain_length=variant.chain_length,
@@ -184,7 +195,7 @@ class LatencyStationarityChecker:
         if self._num_rounds >= self._stages[self._stage_index]:
             self._evaluate_stage()
 
-    def _measure_round_mean(
+    def _measure_variant_mean(
         self,
         batch: inputs.InputBatch,
         *,
@@ -212,10 +223,13 @@ class LatencyStationarityChecker:
 
     def _evaluate_stage(self) -> None:
         tolerance = self._config.relative_tolerance
-        lower_limit = 1.0 / (1.0 + tolerance)
+        # Equivalence bounds stay symmetric when the ratio is inverted.
         upper_limit = 1.0 + tolerance
+        lower_limit = 1.0 / upper_limit
         alpha = self._alphas[self._stage_index]
 
+        # Equivalence requires both one-sided tests to pass on every contrast
+        # (each uses alpha); drift splits alpha across both tails of all contrasts.
         contrast_variants = self._variants[1:]
         drift_alpha = alpha / (2 * len(contrast_variants))
         reference = self._round_means["ref"]
@@ -226,14 +240,14 @@ class LatencyStationarityChecker:
                 pass_count=variant.pass_count,
                 chain_length=variant.chain_length,
                 bounds=compute_paired_ratio_bounds(
-                    reference,
-                    self._round_means[variant.name],
+                    reference=reference,
+                    contrast=self._round_means[variant.name],
                     lower_alpha=alpha,
                     upper_alpha=alpha,
                 ),
                 drift_bounds=compute_paired_ratio_bounds(
-                    reference,
-                    self._round_means[variant.name],
+                    reference=reference,
+                    contrast=self._round_means[variant.name],
                     lower_alpha=drift_alpha,
                     upper_alpha=drift_alpha,
                 ),

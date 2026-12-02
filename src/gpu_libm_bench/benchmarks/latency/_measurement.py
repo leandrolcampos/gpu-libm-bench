@@ -35,6 +35,7 @@ from ._calibration import LatencyCalibration
 from ._observations import (
     DependencyCostDiscount,
     compute_latencies,
+    require_positive_mean_latency,
     validate_observation_metadata,
 )
 from ._runner import KernelRunner
@@ -129,8 +130,9 @@ class LatencyCollector:
 
         # A single fixed-size launch can cross more than one stopping stage.
         while self._stages[self._stage_index] <= self._total_measured:
+            at_observation_limit = self._stage_index == len(self._stages) - 1
             if (
-                self._stage_index == len(self._stages) - 1
+                at_observation_limit
                 or self._compute_relative_error_of_mean()
                 <= self._config.max_relative_error_of_mean
             ):
@@ -158,7 +160,8 @@ class LatencyCollector:
         )
 
     def _stage_prefix(self) -> tuple[NDArray[np.uint64], tuple[int, ...]]:
-        # Only the latest launch can straddle the current stage boundary.
+        # Trim the last launch's contribution to the stage size. Its clock still
+        # applies to the retained ticks, and later stages can reuse the excess.
         excess = self._total_measured - self._stages[self._stage_index]
         batches = self._ticks_by_batch.copy()
         if excess:
@@ -167,17 +170,24 @@ class LatencyCollector:
 
     def _compute_relative_error_of_mean(self) -> float:
         elapsed_ticks, counts = self._stage_prefix()
-        latencies = compute_latencies(
+        observations = compute_latencies(
             elapsed_ticks,
             timer_info=self._runner.device_info.timer_info,
             chain_length=self._calibration.chain_length,
             batch_observation_counts=counts,
             batch_clock_frequencies_hz=tuple(self._clocks_by_batch),
             discount=self._discount,
-        ).latencies
+        )
+        latencies = observations.latencies
+        sample_mean = float(np.mean(latencies))
+        require_positive_mean_latency(
+            sample_mean,
+            domain=self._domain,
+            mean_dependency_cost_discount=observations.mean_dependency_cost_discount,
+        )
         return compute_relative_error_of_mean(
-            float(np.mean(latencies)),
-            float(np.std(latencies, ddof=1)),
-            latencies.size,
+            sample_mean=sample_mean,
+            sample_stdev=float(np.std(latencies, ddof=1)),
+            count=latencies.size,
             alpha=self._alphas[self._stage_index],
         )
