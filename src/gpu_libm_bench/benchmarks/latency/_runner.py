@@ -111,6 +111,7 @@ class KernelRunner:
         for _ in range(launches):
             check_deadline(deadline, batch.domain, detail="during warmup")
             self._context.launch(kernel, *arguments, config=LaunchConfig())
+            # Synchronize each warmup launch before checking the deadline.
             self._context.copy_to_host(
                 buffers.host_elapsed_ticks, buffers.elapsed_ticks
             )
@@ -146,6 +147,7 @@ class KernelRunner:
 
         while True:
             check_deadline(deadline, batch.domain, detail=discard_summary)
+            # One thread processes the batch and records one timing per tuple.
             profile = self._context.launch_and_profile(
                 kernel,
                 *arguments,
@@ -169,10 +171,12 @@ class KernelRunner:
                     buffers.host_elapsed_ticks, buffers.elapsed_ticks
                 )
                 check_deadline(deadline, batch.domain, detail=discard_summary)
+                # Detach from the reused host buffer before returning.
                 return buffers.host_elapsed_ticks[: batch.size].copy(), clock_hz
 
             discard_summary = _format_discard_summary(
-                throttled_discards, unavailable_discards
+                throttled_discards=throttled_discards,
+                unavailable_discards=unavailable_discards,
             )
             remaining_s = check_deadline(deadline, batch.domain, detail=discard_summary)
             delay_s = self._throttle.recovery_delay_s(
@@ -228,6 +232,8 @@ class KernelRunner:
             host_elapsed_ticks=np.empty(required_size, dtype=dtypes["elapsed_ticks"]),
         )
 
+        # Zero mask in device memory preserves input bits while keeping a live
+        # data dependency on the previous call.
         self._context.copy_to_device(buffers.mask, np.zeros(1, dtype=dtypes["mask"]))
         self._buffers = buffers
         return buffers
@@ -299,6 +305,7 @@ def _parse_latency_spec(
     if first_input_dtype.kind != "f" or first_input_dtype.itemsize not in (2, 4, 8):
         raise ValueError("latency kernel first input must have a supported float dtype")
 
+    # Mask and output carry raw bit patterns with the same width as the first input.
     storage_dtype = np.dtype(f"uint{8 * first_input_dtype.itemsize}")
     for name in ("mask", "output"):
         if dtypes[name] != storage_dtype:
@@ -308,7 +315,7 @@ def _parse_latency_spec(
 
 
 def _format_discard_summary(
-    throttled_discards: int, unavailable_discards: int
+    *, throttled_discards: int, unavailable_discards: int
 ) -> str | None:
     parts = []
     if throttled_discards:

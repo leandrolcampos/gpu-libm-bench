@@ -124,8 +124,8 @@ def test_estimate_dependency_cost_from_identity_controls(
 
     estimate = estimate_dependency_cost(
         context,
-        module.get_kernel("idfLatency16", spec=spec),
-        module.get_kernel("idfLatency64", spec=spec),
+        control_unroll16=module.get_kernel("idfLatency16", spec=spec),
+        control_unroll64=module.get_kernel("idfLatency64", spec=spec),
     )
 
     assert estimate.cycles_per_call is not None, estimate.failure_reason

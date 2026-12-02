@@ -102,6 +102,7 @@ def compute_relative_error_of_mean(
     if sample_stdev == 0.0:
         return 0.0
 
+    # Relative half-width of the t interval, treating observations as independent.
     quantile = _compute_student_t_quantile(1.0 - alpha / 2.0, count - 1)
     return quantile * sample_stdev / (sample_mean * sqrt(count))
 

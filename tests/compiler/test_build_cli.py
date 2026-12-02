@@ -16,10 +16,11 @@
 
 """Test build selection, configuration overrides, and dispatch."""
 
+import json
 import sys
 from copy import deepcopy
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from hydra.core.config_store import ConfigStore
@@ -327,6 +328,40 @@ def test_kernel_command_preserves_build_selection(
 def test_configure_and_tidy_use_each_selected_build_directory(
     compiler, catalogue, tmp_path: Path, mode: str
 ) -> None:
+    libraries = ["support", "libdevice", "llvm-libm", "variant"]
+    expected_tidy_calls = []
+    if mode == "--tidy":
+        source_directory = tmp_path / "kernels"
+        for library in libraries:
+            build_directory = tmp_path / "cuda" / "sm_90" / library
+            source = source_directory / f"{library}.cpp"
+            test_source = source_directory / f"{library}_test.cpp"
+            build_directory.mkdir(parents=True)
+            (build_directory / "compile_commands.json").write_text(
+                json.dumps(
+                    [
+                        {"directory": str(source_directory), "file": test_source.name},
+                        {"directory": str(build_directory), "file": str(source)},
+                        {"directory": str(source_directory), "file": str(test_source)},
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            expected_tidy_calls.append(
+                call(
+                    [
+                        "clang-tidy",
+                        "-quiet",
+                        "-p",
+                        build_directory,
+                        str(source),
+                        str(test_source),
+                    ],
+                    stream=True,
+                    timeout=None,
+                )
+            )
+
     compiler(
         "kernels",
         "backend=cuda",
@@ -338,20 +373,9 @@ def test_configure_and_tidy_use_each_selected_build_directory(
 
     build_cli.build_kernels.assert_not_called()
     builds = build_cli.configure_kernels.call_args_list
-    assert [call.kwargs["resolved_library"].name for call in builds] == [
-        "support",
-        "libdevice",
-        "llvm-libm",
-        "variant",
-    ]
+    assert [item.kwargs["resolved_library"].name for item in builds] == libraries
     assert all(call.kwargs["build_tests"] for call in builds)
-
-    if mode == "--tidy":
-        assert [call.args[0][-1] for call in build_cli.run_tool.call_args_list] == [
-            call.kwargs["build_directory"] for call in builds
-        ]
-    else:
-        build_cli.run_tool.assert_not_called()
+    assert build_cli.run_tool.call_args_list == expected_tidy_calls
 
 
 def test_no_device_requires_explicit_architecture(compiler) -> None:

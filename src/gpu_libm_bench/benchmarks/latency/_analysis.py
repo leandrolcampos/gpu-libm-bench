@@ -24,7 +24,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from .._statistics import compute_relative_error_of_mean
-from ._observations import compute_latencies
+from ._observations import compute_latencies, require_positive_mean_latency
 
 if TYPE_CHECKING:
     from ._measurement import LatencyMeasurement
@@ -62,11 +62,20 @@ def analyze(measurement: "LatencyMeasurement") -> LatencyResult:
     )
     latencies = observations.latencies
     sample_mean = float(np.mean(latencies))
+    require_positive_mean_latency(
+        sample_mean,
+        domain=measurement.domain,
+        mean_dependency_cost_discount=observations.mean_dependency_cost_discount,
+    )
     sample_stdev = float(np.std(latencies, ddof=1))
     standard_error_of_mean = sample_stdev / sqrt(num_observations)
     relative_error_of_mean = compute_relative_error_of_mean(
-        sample_mean, sample_stdev, num_observations, alpha=measurement.stage_alpha
+        sample_mean=sample_mean,
+        sample_stdev=sample_stdev,
+        count=num_observations,
+        alpha=measurement.stage_alpha,
     )
+
     mean_clock_hz = None
     if all(clock is not None for clock in measurement.batch_clock_frequencies_hz):
         clocks = np.asarray(measurement.batch_clock_frequencies_hz, dtype=np.float64)

@@ -102,7 +102,13 @@ def experiment_result(config: ExperimentConfig) -> ExperimentResult:
     measurement = latency.LatencyMeasurement(
         domain="core",
         device_info=device_info,
-        calibration=latency.LatencyCalibration(4, 2, 64, 8, 32.0),
+        calibration=latency.LatencyCalibration(
+            unroll_factor=4,
+            pass_count=2,
+            chain_length=64,
+            batch_size=8,
+            timer_quantum_ns=32.0,
+        ),
         elapsed_ticks=np.full(8, 64, dtype=np.uint64),
         batch_observation_counts=(8,),
         batch_clock_frequencies_hz=(2e9,),
@@ -716,8 +722,8 @@ def test_run_latency_reuses_instrumental_calibration(
     ]
     estimate_cost.assert_called_once_with(
         context,
-        control_u16,
-        control_u64,
+        control_unroll16=control_u16,
+        control_unroll64=control_u64,
         warmup_launches=metric.warmup.initial_launches,
         throttle_config=metric.throttle,
     )
