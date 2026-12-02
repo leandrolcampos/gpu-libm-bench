@@ -93,6 +93,7 @@ def test_random_generator_uses_distinct_input_streams() -> None:
 
     batch = generator.batch(32)
 
+    assert generator.domain == "paired"
     assert batch.domain == "paired"
     assert batch.size == 32
     assert set(batch.inputs) == {"x", "y"}
@@ -240,6 +241,7 @@ def test_spawn_is_pure_idempotent_and_produces_independent_streams() -> None:
     second_triple = generator.spawn(3)
     parent_after = generator.batch(32).inputs["x"]
 
+    assert [child.domain for child in first_triple] == ["core", "core", "core"]
     np.testing.assert_array_equal(parent_before, parent_after)
 
     samples = [child.batch(32).inputs["x"] for child in first_triple]

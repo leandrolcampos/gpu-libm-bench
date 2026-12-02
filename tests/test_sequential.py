@@ -24,7 +24,7 @@ from scipy.stats import t  # type: ignore[import-untyped]
 
 from gpu_libm_bench.benchmarks._sequential import (
     compute_paired_ratio_bounds,
-    compute_relative_mean_error,
+    compute_relative_error_of_mean,
     plan_doubling_stages,
     rotate_latin_square,
     spend_stage_alphas,
@@ -82,11 +82,11 @@ def test_spend_stage_alphas_rejects_invalid_arguments(
         spend_stage_alphas(confidence_level, num_stages)
 
 
-def test_compute_relative_mean_error_uses_two_sided_t_half_width() -> None:
-    assert compute_relative_mean_error(10.0, 0.0, 16, alpha=0.05) == 0.0
+def test_compute_relative_error_of_mean_uses_two_sided_t_half_width() -> None:
+    assert compute_relative_error_of_mean(10.0, 0.0, 16, alpha=0.05) == 0.0
 
     expected = float(t.ppf(0.975, 15)) * 2.0 / (10.0 * sqrt(16))
-    assert compute_relative_mean_error(10.0, 2.0, 16, alpha=0.05) == pytest.approx(
+    assert compute_relative_error_of_mean(10.0, 2.0, 16, alpha=0.05) == pytest.approx(
         expected
     )
 
@@ -103,11 +103,11 @@ def test_compute_relative_mean_error_uses_two_sided_t_half_width() -> None:
         (10.0, 1.0, 16, 1.0),
     ],
 )
-def test_compute_relative_mean_error_rejects_invalid_inputs(
+def test_compute_relative_error_of_mean_rejects_invalid_inputs(
     sample_mean: float, sample_stdev: float, count: int, alpha: float
 ) -> None:
     with pytest.raises(ValueError):
-        compute_relative_mean_error(sample_mean, sample_stdev, count, alpha=alpha)
+        compute_relative_error_of_mean(sample_mean, sample_stdev, count, alpha=alpha)
 
 
 def test_rotate_latin_square_rotates_cyclically_and_validates_inputs() -> None:
@@ -129,23 +129,31 @@ def test_compute_paired_ratio_bounds_supports_symmetric_and_asymmetric_alphas() 
     contrast = (101.0, 104.0, 97.0, 103.0)
     log_ratios = [log(c) - log(r) for r, c in zip(reference, contrast, strict=True)]
     center = mean(log_ratios)
-    sem = stdev(log_ratios) / sqrt(len(log_ratios))
+    standard_error_of_mean = stdev(log_ratios) / sqrt(len(log_ratios))
 
     symmetric = compute_paired_ratio_bounds(
         reference, contrast, lower_alpha=0.025, upper_alpha=0.025
     )
     t_sym = float(t.ppf(0.975, 3))
     assert symmetric.estimate == pytest.approx(exp(center))
-    assert symmetric.lower_bound == pytest.approx(exp(center - t_sym * sem))
-    assert symmetric.upper_bound == pytest.approx(exp(center + t_sym * sem))
+    assert symmetric.lower_bound == pytest.approx(
+        exp(center - t_sym * standard_error_of_mean)
+    )
+    assert symmetric.upper_bound == pytest.approx(
+        exp(center + t_sym * standard_error_of_mean)
+    )
 
     asymmetric = compute_paired_ratio_bounds(
         reference, contrast, lower_alpha=0.025 / 3, upper_alpha=0.025
     )
     t_low = float(t.ppf(1.0 - 0.025 / 3, 3))
     assert asymmetric.estimate == pytest.approx(exp(center))
-    assert asymmetric.lower_bound == pytest.approx(exp(center - t_low * sem))
-    assert asymmetric.upper_bound == pytest.approx(exp(center + t_sym * sem))
+    assert asymmetric.lower_bound == pytest.approx(
+        exp(center - t_low * standard_error_of_mean)
+    )
+    assert asymmetric.upper_bound == pytest.approx(
+        exp(center + t_sym * standard_error_of_mean)
+    )
     assert asymmetric.lower_bound < symmetric.lower_bound
 
 

@@ -61,7 +61,7 @@ def spend_stage_alphas(confidence_level: float, num_stages: int) -> tuple[float,
     return (first,) + (remaining,) * (num_stages - 1)
 
 
-def compute_relative_mean_error(
+def compute_relative_error_of_mean(
     sample_mean: float,
     sample_stdev: float,
     count: int,
@@ -118,12 +118,12 @@ def compute_paired_ratio_bounds(
     degrees_of_freedom = len(log_ratios) - 1
     lower_quantile = _compute_student_t_quantile(1.0 - lower_alpha, degrees_of_freedom)
     upper_quantile = _compute_student_t_quantile(1.0 - upper_alpha, degrees_of_freedom)
-    sem = stdev(log_ratios) / sqrt(len(log_ratios))
+    standard_error_of_mean = stdev(log_ratios) / sqrt(len(log_ratios))
 
     return RatioBounds(
         estimate=exp(center),
-        lower_bound=exp(center - lower_quantile * sem),
-        upper_bound=exp(center + upper_quantile * sem),
+        lower_bound=exp(center - lower_quantile * standard_error_of_mean),
+        upper_bound=exp(center + upper_quantile * standard_error_of_mean),
     )
 
 

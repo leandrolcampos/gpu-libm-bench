@@ -41,7 +41,7 @@ from gpu_libm_bench.inputs import InputBatch
 from gpu_libm_bench.kernels import KernelKind, KernelRequest, KernelSpec
 from gpu_libm_bench.types import Scalar
 
-from ._throttle import recovery_delay_s
+from ._throttle import ThrottlePolicy
 
 _THROUGHPUT_PREFIX_ARGUMENTS = (
     ("pass_count", False, "uint32"),
@@ -300,7 +300,7 @@ class ThroughputBenchmark:
                     break
 
                 consecutive_discards += 1
-                delay_s = recovery_delay_s(delay_s, consecutive_discards)
+                delay_s = ThrottlePolicy.recovery_delay_s(delay_s, consecutive_discards)
                 if delay_s > 0:
                     sleep(min(delay_s, remaining_s))
             else:

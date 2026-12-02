@@ -39,13 +39,13 @@ chain:
   max_quantization_error: 0.001
   discount_dependency_cost: true
 
-sampling:
+estimation:
   min_observations: 2048
   max_observations: 32768
   confidence_level: 0.95
-  max_relative_error: 0.015
+  max_relative_error_of_mean: 0.015
 
-stationarity:
+stationarity_check:
   enabled: true
   confidence_level: 0.95
   relative_tolerance: 0.02

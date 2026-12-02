@@ -87,15 +87,15 @@ class SampleConfig:
 
 
 @dataclass
-class SamplingConfig:
+class EstimationConfig:
     min_observations: int
     max_observations: int
     confidence_level: float
-    max_relative_error: float
+    max_relative_error_of_mean: float
 
 
 @dataclass
-class StationarityConfig:
+class StationarityCheckConfig:
     enabled: bool
     confidence_level: float
     relative_tolerance: float
@@ -139,8 +139,8 @@ class LatencyConfig(MetricConfig):
     case_timeout_s: float
     batch: LatencyBatchConfig
     chain: LatencyChainConfig
-    sampling: SamplingConfig
-    stationarity: StationarityConfig
+    estimation: EstimationConfig
+    stationarity_check: StationarityCheckConfig
     warmup: WarmupConfig
     throttle: ThrottleConfig
 

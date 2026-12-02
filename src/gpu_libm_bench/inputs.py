@@ -72,6 +72,10 @@ class InputGenerator(ABC):
             return RandomGenerator.from_config(config, signature, **kwargs)
         raise ValueError(f"unknown input generator: {config.name!r}")
 
+    @property
+    @abstractmethod
+    def domain(self) -> str: ...
+
     @abstractmethod
     def __str__(self) -> str: ...
 
@@ -124,6 +128,10 @@ class RandomGenerator(InputGenerator):
 
         distributions = _distributions_from_config(signature, config.inputs)
         return RandomGenerator(distributions, **kwargs)
+
+    @property
+    def domain(self) -> str:
+        return self._domain
 
     def __str__(self) -> str:
         return "\n".join(

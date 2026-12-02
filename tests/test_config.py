@@ -102,9 +102,10 @@ def test_latency_metric_config_loads_packaged_defaults(
     assert metric.chain.min_length == 64
     assert metric.chain.max_length == 16384
     assert metric.chain.discount_dependency_cost is True
-    assert metric.sampling.min_observations == 2048
-    assert metric.sampling.max_observations == 32768
-    assert metric.stationarity.enabled is True
+    assert metric.estimation.min_observations == 2048
+    assert metric.estimation.max_observations == 32768
+    assert metric.estimation.max_relative_error_of_mean == pytest.approx(0.015)
+    assert metric.stationarity_check.enabled is True
     assert metric.warmup.initial_launches == 4
     assert metric.warmup.between_kernel_launches == 1
 
