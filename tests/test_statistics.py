@@ -14,17 +14,20 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Tests for shared sequential sampling and paired-contrast statistics."""
+"""Tests for shared statistical utilities."""
 
 from math import exp, inf, log, nan, sqrt
 from statistics import mean, stdev
 
+import numpy as np
 import pytest
+from numpy.typing import NDArray
 from scipy.stats import t  # type: ignore[import-untyped]
 
-from gpu_libm_bench.benchmarks._sequential import (
+from gpu_libm_bench.benchmarks._statistics import (
     compute_paired_ratio_bounds,
     compute_relative_error_of_mean,
+    compute_trimmed_mean,
     plan_doubling_stages,
     rotate_latin_square,
     spend_stage_alphas,
@@ -80,6 +83,38 @@ def test_spend_stage_alphas_rejects_invalid_arguments(
 ) -> None:
     with pytest.raises(ValueError):
         spend_stage_alphas(confidence_level, num_stages)
+
+
+def test_compute_trimmed_mean_ignores_tail_outliers_and_preserves_modes() -> None:
+    # 32 observations: 10 at 10.0, 21 at 20.0, 1 preemption outlier at 500.0.
+    # 10% trim drops 3 lowest (10.0) and 3 highest (20.0, 20.0, 500.0).
+    values = [10.0] * 10 + [20.0] * 21 + [500.0]
+    expected = (7 * 10.0 + 19 * 20.0) / 26
+
+    assert compute_trimmed_mean(values) == pytest.approx(expected)
+    assert compute_trimmed_mean([10.0, 20.0, 30.0]) == pytest.approx(20.0)
+    assert compute_trimmed_mean(values, trim_fraction=0.0) == pytest.approx(
+        mean(values)
+    )
+
+
+@pytest.mark.parametrize(
+    ("values", "trim_fraction"),
+    [
+        ([], 0.1),
+        (np.array([[1.0, 2.0]]), 0.1),
+        ([1.0, nan], 0.1),
+        ([1.0, inf], 0.1),
+        ([1.0, 2.0], -0.1),
+        ([1.0, 2.0], 0.5),
+        ([1.0, 2.0], nan),
+    ],
+)
+def test_compute_trimmed_mean_rejects_invalid_arguments(
+    values: list[float] | NDArray[np.float64], trim_fraction: float
+) -> None:
+    with pytest.raises(ValueError):
+        compute_trimmed_mean(values, trim_fraction=trim_fraction)
 
 
 def test_compute_relative_error_of_mean_uses_two_sided_t_half_width() -> None:

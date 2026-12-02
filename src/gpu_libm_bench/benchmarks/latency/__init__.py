@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Dependent-call latency calibration, measurement, and analysis."""
+"""Dependent-call latency benchmarks."""
 
 from ._analysis import LatencyResult, analyze
 from ._benchmark import LatencyBenchmark, validate_latency_config

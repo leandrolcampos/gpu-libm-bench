@@ -14,13 +14,15 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Shared sequential sampling, alpha-spending, and paired-contrast statistics."""
+"""Shared statistical utilities for benchmarks."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
 from math import exp, isfinite, log, sqrt
 from statistics import mean, stdev
 
+import numpy as np
+from numpy.typing import NDArray
 from scipy.stats import t  # type: ignore[import-untyped]
 
 
@@ -59,6 +61,26 @@ def spend_stage_alphas(confidence_level: float, num_stages: int) -> tuple[float,
     first = alpha / 2.0
     remaining = first / (num_stages - 1)
     return (first,) + (remaining,) * (num_stages - 1)
+
+
+def compute_trimmed_mean(
+    values: Sequence[float] | NDArray[np.float64],
+    *,
+    trim_fraction: float = 0.1,
+) -> float:
+    if not isfinite(trim_fraction) or not (0.0 <= trim_fraction < 0.5):
+        raise ValueError("trim_fraction must be in [0, 0.5)")
+    array = np.asarray(values, dtype=np.float64)
+    if array.ndim != 1 or array.size == 0:
+        raise ValueError("values must be a nonempty one-dimensional sequence")
+    if not np.all(np.isfinite(array)):
+        raise ValueError("values must be finite")
+
+    trim_count = int(array.size * trim_fraction)
+    if trim_count == 0:
+        return float(np.mean(array))
+    ordered = np.sort(array)
+    return float(np.mean(ordered[trim_count:-trim_count]))
 
 
 def compute_relative_error_of_mean(

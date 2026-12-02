@@ -114,6 +114,24 @@ def latency_module(context: DeviceContext, cuda_probe_directory) -> DeviceModule
     return context.load_module(DeviceImage(path, target, "tests", (), None))
 
 
+def test_estimate_dependency_cost_from_identity_controls(
+    context: DeviceContext, module: DeviceModule
+) -> None:
+    identity = FunctionConfig(
+        "idf", SignatureConfig("float", [ArgumentConfig("x", "float", "input")]), {}
+    )
+    spec = KernelSpec.from_config(identity, kind=KernelKind.LATENCY)
+
+    estimate = estimate_dependency_cost(
+        context,
+        module.get_kernel("idfLatency16", spec=spec),
+        module.get_kernel("idfLatency64", spec=spec),
+    )
+
+    assert estimate.cycles_per_call is not None, estimate.failure_reason
+    assert estimate.cycles_per_call > 0.0
+
+
 @pytest.mark.parametrize("chain_length", [64, 512])
 def test_latency_benchmark_preserves_evaluation_results(
     context: DeviceContext,
@@ -168,19 +186,7 @@ def test_latency_benchmark_preserves_evaluation_results(
         KernelRequest("llvm-libm", function.name, kind, unroll_factor=1).symbol,
         spec=KernelSpec.from_config(function, kind=kind),
     )
-    identity = FunctionConfig(
-        "idf", SignatureConfig("float", [ArgumentConfig("x", "float", "input")]), {}
-    )
-    identity_spec = KernelSpec.from_config(identity, kind=kind)
-    estimate = estimate_dependency_cost(
-        context,
-        module.get_kernel("idfLatency16", spec=identity_spec),
-        module.get_kernel("idfLatency64", spec=identity_spec),
-        throttle_config=metric.throttle,
-    )
-    benchmark = LatencyBenchmark(
-        context, {1: kernel}, dependency_cost=estimate, config=metric
-    )
+    benchmark = LatencyBenchmark(context, {1: kernel}, config=metric)
     batch = inputs.InputBatch("core", {"x": source})
     generator = Mock(spec=inputs.InputGenerator, domain=batch.domain)
     generator.batches.side_effect = lambda size: repeat(
@@ -188,7 +194,9 @@ def test_latency_benchmark_preserves_evaluation_results(
     )
     deadline = monotonic() + metric.case_timeout_s
     calibration = benchmark.calibrate_workload(
-        batch, timer_quantum_ns=estimate.timer_quantum_ns, deadline=deadline
+        batch,
+        timer_quantum_ns=1e9 / context.device_info.timer_info.frequency_hz,
+        deadline=deadline,
     )
     collector = benchmark.create_collector(calibration, generator)
     observed = np.empty(source.size, dtype=np.uint32)

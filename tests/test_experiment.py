@@ -608,6 +608,53 @@ def test_input_sampling_does_not_consume_ordering_stream(
 # Experiment execution
 
 
+def test_run_builds_a_missing_backend(config: ExperimentConfig, execution) -> None:
+    experiment_module.get_backend_module.side_effect = BackendModuleNotFoundError(
+        "extension is missing"
+    )
+
+    Experiment(config).run()
+
+    experiment_module.build_backend.assert_called_once_with(
+        "cuda",
+        backend_sdk=experiment_module.resolve_backend_sdk.return_value,
+    )
+
+
+@pytest.mark.parametrize(
+    "operation",
+    ["build_kernels", "calibrate_workload"],
+)
+def test_run_propagates_failures_and_closes_the_context(
+    config: ExperimentConfig, execution, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    context, _ = execution
+    error = RuntimeError(f"{operation} failed")
+    if operation == "calibrate_workload":
+        benchmark = Mock()
+        benchmark.calibrate_workload.side_effect = error
+        monkeypatch.setattr(_latency, "LatencyBenchmark", Mock(return_value=benchmark))
+    else:
+        monkeypatch.setattr(experiment_module, operation, Mock(side_effect=error))
+
+    with pytest.raises(RuntimeError) as caught:
+        Experiment(config).run()
+
+    assert caught.value is error
+    context.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("return_type", "name"), [("_Float16", "idf16"), ("float", "idf"), ("double", "id")]
+)
+def test_latency_control_matches_return_type(return_type, name):
+    identity = _latency._get_identity_config(return_type)
+    assert identity.name == name
+    assert identity.signature.return_type == return_type
+    (argument,) = identity.signature.arguments
+    assert (argument.type, argument.role) == (return_type, "input")
+
+
 def test_run_latency_reuses_instrumental_calibration(
     config: ExperimentConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -719,42 +766,6 @@ def test_run_latency_rejects_duplicate_libraries_before_loading_modules(
             ordering_rng=np.random.default_rng(0),
         )
     context.load_module.assert_not_called()
-
-
-def test_run_builds_a_missing_backend(config: ExperimentConfig, execution) -> None:
-    experiment_module.get_backend_module.side_effect = BackendModuleNotFoundError(
-        "extension is missing"
-    )
-
-    Experiment(config).run()
-
-    experiment_module.build_backend.assert_called_once_with(
-        "cuda",
-        backend_sdk=experiment_module.resolve_backend_sdk.return_value,
-    )
-
-
-@pytest.mark.parametrize(
-    "operation",
-    ["build_kernels", "calibrate_workload"],
-)
-def test_run_propagates_failures_and_closes_the_context(
-    config: ExperimentConfig, execution, monkeypatch: pytest.MonkeyPatch, operation: str
-) -> None:
-    context, _ = execution
-    error = RuntimeError(f"{operation} failed")
-    if operation == "calibrate_workload":
-        benchmark = Mock()
-        benchmark.calibrate_workload.side_effect = error
-        monkeypatch.setattr(_latency, "LatencyBenchmark", Mock(return_value=benchmark))
-    else:
-        monkeypatch.setattr(experiment_module, operation, Mock(side_effect=error))
-
-    with pytest.raises(RuntimeError) as caught:
-        Experiment(config).run()
-
-    assert caught.value is error
-    context.__exit__.assert_called_once()
 
 
 def _two_library_config(config: ExperimentConfig) -> ExperimentConfig:
@@ -1022,17 +1033,6 @@ def test_latency_warmup_and_collection_share_turn_budget(
     _, warmed = benchmarks
     warmed.warmup.assert_called_once()
     assert warmed.measurement_deadlines == [warmed.warmup.call_args.kwargs["deadline"]]
-
-
-@pytest.mark.parametrize(
-    ("return_type", "name"), [("_Float16", "idf16"), ("float", "idf"), ("double", "id")]
-)
-def test_latency_control_matches_return_type(return_type, name):
-    identity = _latency._get_identity_config(return_type)
-    assert identity.name == name
-    assert identity.signature.return_type == return_type
-    (argument,) = identity.signature.arguments
-    assert (argument.type, argument.role) == (return_type, "input")
 
 
 @pytest.mark.parametrize(

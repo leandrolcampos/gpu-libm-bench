@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Latency benchmark facade."""
+"""Latency benchmark interface."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -28,6 +28,7 @@ from gpu_libm_bench.configs import LatencyChainConfig, LatencyConfig
 from gpu_libm_bench.devices import DeviceContext, DeviceInfo, DeviceKernel
 from gpu_libm_bench.kernels import KernelKind
 
+from .._statistics import compute_trimmed_mean
 from .._throttle import ThrottlePolicy
 from ._calibration import (
     LatencyCalibration,
@@ -385,15 +386,15 @@ class LatencyBenchmark:
             long_times_ns = timer_info.to_ns(long_ticks)
 
             length_delta = long_length - short_length
-            mean_chain_step_ns = float(
-                np.mean((long_times_ns - short_times_ns) / length_delta)
+            mean_chain_step_ns = compute_trimmed_mean(
+                (long_times_ns - short_times_ns) / length_delta
             )
             mean_chain_step_cycles: float | None = None
             if short_clock_hz is not None and long_clock_hz is not None:
                 short_cycles = short_ticks * (short_clock_hz / timer_hz)
                 long_cycles = long_ticks * (long_clock_hz / timer_hz)
-                mean_chain_step_cycles = float(
-                    np.mean((long_cycles - short_cycles) / length_delta)
+                mean_chain_step_cycles = compute_trimmed_mean(
+                    (long_cycles - short_cycles) / length_delta
                 )
             probes[unroll_factor] = _UnrollProbe(
                 short_times_ns=short_times_ns,

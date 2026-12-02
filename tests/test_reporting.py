@@ -24,7 +24,7 @@ import numpy as np
 import pytest
 from rich.console import Console
 
-from gpu_libm_bench.benchmarks._sequential import RatioBounds
+from gpu_libm_bench.benchmarks._statistics import RatioBounds
 from gpu_libm_bench.benchmarks.latency import (
     DependencyCostEstimate,
     LatencyCalibration,
@@ -424,6 +424,23 @@ def test_report_includes_provenance_when_requested(
 
     for raw_value in ("1234567", "7654321", "987654321", "10.123456789"):
         assert raw_value not in output
+
+
+def test_report_shows_collection_observation_range(
+    experiment: ExperimentResult,
+) -> None:
+    config = experiment.config
+    metric = config.metric
+    assert isinstance(metric, LatencyConfig)
+    collection = replace(
+        metric.collection, min_observations=2048, max_observations=32768
+    )
+    experiment = replace(
+        experiment,
+        config=replace(config, metric=replace(metric, collection=collection)),
+    )
+
+    assert "(2048–32768 observations)" in _render(experiment, show_details=True)
 
 
 def test_report_identifies_libraries_with_different_measurement_settings(

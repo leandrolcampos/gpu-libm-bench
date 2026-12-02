@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Latency observation validation and conversion."""
+"""Tick-to-latency conversion and dependency cost discounting."""
 
 from dataclasses import dataclass
 from math import isfinite

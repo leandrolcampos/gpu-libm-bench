@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Sequential latency measurement collection."""
+"""Latency collection with precision-based stopping."""
 
 from dataclasses import dataclass, field
 from math import isfinite
@@ -26,7 +26,7 @@ from gpu_libm_bench import inputs
 from gpu_libm_bench.configs import CollectionConfig
 from gpu_libm_bench.devices import DeviceInfo, DeviceKernel
 
-from .._sequential import (
+from .._statistics import (
     compute_relative_error_of_mean,
     plan_doubling_stages,
     spend_stage_alphas,

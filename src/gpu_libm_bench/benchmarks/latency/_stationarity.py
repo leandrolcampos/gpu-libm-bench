@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Stationarity checks for latency measurements."""
+"""Stationarity checks across chain lengths and pass counts."""
 
 from dataclasses import dataclass
 from enum import StrEnum
@@ -26,7 +26,7 @@ from gpu_libm_bench import inputs
 from gpu_libm_bench.configs import StationarityCheckConfig
 from gpu_libm_bench.devices import DeviceKernel
 
-from .._sequential import (
+from .._statistics import (
     RatioBounds,
     compute_paired_ratio_bounds,
     plan_doubling_stages,

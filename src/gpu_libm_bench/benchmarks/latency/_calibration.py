@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Latency workload parameter selection."""
+"""Selection of unroll factor, chain length, and batch size."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass

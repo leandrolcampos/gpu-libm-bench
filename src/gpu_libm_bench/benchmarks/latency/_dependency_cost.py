@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Dependency-cost estimation for latency benchmarks."""
+"""Timer quantum and dependency cost estimation."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass

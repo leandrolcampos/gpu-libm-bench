@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Statistical analysis of latency measurements."""
+"""Latency summary statistics."""
 
 from dataclasses import dataclass
 from math import sqrt
@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, ClassVar
 import numpy as np
 from numpy.typing import NDArray
 
-from .._sequential import compute_relative_error_of_mean
+from .._statistics import compute_relative_error_of_mean
 from ._observations import compute_latencies
 
 if TYPE_CHECKING:
