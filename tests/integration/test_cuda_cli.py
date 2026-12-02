@@ -35,9 +35,14 @@ def test_cli_prints_experiment_results_and_optional_details(tmp_path: Path) -> N
         "backend=cuda",
         "run.libraries=[llvm-libm]",
         "run.domains=[core]",
-        "metric.sample.size=2",
-        "metric.chain_length=32",
-        "metric.warmup_runs=1",
+        "metric.collection.min_observations=2",
+        "metric.collection.max_observations=2",
+        "metric.batch.min_size=2",
+        "metric.batch.max_size=2",
+        "metric.chain.unroll_factors=[4]",
+        "metric.chain.min_length=512",
+        "metric.chain.max_length=512",
+        "metric.warmup.initial_launches=1",
     ]
 
     for show_details in (False, True):

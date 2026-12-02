@@ -20,14 +20,39 @@ defaults:
 
 name: latency
 unit: ns/call
+case_timeout_s: 60.0
 
-sample:
-  size: 8192
-  timeout_s: 60.0
+batch:
+  min_size: 1
+  max_size: 2048
+  min_duration_ms: 2.0
+  max_duration_ms: 10.0
 
-should_discount_chain_cost: true
-chain_length: 8192
-warmup_runs: 10
+chain:
+  unroll_factors: [1, 2, 4, 8]
+  pass_count: 2
+  min_length: 64
+  max_length: 16384
+  min_pass_duration_us: 32.0
+  max_pass_duration_us: 200.0
+  max_fixed_cost_ratio: 0.002
+  max_quantization_error: 0.001
+  discount_dependency_cost: true
+
+collection:
+  min_observations: 2048
+  max_observations: 32768
+  confidence_level: 0.95
+  max_relative_error_of_mean: 0.015
+
+stationarity_check:
+  enabled: true
+  confidence_level: 0.95
+  relative_tolerance: 0.02
+
+warmup:
+  initial_launches: 4
+  between_kernel_launches: 1
 
 throttle:
   min_clock_ratio: 0.75

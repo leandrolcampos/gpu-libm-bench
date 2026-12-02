@@ -120,10 +120,14 @@ inline uint64_t endTiming(StorageType &State,
   return gpu::readSteadyCounter();
 }
 
-template <auto Function, typename StorageType, typename... InputTypes>
+template <auto Function, unsigned UnrollFactor, typename StorageType,
+          typename... InputTypes>
 void measureChain(uint32_t PassCount, uint32_t ChainLength,
                   StorageType ZeroMask, uint64_t *ElapsedTicks,
                   StorageType *Output, InputTypes... Inputs) {
+  static_assert(UnrollFactor > 0, "unroll factor must be positive");
+  static_assert(sizeof...(InputTypes) > 0, "at least one input is required");
+
   auto &FirstInput = getFirstArgument(Inputs...);
   using ReturnType = decltype(Function(Inputs...));
 
@@ -148,7 +152,7 @@ void measureChain(uint32_t PassCount, uint32_t ChainLength,
   for (uint32_t Pass = 0; Pass < PassCount; ++Pass) {
     Start = beginTiming(State, ZeroMask);
 
-#pragma clang loop unroll_count(4)
+#pragma clang loop unroll_count(UnrollFactor)
     for (uint32_t Step = 0; Step < ChainLength; ++Step) {
       const auto DependentInput =
           makeDependent(FirstInputUInt, State, ZeroMask);
@@ -167,15 +171,26 @@ void measureChain(uint32_t PassCount, uint32_t ChainLength,
 
 // The mixed ABI is intentional: ZeroMask is used on every chain step, so keep
 // it indirect to encourage a single load before the timed loop.
-template <auto Function, typename StorageType, typename... InputTypes>
+template <auto Function, unsigned UnrollFactor, typename StorageType,
+          typename... InputTypes>
 void measureLatency(uint32_t PassCount, uint32_t ChainLength,
-                    const StorageType *ZeroMask, uint64_t *ElapsedTicks,
-                    StorageType *Output, const InputTypes *...Inputs) {
+                    uint64_t BatchSize, const StorageType *ZeroMask,
+                    uint64_t *ElapsedTicks, StorageType *Output,
+                    const InputTypes *...Inputs) {
+  static_assert(UnrollFactor > 0, "unroll factor must be positive");
+  static_assert(sizeof...(InputTypes) > 0, "at least one input is required");
+
   if (gpu::globalThreadId() != 0)
     return;
 
-  detail::latency::measureChain<Function>(PassCount, ChainLength, ZeroMask[0],
-                                          ElapsedTicks, Output, Inputs[0]...);
+  const StorageType Mask = ZeroMask[0];
+
+#pragma clang loop unroll(disable)
+  for (uint64_t Index = 0; Index < BatchSize; ++Index) {
+    detail::latency::measureChain<Function, UnrollFactor>(
+        PassCount, ChainLength, Mask, ElapsedTicks + Index, Output + Index,
+        Inputs[Index]...);
+  }
 }
 
 } // namespace gpu_libm_bench

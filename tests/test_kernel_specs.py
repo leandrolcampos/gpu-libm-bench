@@ -22,13 +22,44 @@ from gpu_libm_bench.configs import ArgumentConfig, FunctionConfig, SignatureConf
 from gpu_libm_bench.kernels import KernelArgument, KernelKind, KernelRequest, KernelSpec
 
 
-def test_throughput_request_validates_unroll_factor_and_uses_it_in_symbol() -> None:
-    kind = KernelKind.THROUGHPUT
-    request = KernelRequest("libdevice", "expf", kind, unroll_factor=4)
-    assert request.symbol == "expfThroughput4"
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        (KernelKind.EVALUATION, ()),
+        (KernelKind.LATENCY, (1, 2, 4, 8)),
+        (KernelKind.THROUGHPUT, (1, 2, 4, 8)),
+    ],
+)
+def test_kernel_kind_exposes_expected_unroll_factors(
+    kind: KernelKind, expected: tuple[int, ...]
+) -> None:
+    assert kind.unroll_factors == expected
+
+
+def test_evaluation_request_builds_symbol_and_rejects_unroll_factor() -> None:
+    request = KernelRequest("libdevice", "expf", KernelKind.EVALUATION)
+    assert request.symbol == "expfEvaluation"
 
     with pytest.raises(ValueError, match="unroll_factor"):
-        KernelRequest("libdevice", "expf", kind, unroll_factor=3)
+        KernelRequest("libdevice", "expf", KernelKind.EVALUATION, unroll_factor=1)
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected_symbol"),
+    [
+        (KernelKind.LATENCY, "expfLatency4"),
+        (KernelKind.THROUGHPUT, "expfThroughput4"),
+    ],
+)
+def test_unrolled_request_validates_unroll_factor_and_uses_it_in_symbol(
+    kind: KernelKind, expected_symbol: str
+) -> None:
+    request = KernelRequest("libdevice", "expf", kind, unroll_factor=4)
+    assert request.symbol == expected_symbol
+
+    for invalid in (None, 3, True):
+        with pytest.raises(ValueError, match="unroll_factor"):
+            KernelRequest("libdevice", "expf", kind, unroll_factor=invalid)  # type: ignore[arg-type]
 
 
 def test_evaluation_spec_uses_signature_for_input_and_output_pointers() -> None:
@@ -98,6 +129,7 @@ def test_latency_spec_uses_float_storage_for_mask_and_output(
         == (
             KernelArgument("pass_count", "uint32", False),
             KernelArgument("chain_length", "uint32", False),
+            KernelArgument("batch_size", "uint64", False),
             KernelArgument("mask", storage_dtype, True),
             KernelArgument("elapsed_ticks", "uint64", True),
             KernelArgument("output", storage_dtype, True),

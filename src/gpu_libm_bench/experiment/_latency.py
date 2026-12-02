@@ -16,23 +16,31 @@
 
 """Latency execution and result aggregation for experiments."""
 
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
-from functools import partial
+from time import monotonic
+
+import numpy as np
 
 from gpu_libm_bench import inputs
 from gpu_libm_bench.benchmarks.latency import (
-    ChainCostEstimate,
+    DependencyCostEstimate,
     LatencyBenchmark,
+    LatencyCalibration,
+    LatencyCollector,
     LatencyResult,
+    LatencyStationarityChecker,
     analyze,
+    estimate_dependency_cost,
+    validate_latency_config,
 )
 from gpu_libm_bench.compiler.images import DeviceImageBuildInfo
 from gpu_libm_bench.configs import (
     ArgumentConfig,
     FunctionConfig,
+    LatencyConfig,
     SignatureConfig,
-    ThrottleConfig,
 )
 from gpu_libm_bench.devices import DeviceContext, DeviceInfo
 from gpu_libm_bench.kernels import KernelKind, KernelRequest, KernelSpec
@@ -42,10 +50,10 @@ from gpu_libm_bench.kernels import KernelKind, KernelRequest, KernelSpec
 class LatencyResults(Mapping[str, LatencyResult]):
     image_build_info: DeviceImageBuildInfo
     results: tuple[LatencyResult, ...]
-    chain_cost: ChainCostEstimate | None = None
+    dependency_cost: DependencyCostEstimate | None = None
 
     def __post_init__(self) -> None:
-        domains = [result.measurement.inputs.domain for result in self.results]
+        domains = [result.measurement.domain for result in self.results]
         if len(set(domains)) != len(domains):
             raise ValueError(
                 "latency results must contain at most one result per domain"
@@ -53,12 +61,12 @@ class LatencyResults(Mapping[str, LatencyResult]):
 
     def __getitem__(self, domain: str) -> LatencyResult:
         for result in self.results:
-            if result.measurement.inputs.domain == domain:
+            if result.measurement.domain == domain:
                 return result
         raise KeyError(domain)
 
     def __iter__(self) -> Iterator[str]:
-        return (result.measurement.inputs.domain for result in self.results)
+        return (result.measurement.domain for result in self.results)
 
     def __len__(self) -> int:
         return len(self.results)
@@ -74,7 +82,7 @@ class LatencyResults(Mapping[str, LatencyResult]):
             if result.measurement.device_info != device_info:
                 raise ValueError("measurement device does not match device_info")
 
-            domain = result.measurement.inputs.domain
+            domain = result.measurement.domain
             if domain not in domain_names:
                 raise ValueError(f"latency result has an unknown domain: {domain!r}")
             if domain not in generator_descriptions:
@@ -104,62 +112,180 @@ def run(
     function: FunctionConfig,
     image_build_infos: Sequence[DeviceImageBuildInfo],
     input_generators: Mapping[str, inputs.InputGenerator],
+    config: LatencyConfig,
     *,
-    sample_size: int,
-    timeout_s: float,
-    chain_length: int,
-    warmup_runs: int,
-    throttle: ThrottleConfig,
-    should_discount_chain_cost: bool,
+    ordering_rng: np.random.Generator,
 ) -> tuple[LatencyResults, ...]:
+    validate_latency_config(config)
+    if not image_build_infos:
+        return ()
+    libraries = tuple(info.image.library for info in image_build_infos)
+    seen: set[str] = set()
+    for library in libraries:
+        if library in seen:
+            raise ValueError(f"duplicate latency library: {library!r}")
+        seen.add(library)
+    prepared, dependency_cost = _prepare_benchmarks(
+        context, function, image_build_infos, config
+    )
+
+    benchmarks = dict(zip(libraries, prepared, strict=True))
+    results: dict[str, list[LatencyResult]] = {library: [] for library in libraries}
+    last_library: str | None = None
+    for generator in input_generators.values():
+        domain_results, last_library = _measure_domain(
+            function.name,
+            benchmarks,
+            generator,
+            timer_quantum_ns=dependency_cost.timer_quantum_ns,
+            ordering_rng=ordering_rng,
+            last_library=last_library,
+            config=config,
+        )
+        for library, result in domain_results.items():
+            results[library].append(result)
+
+    return tuple(
+        LatencyResults(info, tuple(results[info.image.library]), dependency_cost)
+        for info in image_build_infos
+    )
+
+
+def _measure_domain(
+    function_name: str,
+    benchmarks: Mapping[str, LatencyBenchmark],
+    generator: inputs.InputGenerator,
+    *,
+    timer_quantum_ns: float,
+    ordering_rng: np.random.Generator,
+    last_library: str | None,
+    config: LatencyConfig,
+) -> tuple[dict[str, LatencyResult], str | None]:
+    calibration_gen, collection_gen, stationarity_gen = generator.spawn(3)
+    pilot_batch = calibration_gen.batch(min(32, config.collection.min_observations))
+    warmup_batch = pilot_batch[:1]
+    remaining_s = dict.fromkeys(benchmarks, config.case_timeout_s)
+    calibrations: dict[str, LatencyCalibration] = {}
+
+    @contextmanager
+    def turn(library: str) -> Iterator[float]:
+        timeout_message = (
+            f"latency measurement for domain {generator.domain!r} timed out"
+        )
+        try:
+            if remaining_s[library] <= 0.0:
+                raise TimeoutError(timeout_message)
+            deadline = monotonic() + remaining_s[library]
+            yield deadline
+            remaining_s[library] = deadline - monotonic()
+            if remaining_s[library] <= 0.0:
+                raise TimeoutError(timeout_message)
+        except TimeoutError as error:
+            raise TimeoutError(f"{function_name} ({library}): {error}") from error
+
+    for library in ordering_rng.permutation(list(benchmarks)).tolist():
+        benchmark = benchmarks[library]
+        with turn(library) as deadline:
+            calibration = benchmark.calibrate_workload(
+                pilot_batch, timer_quantum_ns=timer_quantum_ns, deadline=deadline
+            )
+        calibrations[library] = calibration
+        if not benchmark.is_fixed_workload:
+            last_library = library
+
+    def interleave[T: (LatencyCollector, LatencyStationarityChecker)](
+        cases: Mapping[str, T], advance: Callable[[T, float], None]
+    ) -> None:
+        nonlocal last_library
+        warmup_launches = config.warmup.between_kernel_launches
+        active = [library for library, case in cases.items() if not case.is_finished]
+        while active:
+            for library in ordering_rng.permutation(active).tolist():
+                with turn(library) as deadline:
+                    if (
+                        warmup_launches
+                        and last_library is not None
+                        and last_library != library
+                    ):
+                        calibration = calibrations[library]
+                        benchmarks[library].warmup(
+                            warmup_batch,
+                            unroll_factor=calibration.unroll_factor,
+                            pass_count=calibration.pass_count,
+                            chain_length=calibration.chain_length,
+                            launches=warmup_launches,
+                            deadline=deadline,
+                        )
+                    advance(cases[library], deadline)
+                    last_library = library
+            active = [library for library in active if not cases[library].is_finished]
+
+    collectors = {
+        library: benchmark.create_collector(calibrations[library], collection_gen)
+        for library, benchmark in benchmarks.items()
+    }
+    interleave(
+        collectors,
+        lambda collector, deadline: collector.measure_next_batch(deadline=deadline),
+    )
+
+    checkers = {
+        library: benchmark.create_stationarity_checker(
+            calibrations[library], stationarity_gen
+        )
+        for library, benchmark in benchmarks.items()
+    }
+    interleave(
+        checkers,
+        lambda checker, deadline: checker.measure_next_round(deadline=deadline),
+    )
+
+    results = {
+        library: analyze(collector.build_measurement(checkers[library].result))
+        for library, collector in collectors.items()
+    }
+    return results, last_library
+
+
+def _prepare_benchmarks(
+    context: DeviceContext,
+    function: FunctionConfig,
+    image_build_infos: Sequence[DeviceImageBuildInfo],
+    config: LatencyConfig,
+) -> tuple[tuple[LatencyBenchmark, ...], DependencyCostEstimate]:
     kind = KernelKind.LATENCY
     spec = KernelSpec.from_config(function, kind=kind)
     identity = _get_identity_config(function.signature.return_type)
     identity_spec = KernelSpec.from_config(identity, kind=kind)
 
-    benchmark_for = partial(
-        LatencyBenchmark,
+    modules = [context.load_module(info.image) for info in image_build_infos]
+    first_module = modules[0]
+    dependency_cost = estimate_dependency_cost(
         context,
-        timeout_s=timeout_s,
-        chain_length=chain_length,
-        warmup_runs=warmup_runs,
-        min_clock_ratio=throttle.min_clock_ratio,
-        initial_delay_s=throttle.initial_delay_s,
+        first_module.get_kernel(f"{identity.name}Latency16", spec=identity_spec),
+        first_module.get_kernel(f"{identity.name}Latency64", spec=identity_spec),
+        warmup_launches=config.warmup.initial_launches,
+        throttle_config=config.throttle,
     )
 
-    chain_cost = None
-    results = []
-    for image_build_info in image_build_infos:
-        image = image_build_info.image
-        module = context.load_module(image)
-        if chain_cost is None:
-            control_request = KernelRequest(image.library, identity.name, kind)
-            control = module.get_kernel(control_request.symbol, spec=identity_spec)
-            chain_cost = benchmark_for(control).estimate_chain_cost()
-
-        request = KernelRequest(image.library, function.name, kind)
-        kernel = module.get_kernel(request.symbol, spec=spec)
-        benchmark = benchmark_for(kernel)
-
-        try:
-            measurements = tuple(
-                analyze(
-                    benchmark.measure(
-                        generator.batch(sample_size),
-                        record_clocks=should_discount_chain_cost
-                        and chain_cost.cycles_per_call is not None,
-                    ),
-                    chain_cost=chain_cost,
-                    should_discount_chain_cost=should_discount_chain_cost,
-                )
-                for generator in input_generators.values()
+    benchmarks = []
+    for info, module in zip(image_build_infos, modules, strict=True):
+        kernels = {
+            factor: module.get_kernel(
+                KernelRequest(
+                    info.image.library, function.name, kind, unroll_factor=factor
+                ).symbol,
+                spec=spec,
             )
-        except TimeoutError as error:
-            raise TimeoutError(f"{function.name} ({image.library}): {error}") from error
+            for factor in config.chain.unroll_factors
+        }
+        benchmarks.append(
+            LatencyBenchmark(
+                context, kernels, dependency_cost=dependency_cost, config=config
+            )
+        )
 
-        results.append(LatencyResults(image_build_info, measurements, chain_cost))
-
-    return tuple(results)
+    return tuple(benchmarks), dependency_cost
 
 
 def _get_identity_config(return_type: str) -> FunctionConfig:

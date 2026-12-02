@@ -87,15 +87,15 @@ class SampleConfig:
 
 
 @dataclass
-class SamplingConfig:
+class CollectionConfig:
     min_observations: int
     max_observations: int
     confidence_level: float
-    max_relative_error: float
+    max_relative_error_of_mean: float
 
 
 @dataclass
-class StationarityConfig:
+class StationarityCheckConfig:
     enabled: bool
     confidence_level: float
     relative_tolerance: float
@@ -114,12 +114,35 @@ class ThrottleConfig:
 
 
 @dataclass
+class LatencyBatchConfig:
+    min_size: int
+    max_size: int
+    min_duration_ms: float
+    max_duration_ms: float
+
+
+@dataclass
+class LatencyChainConfig:
+    unroll_factors: list[int]
+    pass_count: int
+    min_length: int
+    max_length: int
+    min_pass_duration_us: float
+    max_pass_duration_us: float
+    max_fixed_cost_ratio: float
+    max_quantization_error: float
+    discount_dependency_cost: bool
+
+
+@dataclass
 class LatencyConfig(MetricConfig):
-    sample: SampleConfig
-    chain_length: int
-    warmup_runs: int
+    case_timeout_s: float
+    batch: LatencyBatchConfig
+    chain: LatencyChainConfig
+    collection: CollectionConfig
+    stationarity_check: StationarityCheckConfig
+    warmup: WarmupConfig
     throttle: ThrottleConfig
-    should_discount_chain_cost: bool = True
 
 
 @dataclass

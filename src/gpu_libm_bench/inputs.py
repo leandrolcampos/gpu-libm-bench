@@ -47,10 +47,6 @@ class InputBatch:
     domain: str
     inputs: dict[str, NDArray[Scalar]]
 
-    @property
-    def size(self) -> int:
-        return len(next(iter(self.inputs.values())))
-
     def __getitem__(self, key: slice) -> "InputBatch":
         if not isinstance(key, slice):
             raise TypeError("InputBatch indices must be slices")
@@ -59,6 +55,10 @@ class InputBatch:
             domain=self.domain,
             inputs={name: values[key] for name, values in self.inputs.items()},
         )
+
+    @property
+    def size(self) -> int:
+        return len(next(iter(self.inputs.values())))
 
 
 class InputGenerator(ABC):
@@ -74,6 +74,10 @@ class InputGenerator(ABC):
 
     @abstractmethod
     def __str__(self) -> str: ...
+
+    @property
+    @abstractmethod
+    def domain(self) -> str: ...
 
     @abstractmethod
     def batches(
@@ -130,6 +134,10 @@ class RandomGenerator(InputGenerator):
             f"{name}: {distribution}"
             for name, distribution in self._distributions.items()
         )
+
+    @property
+    def domain(self) -> str:
+        return self._domain
 
     def batches(
         self,

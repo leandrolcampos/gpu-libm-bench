@@ -181,12 +181,8 @@ class Experiment:
                         config.function,
                         image_build_infos,
                         self._input_generators,
-                        sample_size=metric.sample.size,
-                        timeout_s=metric.sample.timeout_s,
-                        chain_length=metric.chain_length,
-                        warmup_runs=metric.warmup_runs,
-                        throttle=metric.throttle,
-                        should_discount_chain_cost=metric.should_discount_chain_cost,
+                        metric,
+                        ordering_rng=self.ordering_rng,
                     )
                 case ThroughputConfig():
                     results = _throughput.run(

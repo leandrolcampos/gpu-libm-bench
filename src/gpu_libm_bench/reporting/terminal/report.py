@@ -96,7 +96,8 @@ def _configuration_report(experiment: ExperimentResult) -> Group:
         case LatencyConfig(name="latency"):
             metric_details = _latency.build_details(
                 experiment.results_for(LatencyResults),
-                experiment.config.function.signature.return_type,
+                metric,
+                return_type=experiment.config.function.signature.return_type,
             )
         case ThroughputConfig(name="throughput"):
             metric_details = _throughput.build_details(
@@ -153,7 +154,7 @@ def _device_details(device_info: DeviceInfo, *, metric: str) -> Group:
         memory,
         Text(
             f"Timer: {timer_info.source}, {timer_info.counter_bits} bits, "
-            f"{timer_info.frequency_hz} Hz"
+            f"{timer_info.frequency_hz:,} Hz"
         ),
     )
 

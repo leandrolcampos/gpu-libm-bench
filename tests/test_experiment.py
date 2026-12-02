@@ -22,14 +22,13 @@ from dataclasses import replace
 from math import exp, log, sqrt
 from pathlib import Path
 from statistics import mean, stdev
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, call
 
 import numpy as np
 import pytest
 from hydra import compose, initialize_config_module
 from rich.console import Console
 
-from gpu_libm_bench import inputs
 from gpu_libm_bench.benchmarks import latency, throughput
 from gpu_libm_bench.compiler.backends import BackendModuleNotFoundError
 from gpu_libm_bench.compiler.images import DeviceImageBuildInfo
@@ -77,7 +76,7 @@ def config() -> ExperimentConfig:
                 "metric=latency",
                 "backend=cuda",
                 "run.libraries=[llvm-libm]",
-                "metric.sample.size=128",
+                "metric.collection.min_observations=128",
             ],
         )
 
@@ -101,18 +100,16 @@ def experiment_result(config: ExperimentConfig) -> ExperimentResult:
         TimerInfo("timer", 64, 10**9),
     )
     measurement = latency.LatencyMeasurement(
-        inputs=inputs.InputBatch(
-            "core", {"x": np.ones(config.metric.sample.size, dtype=np.float32)}
-        ),
-        elapsed_ticks=np.full(
-            config.metric.sample.size,
-            config.metric.chain_length,
-            dtype=np.uint64,
-        ),
+        domain="core",
         device_info=device_info,
-        pass_count=2,
-        chain_length=config.metric.chain_length,
-        warmup_runs=config.metric.warmup_runs,
+        calibration=latency.LatencyCalibration(4, 2, 64, 8, 32.0),
+        elapsed_ticks=np.full(8, 64, dtype=np.uint64),
+        batch_observation_counts=(8,),
+        batch_clock_frequencies_hz=(2e9,),
+        stage_alpha=0.05,
+        stationarity=latency.LatencyStationarityResult(
+            latency.LatencyStationarityStatus.DISABLED, 0
+        ),
     )
 
     target = CompilationTarget("cuda", config.backend.target_triple, "sm_120")
@@ -163,30 +160,99 @@ def execution(
         )
 
     benchmarks = []
+    events = []
+    context.latency_events = events
 
-    def benchmark(
-        context,
-        kernel,
-        *,
-        timeout_s,
-        chain_length,
-        warmup_runs,
-        min_clock_ratio,
-        initial_delay_s,
-    ):
-        value = Mock()
-        value.measure.side_effect = lambda batch, *, record_clocks: (
-            latency.LatencyMeasurement(
-                inputs=batch,
-                elapsed_ticks=np.full(batch.size, chain_length, dtype=np.uint64),
-                device_info=context.device_info,
-                pass_count=2,
-                chain_length=chain_length,
-                warmup_runs=warmup_runs,
+    def load_module(image):
+        module = Mock()
+
+        def get_kernel(symbol, *, spec):
+            kernel = Mock(symbol=symbol, library=image.library)
+            kernel.spec = spec
+            return kernel
+
+        module.get_kernel.side_effect = get_kernel
+        return module
+
+    context.load_module.side_effect = load_module
+
+    def benchmark(context, kernels, *, dependency_cost, config):
+        kernel = next(iter(kernels.values()))
+        library = kernel.library
+        fixed = (
+            len(config.chain.unroll_factors) == 1
+            and config.chain.min_length == config.chain.max_length
+            and config.batch.min_size == config.batch.max_size
+        )
+        value = Mock(is_fixed_workload=fixed)
+        value.library = library
+        value.measurement_deadlines = []
+        value.sampled_batches = []
+        value.stationarity_batches = []
+
+        def calibrate_workload(pilot_batch, *, timer_quantum_ns, deadline):
+            events.append(("calibrate", library, pilot_batch.domain))
+            return latency.LatencyCalibration(
+                unroll_factor=config.chain.unroll_factors[0],
+                pass_count=config.chain.pass_count,
+                chain_length=config.chain.min_length,
+                batch_size=config.batch.min_size
+                if fixed
+                else (35 if library == "other" else 64),
+                timer_quantum_ns=timer_quantum_ns,
+                chain_step_ns=None if fixed else 10.0,
             )
+
+        def make_runner(batches, phase):
+            runner = Mock(device_info=context.device_info)
+
+            def measure_batch(
+                kernel, batch, *, pass_count, chain_length, deadline, require_clock
+            ):
+                events.append((phase, library, batch.domain))
+                value.measurement_deadlines.append(deadline)
+                batches.append(batch)
+                return np.full(batch.size, 10 * chain_length, dtype=np.uint64), 2e9
+
+            runner.measure_batch.side_effect = measure_batch
+            return runner
+
+        def create_collector(calibration, generator):
+            return latency.LatencyCollector(
+                make_runner(value.sampled_batches, "collect"),
+                kernel,
+                calibration=calibration,
+                input_generator=generator,
+                config=config.collection,
+            )
+
+        def create_checker(calibration, generator):
+            return latency.LatencyStationarityChecker(
+                make_runner(value.stationarity_batches, "tost"),
+                kernel,
+                calibration=calibration,
+                input_generator=generator,
+                config=config.stationarity_check,
+            )
+
+        value.calibrate_workload.side_effect = calibrate_workload
+        value.create_collector.side_effect = create_collector
+        value.create_stationarity_checker.side_effect = create_checker
+        value.warmup.side_effect = lambda batch, **kwargs: events.append(
+            ("warmup", library, batch.domain)
         )
         benchmarks.append(value)
         return value
+
+    monkeypatch.setattr(
+        _latency,
+        "estimate_dependency_cost",
+        Mock(
+            return_value=latency.DependencyCostEstimate(
+                (8192,), 32.0, cycles_per_call=4.0
+            )
+        ),
+    )
 
     monkeypatch.setattr(
         experiment_module, "resolve_backend_sdk", Mock(return_value=backend_sdk)
@@ -258,9 +324,7 @@ def test_experiment_result_rejects_inconsistent_metadata_and_measurements(
                 device_info=replace(experiment_result.device_info, id=1),
             )
         else:
-            measurement = replace(
-                measurement, inputs=replace(measurement.inputs, domain="unknown")
-            )
+            measurement = replace(measurement, domain="unknown")
         changes["results"] = (
             replace(
                 library,
@@ -406,12 +470,11 @@ def test_run_samples_inputs_within_each_domain_bounds(
     )
     assert isinstance(config.metric, LatencyConfig)
 
+    _, benchmarks = execution
     result = Experiment(config).run()
-    batches = [item.measurement.inputs for item in result.results[0].results]
+    assert list(result.results[0]) == ["core", "shifted"]
 
-    assert [batch.domain for batch in batches] == ["core", "shifted"]
-
-    for batch in batches:
+    for batch in benchmarks[0].sampled_batches:
         assert set(batch.inputs) == {"x"}
         input_values = batch.inputs["x"]
 
@@ -420,7 +483,7 @@ def test_run_samples_inputs_within_each_domain_bounds(
         bounds = generator.inputs["x"]
 
         assert input_values.dtype == np.dtype(np.float32)
-        assert input_values.shape == (config.metric.sample.size,)
+        assert input_values.shape == (batch.size,)
         assert input_values.flags.c_contiguous
         assert np.all(input_values >= bounds["low"])
         assert np.all(input_values <= bounds["high"])
@@ -434,27 +497,34 @@ def test_selected_domain_inputs_are_reproducible(
     config = replace(
         config,
         run=replace(config.run, domains=domains),
-        metric=replace(config.metric, sample=replace(config.metric.sample, size=32)),
+        metric=replace(
+            config.metric,
+            collection=replace(
+                config.metric.collection, min_observations=32, max_observations=32
+            ),
+        ),
     )
+    _, benchmarks = execution
     experiment = Experiment(config)
     first = experiment.run().results[0]
     expected_domains = list(config.function.domains) if domains is None else domains
     assert list(first) == expected_domains
+    first_benchmark = benchmarks[0]
 
-    for repeated in (experiment.run(), Experiment(config).run()):
-        for domain, result in repeated.results[0].items():
+    for repeated_experiment in (experiment, Experiment(config)):
+        repeated_experiment.run()
+        for domain in expected_domains:
             np.testing.assert_array_equal(
-                result.measurement.inputs.inputs["x"].view(np.uint32),
-                first[domain].measurement.inputs.inputs["x"].view(np.uint32),
+                _collected_inputs(benchmarks[-1], domain),
+                _collected_inputs(first_benchmark, domain),
             )
 
     changed_seed = replace(config, run=replace(config.run, seed=123))
-    changed = Experiment(changed_seed).run().results[0]
-    domain = next(iter(first))
-
+    Experiment(changed_seed).run()
+    domain = expected_domains[0]
     assert not np.array_equal(
-        changed[domain].measurement.inputs.inputs["x"],
-        first[domain].measurement.inputs.inputs["x"],
+        _collected_inputs(benchmarks[-1], domain),
+        _collected_inputs(first_benchmark, domain),
     )
 
 
@@ -471,11 +541,22 @@ def test_identical_domains_use_distinct_streams(
             },
         ),
     )
-    results = Experiment(paired).run().results[0]
+    _, benchmarks = execution
+    Experiment(paired).run()
 
     assert not np.array_equal(
-        results["left"].measurement.inputs.inputs["x"],
-        results["right"].measurement.inputs.inputs["x"],
+        _collected_inputs(benchmarks[0], "left"),
+        _collected_inputs(benchmarks[0], "right"),
+    )
+
+
+def _collected_inputs(benchmark, domain: str) -> np.ndarray:
+    return np.concatenate(
+        [
+            batch.inputs["x"]
+            for batch in benchmark.sampled_batches
+            if batch.domain == domain
+        ]
     )
 
 
@@ -542,16 +623,16 @@ def test_run_builds_a_missing_backend(config: ExperimentConfig, execution) -> No
 
 @pytest.mark.parametrize(
     "operation",
-    ["build_kernels", "measure"],
+    ["build_kernels", "calibrate_workload"],
 )
 def test_run_propagates_failures_and_closes_the_context(
     config: ExperimentConfig, execution, monkeypatch: pytest.MonkeyPatch, operation: str
 ) -> None:
     context, _ = execution
     error = RuntimeError(f"{operation} failed")
-    if operation == "measure":
+    if operation == "calibrate_workload":
         benchmark = Mock()
-        benchmark.measure.side_effect = error
+        benchmark.calibrate_workload.side_effect = error
         monkeypatch.setattr(_latency, "LatencyBenchmark", Mock(return_value=benchmark))
     else:
         monkeypatch.setattr(experiment_module, operation, Mock(side_effect=error))
@@ -563,10 +644,131 @@ def test_run_propagates_failures_and_closes_the_context(
     context.__exit__.assert_called_once()
 
 
-def test_run_measures_each_library_with_the_same_domain_inputs(
-    config: ExperimentConfig, execution, tmp_path: Path
+@pytest.mark.parametrize(
+    ("return_type", "name"), [("_Float16", "idf16"), ("float", "idf"), ("double", "id")]
+)
+def test_latency_control_matches_return_type(return_type, name):
+    identity = _latency._get_identity_config(return_type)
+    assert identity.name == name
+    assert identity.signature.return_type == return_type
+    (argument,) = identity.signature.arguments
+    assert (argument.type, argument.role) == (return_type, "input")
+
+
+def test_run_latency_reuses_instrumental_calibration(
+    config: ExperimentConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    context, benchmarks = execution
+    assert isinstance(config.metric, LatencyConfig)
+    metric = replace(
+        config.metric,
+        chain=replace(config.metric.chain, unroll_factors=[2, 8]),
+    )
+    target = CompilationTarget("cuda", config.backend.target_triple, "sm_120")
+    images = (
+        DeviceImage(Path("/first.cubin"), target, "first", ("expf",), None),
+        DeviceImage(Path("/second.cubin"), target, "second", ("expf",), None),
+    )
+    build_infos = [Mock(spec=DeviceImageBuildInfo, image=image) for image in images]
+    control_u16, control_u64 = Mock(), Mock()
+    first_kernels = {2: Mock(), 8: Mock()}
+    second_kernels = {2: Mock(), 8: Mock()}
+    first_module, second_module = Mock(), Mock()
+    first_module.get_kernel.side_effect = [
+        control_u16,
+        control_u64,
+        *first_kernels.values(),
+    ]
+    second_module.get_kernel.side_effect = list(second_kernels.values())
+    context = Mock()
+    context.load_module.side_effect = [first_module, second_module]
+
+    estimate = latency.DependencyCostEstimate(
+        (8192, 32768, 131072), 32.0, failure_reason="clock unavailable"
+    )
+    estimate_cost = Mock(return_value=estimate)
+    build_benchmark = Mock(side_effect=[Mock(), Mock()])
+    monkeypatch.setattr(_latency, "estimate_dependency_cost", estimate_cost)
+    monkeypatch.setattr(_latency, "LatencyBenchmark", build_benchmark)
+
+    results = _latency.run(
+        context,
+        config.function,
+        build_infos,
+        {},
+        metric,
+        ordering_rng=np.random.default_rng(0),
+    )
+
+    assert [result.image_build_info for result in results] == build_infos
+    assert context.load_module.call_args_list == [call(image) for image in images]
+    identity = _latency._get_identity_config("float")
+    identity_spec = KernelSpec.from_config(identity, kind=KernelKind.LATENCY)
+    function_spec = KernelSpec.from_config(config.function, kind=KernelKind.LATENCY)
+    assert first_module.get_kernel.call_args_list == [
+        call("idfLatency16", spec=identity_spec),
+        call("idfLatency64", spec=identity_spec),
+        call("expfLatency2", spec=function_spec),
+        call("expfLatency8", spec=function_spec),
+    ]
+    assert second_module.get_kernel.call_args_list == [
+        call("expfLatency2", spec=function_spec),
+        call("expfLatency8", spec=function_spec),
+    ]
+    estimate_cost.assert_called_once_with(
+        context,
+        control_u16,
+        control_u64,
+        warmup_launches=metric.warmup.initial_launches,
+        throttle_config=metric.throttle,
+    )
+    assert all(result.dependency_cost is estimate for result in results)
+    assert build_benchmark.call_args_list == [
+        call(context, first_kernels, dependency_cost=estimate, config=metric),
+        call(context, second_kernels, dependency_cost=estimate, config=metric),
+    ]
+
+
+def test_run_latency_with_no_images_does_not_load_modules(
+    config: ExperimentConfig,
+) -> None:
+    assert isinstance(config.metric, LatencyConfig)
+    context = Mock()
+
+    assert (
+        _latency.run(
+            context,
+            config.function,
+            (),
+            {},
+            config.metric,
+            ordering_rng=np.random.default_rng(0),
+        )
+        == ()
+    )
+    context.load_module.assert_not_called()
+
+
+def test_run_latency_rejects_duplicate_libraries_before_loading_modules(
+    experiment_result: ExperimentResult,
+) -> None:
+    config = experiment_result.config
+    assert isinstance(config.metric, LatencyConfig)
+    context = Mock()
+    info = experiment_result.results[0].image_build_info
+
+    with pytest.raises(ValueError, match="duplicate latency library: 'llvm-libm'"):
+        _latency.run(
+            context,
+            config.function,
+            (info, info),
+            {},
+            config.metric,
+            ordering_rng=np.random.default_rng(0),
+        )
+    context.load_module.assert_not_called()
+
+
+def _two_library_config(config: ExperimentConfig) -> ExperimentConfig:
     config = replace(
         config,
         libraries={
@@ -579,8 +781,27 @@ def test_run_measures_each_library_with_the_same_domain_inputs(
         ResolvedLibrary("other", Path("/other.bc")),
         ResolvedLibrary("llvm-libm", Path("/libm.bc")),
     )
+    return config
 
-    result = Experiment(config).run()
+
+@pytest.mark.parametrize("fixed_workload", [False, True])
+def test_run_measures_each_library_with_the_same_domain_inputs(
+    config: ExperimentConfig, execution, tmp_path: Path, fixed_workload: bool
+) -> None:
+    context, benchmarks = execution
+    config = _two_library_config(config)
+    assert isinstance(config.metric, LatencyConfig)
+    if fixed_workload:
+        config = replace(
+            config,
+            metric=replace(
+                config.metric,
+                batch=replace(config.metric.batch, min_size=64, max_size=64),
+                chain=replace(config.metric.chain, unroll_factors=[4], max_length=64),
+            ),
+        )
+    experiment = Experiment(config)
+    result = experiment.run()
 
     assert [
         call.kwargs["build_directory"]
@@ -598,21 +819,67 @@ def test_run_measures_each_library_with_the_same_domain_inputs(
         "llvm-libm",
     ]
 
-    control, first_benchmark, second_benchmark = benchmarks
-    control.estimate_chain_cost.assert_called_once_with()
+    first_benchmark, second_benchmark = benchmarks
+    _latency.estimate_dependency_cost.assert_called_once()
     assert all(
-        library.chain_cost is control.estimate_chain_cost.return_value
+        library.dependency_cost is _latency.estimate_dependency_cost.return_value
         for library in result.results
     )
+    if not fixed_workload:
+        assert (
+            first_benchmark.sampled_batches[0].size
+            != second_benchmark.sampled_batches[0].size
+        )
+    last_library = None
+    for domain in config.function.domains:
+        calibration_gen, collection_gen, stationarity_gen = (
+            experiment._input_generators[domain].spawn(3)
+        )
+        expected_inputs = collection_gen.batch(128).inputs["x"]
+        expected_tost = stationarity_gen.batch(16 * 8).inputs["x"]
+        pilot = calibration_gen.batch(1).inputs["x"]
+        for library_result, benchmark in zip(result.results, benchmarks, strict=True):
+            count = library_result[domain].num_observations
+            assert count == 128
+            np.testing.assert_array_equal(
+                _collected_inputs(benchmark, domain)[:count], expected_inputs
+            )
+            stationarity_batches = [
+                batch.inputs["x"]
+                for batch in benchmark.stationarity_batches
+                if batch.domain == domain
+            ]
+            np.testing.assert_array_equal(
+                np.concatenate(stationarity_batches[::3]), expected_tost
+            )
+            for warmup in benchmark.warmup.call_args_list:
+                if warmup.args[0].domain == domain:
+                    np.testing.assert_array_equal(warmup.args[0].inputs["x"], pilot)
 
-    first = [call.args[0] for call in first_benchmark.measure.call_args_list]
-    second = [call.args[0] for call in second_benchmark.measure.call_args_list]
-    assert [batch.domain for batch in first] == list(config.function.domains)
-    assert [batch.domain for batch in second] == list(config.function.domains)
-
-    for left, right in zip(first, second, strict=True):
-        for name in left.inputs:
-            np.testing.assert_array_equal(left.inputs[name], right.inputs[name])
+        events = [
+            (phase, library)
+            for phase, library, name in context.latency_events
+            if name == domain
+        ]
+        calibrated, work = events[:2], events[2:]
+        assert {phase for phase, _ in calibrated} == {"calibrate"}
+        if not fixed_workload:
+            last_library = calibrated[-1][1]
+        previous_phase = None
+        # Each warmup belongs to the first measured launch after a real switch.
+        for phase, library in work:
+            if phase == "warmup":
+                assert previous_phase != "warmup"
+                assert last_library is not None and last_library != library
+            else:
+                assert (previous_phase == "warmup") == (
+                    last_library is not None and last_library != library
+                )
+                last_library = library
+            previous_phase = phase
+        collected = [library for phase, library in work if phase == "collect"]
+        assert set(collected[:2]) == set(collected[2:4]) == {"other", "llvm-libm"}
+        assert collected[4:] == ([] if fixed_workload else ["other", "other"])
 
     assert result.device_info == context.device_info
     assert result.config.backend.architecture == "sm_120"
@@ -620,17 +887,152 @@ def test_run_measures_each_library_with_the_same_domain_inputs(
 
     experiment_module.build_backend.assert_not_called()
     context.__exit__.assert_called_once()
+    events = tuple(context.latency_events)
+    context.latency_events.clear()
+    Experiment(config).run()
+    assert tuple(context.latency_events) == events
 
 
-@pytest.mark.parametrize(
-    ("return_type", "name"), [("_Float16", "idf16"), ("float", "idf"), ("double", "id")]
-)
-def test_latency_control_matches_return_type(return_type, name):
-    identity = _latency._get_identity_config(return_type)
-    assert identity.name == name
-    assert identity.signature.return_type == return_type
-    (argument,) = identity.signature.arguments
-    assert (argument.type, argument.role) == (return_type, "input")
+@pytest.mark.parametrize("slow_turn_s", [4.0, 5.0])
+def test_latency_timeout_counts_only_each_librarys_turns(
+    config: ExperimentConfig,
+    execution,
+    monkeypatch: pytest.MonkeyPatch,
+    slow_turn_s: float,
+) -> None:
+    context, _ = execution
+    config = _two_library_config(config)
+    assert isinstance(config.metric, LatencyConfig)
+    config = replace(
+        config,
+        run=replace(config.run, domains=["core"]),
+        metric=replace(
+            config.metric,
+            case_timeout_s=10.0,
+            stationarity_check=replace(config.metric.stationarity_check, enabled=False),
+            warmup=replace(config.metric.warmup, between_kernel_launches=0),
+        ),
+    )
+    durations = {
+        ("calibrate", "other"): 1.0,
+        ("calibrate", "llvm-libm"): 1.0,
+        ("collect", "other"): 1.0,
+        ("collect", "llvm-libm"): slow_turn_s,
+    }
+    monkeypatch.setattr(
+        _latency,
+        "monotonic",
+        lambda: sum(
+            durations[phase, library] for phase, library, _ in context.latency_events
+        ),
+    )
+
+    experiment = Experiment(config)
+    if slow_turn_s == 4.0:
+        assert [
+            result["core"].num_observations for result in experiment.run().results
+        ] == [128, 128]
+        assert _latency.monotonic() > config.metric.case_timeout_s
+    else:
+        with pytest.raises(
+            TimeoutError, match=r"expf \(llvm-libm\): .*'core' timed out"
+        ):
+            experiment.run()
+        # The second and final collection turn for this library exceeded its balance.
+        assert context.latency_events.count(("collect", "llvm-libm", "core")) == 2
+        context.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize("first_library_switches", [False, True])
+def test_latency_fixed_workload_tracks_switches_between_domains(
+    config: ExperimentConfig, execution, first_library_switches: bool
+) -> None:
+    context, _ = execution
+    config = _two_library_config(config)
+    assert isinstance(config.metric, LatencyConfig)
+    config = replace(
+        config,
+        run=replace(config.run, domains=["core", "finite"]),
+        metric=replace(
+            config.metric,
+            batch=replace(config.metric.batch, min_size=128, max_size=128),
+            chain=replace(config.metric.chain, unroll_factors=[1], max_length=64),
+            stationarity_check=replace(config.metric.stationarity_check, enabled=False),
+        ),
+    )
+    order = ["other", "llvm-libm"]
+    second_domain_order = order if first_library_switches else order[::-1]
+    experiment = Experiment(config)
+    experiment.ordering_rng = Mock()
+    experiment.ordering_rng.permutation.side_effect = [
+        np.array(libraries) for libraries in (order, order, order, second_domain_order)
+    ]
+
+    experiment.run()
+
+    def work(domain):
+        return [
+            (phase, library)
+            for phase, library, name in context.latency_events
+            if name == domain and phase != "calibrate"
+        ]
+
+    assert work("core") == [
+        ("collect", "other"),
+        ("warmup", "llvm-libm"),
+        ("collect", "llvm-libm"),
+    ]
+    first, second = second_domain_order
+    expected = [("collect", first), ("warmup", second), ("collect", second)]
+    if first_library_switches:
+        expected.insert(0, ("warmup", first))
+    assert work("finite") == expected
+
+
+@pytest.mark.parametrize("warmup_s", [0.0, 3.0])
+def test_latency_warmup_and_collection_share_turn_budget(
+    config: ExperimentConfig,
+    execution,
+    monkeypatch: pytest.MonkeyPatch,
+    warmup_s: float,
+) -> None:
+    context, benchmarks = execution
+    config = _two_library_config(config)
+    assert isinstance(config.metric, LatencyConfig)
+    config = replace(
+        config,
+        run=replace(config.run, domains=["core"]),
+        metric=replace(
+            config.metric,
+            case_timeout_s=10.0,
+            batch=replace(config.metric.batch, min_size=128, max_size=128),
+            chain=replace(config.metric.chain, unroll_factors=[1], max_length=64),
+            stationarity_check=replace(config.metric.stationarity_check, enabled=False),
+        ),
+    )
+    durations = {"calibrate": 0.0, "collect": 8.0, "warmup": warmup_s}
+    monkeypatch.setattr(
+        _latency,
+        "monotonic",
+        lambda: sum(durations[phase] for phase, _, _ in context.latency_events),
+    )
+    experiment = Experiment(config)
+    experiment.ordering_rng = Mock()
+    experiment.ordering_rng.permutation.return_value = np.array(["other", "llvm-libm"])
+
+    if warmup_s > 0.0:
+        with pytest.raises(
+            TimeoutError, match=r"expf \(llvm-libm\): latency measurement"
+        ):
+            experiment.run()
+    else:
+        assert [
+            result["core"].num_observations for result in experiment.run().results
+        ] == [128, 128]
+
+    _, warmed = benchmarks
+    warmed.warmup.assert_called_once()
+    assert warmed.measurement_deadlines == [warmed.warmup.call_args.kwargs["deadline"]]
 
 
 @pytest.mark.parametrize(
@@ -696,6 +1098,7 @@ def test_throughput_selects_a_complete_search_winner_and_confirms_its_rate(
             else context.device_info.launch_limits
         ),
     )
+    context.load_module.side_effect = None
     kernel = context.load_module.return_value.get_kernel.return_value
     kernel.info = KernelInfo(256, 16, 0, 0)
     kernel.spec = KernelSpec.from_config(config.function, kind=KernelKind.THROUGHPUT)

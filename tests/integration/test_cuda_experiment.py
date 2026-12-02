@@ -42,9 +42,14 @@ def test_experiment_compares_libraries_and_reuses_their_images(
                     "metric=latency",
                     "backend=cuda",
                     "run.domains=[core]",
-                    "metric.sample.size=3",
-                    "metric.chain_length=32",
-                    "metric.warmup_runs=1",
+                    "metric.collection.min_observations=3",
+                    "metric.collection.max_observations=3",
+                    "metric.batch.min_size=3",
+                    "metric.batch.max_size=3",
+                    "metric.chain.unroll_factors=[4]",
+                    "metric.chain.min_length=512",
+                    "metric.chain.max_length=512",
+                    "metric.warmup.initial_launches=1",
                 ],
             )
         )
