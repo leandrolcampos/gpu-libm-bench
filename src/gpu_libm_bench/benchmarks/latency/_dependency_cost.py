@@ -25,6 +25,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from gpu_libm_bench import inputs
+from gpu_libm_bench.configs import ThrottleConfig
 from gpu_libm_bench.devices import DeviceContext, DeviceKernel
 
 from .._throttle import ThrottlePolicy
@@ -66,16 +67,19 @@ def estimate_dependency_cost(
     control_u64: DeviceKernel,
     *,
     warmup_launches: int = 4,
-    throttle: ThrottlePolicy | None = None,
+    throttle_config: ThrottleConfig | None = None,
     timeout_s: float = 10.0,
 ) -> DependencyCostEstimate:
+    if control_u16.spec != control_u64.spec:
+        raise ValueError("identity control kernels must share the same kernel spec")
     if warmup_launches < 0:
         raise ValueError("warmup_launches must be nonnegative")
     if not isfinite(timeout_s) or timeout_s <= 0.0:
         raise ValueError("timeout_s must be finite and positive")
-    if control_u16.spec != control_u64.spec:
-        raise ValueError("identity control kernels must share the same kernel spec")
 
+    throttle = (
+        None if throttle_config is None else ThrottlePolicy.from_config(throttle_config)
+    )
     runner = KernelRunner(context, control_u16.spec, throttle=throttle)
     if len(runner.input_arguments) != 1:
         raise ValueError("identity control kernels must declare a single input")

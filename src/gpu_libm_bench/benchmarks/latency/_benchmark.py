@@ -110,6 +110,16 @@ class LatencyBenchmark:
     def config(self) -> LatencyConfig:
         return self._config
 
+    @property
+    def is_fixed_workload(self) -> bool:
+        chain = self._config.chain
+        batch = self._config.batch
+        return (
+            len(chain.unroll_factors) == 1
+            and chain.min_length == chain.max_length
+            and batch.min_size == batch.max_size
+        )
+
     def calibrate_workload(
         self,
         pilot_batch: inputs.InputBatch,
@@ -121,11 +131,7 @@ class LatencyBenchmark:
         batch_config = self._config.batch
         check_deadline(deadline, pilot_batch.domain)
 
-        if (
-            len(chain.unroll_factors) == 1
-            and chain.min_length == chain.max_length
-            and batch_config.min_size == batch_config.max_size
-        ):
+        if self.is_fixed_workload:
             return LatencyCalibration(
                 unroll_factor=chain.unroll_factors[0],
                 pass_count=chain.pass_count,
@@ -218,7 +224,35 @@ class LatencyBenchmark:
             deadline=deadline,
         )
 
-    def measure_batch(
+    def create_collector(
+        self,
+        calibration: LatencyCalibration,
+        input_generator: inputs.InputGenerator,
+    ) -> LatencyCollector:
+        return LatencyCollector(
+            self._runner,
+            self._kernels[calibration.unroll_factor],
+            calibration=calibration,
+            input_generator=input_generator,
+            discount=self._discount,
+            config=self._config.collection,
+        )
+
+    def create_stationarity_checker(
+        self,
+        calibration: LatencyCalibration,
+        input_generator: inputs.InputGenerator,
+    ) -> LatencyStationarityChecker:
+        return LatencyStationarityChecker(
+            self._runner,
+            self._kernels[calibration.unroll_factor],
+            calibration=calibration,
+            input_generator=input_generator,
+            discount=self._discount,
+            config=self._config.stationarity_check,
+        )
+
+    def _measure_batch(
         self,
         batch: inputs.InputBatch,
         *,
@@ -238,34 +272,6 @@ class LatencyBenchmark:
             require_clock=require_clock,
         )
 
-    def create_collector(
-        self,
-        calibration: LatencyCalibration,
-        input_generator: inputs.InputGenerator,
-    ) -> LatencyCollector:
-        return LatencyCollector(
-            self._runner,
-            self._kernels[calibration.unroll_factor],
-            calibration=calibration,
-            input_generator=input_generator,
-            discount=self._discount,
-            config=self._config.estimation,
-        )
-
-    def create_stationarity_checker(
-        self,
-        calibration: LatencyCalibration,
-        input_generator: inputs.InputGenerator,
-    ) -> LatencyStationarityChecker:
-        return LatencyStationarityChecker(
-            self._runner,
-            self._kernels[calibration.unroll_factor],
-            calibration=calibration,
-            input_generator=input_generator,
-            discount=self._discount,
-            config=self._config.stationarity_check,
-        )
-
     def _calibrate_batch_only(
         self,
         pilot_batch: inputs.InputBatch,
@@ -276,7 +282,7 @@ class LatencyBenchmark:
         chain = self._config.chain
         unroll_factor = chain.unroll_factors[0]
         chain_length = chain.min_length
-        ticks, _ = self.measure_batch(
+        ticks, _ = self._measure_batch(
             pilot_batch,
             unroll_factor=unroll_factor,
             pass_count=chain.pass_count,
@@ -310,7 +316,7 @@ class LatencyBenchmark:
             chain_length=chain_length,
             min_size=batch_config.min_size,
             max_size=min(
-                batch_config.max_size, self._config.estimation.min_observations
+                batch_config.max_size, self._config.collection.min_observations
             ),
             min_duration_ms=batch_config.min_duration_ms,
             max_duration_ms=batch_config.max_duration_ms,
@@ -355,7 +361,7 @@ class LatencyBenchmark:
         probes: dict[int, _UnrollProbe] = {}
 
         for unroll_factor in chain.unroll_factors:
-            short_ticks, short_clock_hz = self.measure_batch(
+            short_ticks, short_clock_hz = self._measure_batch(
                 pilot_batch,
                 unroll_factor=unroll_factor,
                 pass_count=chain.pass_count,
@@ -369,7 +375,7 @@ class LatencyBenchmark:
                     short_length=short_length,
                     medium_length=medium_length,
                 )
-            long_ticks, long_clock_hz = self.measure_batch(
+            long_ticks, long_clock_hz = self._measure_batch(
                 pilot_batch,
                 unroll_factor=unroll_factor,
                 pass_count=chain.pass_count,
@@ -420,20 +426,20 @@ def validate_latency_config(config: LatencyConfig) -> None:
 
     _validate_chain_config(config.chain)
 
-    estimation = config.estimation
-    if estimation.min_observations < 2:
-        raise ValueError("metric.estimation.min_observations must be at least 2")
-    if estimation.max_observations < estimation.min_observations:
+    collection = config.collection
+    if collection.min_observations < 2:
+        raise ValueError("metric.collection.min_observations must be at least 2")
+    if collection.max_observations < collection.min_observations:
         raise ValueError(
-            "metric.estimation.max_observations must be >= "
-            "metric.estimation.min_observations"
+            "metric.collection.max_observations must be >= "
+            "metric.collection.min_observations"
         )
     _require_open_unit_interval(
-        estimation.confidence_level, "metric.estimation.confidence_level"
+        collection.confidence_level, "metric.collection.confidence_level"
     )
     _require_positive(
-        estimation.max_relative_error_of_mean,
-        "metric.estimation.max_relative_error_of_mean",
+        collection.max_relative_error_of_mean,
+        "metric.collection.max_relative_error_of_mean",
     )
 
     stationarity_check = config.stationarity_check

@@ -23,7 +23,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from gpu_libm_bench import inputs
-from gpu_libm_bench.configs import EstimationConfig
+from gpu_libm_bench.configs import CollectionConfig
 from gpu_libm_bench.devices import DeviceInfo, DeviceKernel
 
 from .._sequential import (
@@ -81,7 +81,7 @@ class LatencyCollector:
         calibration: LatencyCalibration,
         input_generator: inputs.InputGenerator,
         discount: DependencyCostDiscount | None = None,
-        config: EstimationConfig,
+        config: CollectionConfig,
     ) -> None:
         self._runner = runner
         self._kernel = kernel

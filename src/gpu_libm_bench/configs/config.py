@@ -87,7 +87,7 @@ class SampleConfig:
 
 
 @dataclass
-class EstimationConfig:
+class CollectionConfig:
     min_observations: int
     max_observations: int
     confidence_level: float
@@ -139,7 +139,7 @@ class LatencyConfig(MetricConfig):
     case_timeout_s: float
     batch: LatencyBatchConfig
     chain: LatencyChainConfig
-    estimation: EstimationConfig
+    collection: CollectionConfig
     stationarity_check: StationarityCheckConfig
     warmup: WarmupConfig
     throttle: ThrottleConfig

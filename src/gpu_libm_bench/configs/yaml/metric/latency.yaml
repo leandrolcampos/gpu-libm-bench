@@ -39,7 +39,7 @@ chain:
   max_quantization_error: 0.001
   discount_dependency_cost: true
 
-estimation:
+collection:
   min_observations: 2048
   max_observations: 32768
   confidence_level: 0.95

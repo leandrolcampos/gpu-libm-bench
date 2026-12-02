@@ -18,19 +18,29 @@
 
 import os
 from collections.abc import Iterator
+from dataclasses import replace
+from itertools import repeat
 from pathlib import Path
+from time import monotonic
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 from hydra import compose, initialize_config_module
 
 from gpu_libm_bench import inputs
-from gpu_libm_bench.benchmarks import LatencyBenchmark
+from gpu_libm_bench.benchmarks.latency import (
+    LatencyBenchmark,
+    analyze,
+    estimate_dependency_cost,
+)
 from gpu_libm_bench.compiler.images import resolve_device_image
 from gpu_libm_bench.compiler.targets import CompilationTarget
 from gpu_libm_bench.configs import (
     ArgumentConfig,
+    ExperimentConfig,
     FunctionConfig,
+    LatencyConfig,
     SignatureConfig,
     register_config_schema,
     validate_experiment_config,
@@ -54,7 +64,7 @@ def context() -> Iterator[DeviceContext]:
 
 
 @pytest.fixture(scope="module")
-def function() -> FunctionConfig:
+def experiment_config() -> ExperimentConfig:
     register_config_schema()
     with initialize_config_module(config_module="gpu_libm_bench.configs.yaml"):
         config = compose(
@@ -67,7 +77,12 @@ def function() -> FunctionConfig:
             ],
         )
 
-    return validate_experiment_config(config).function
+    return validate_experiment_config(config)
+
+
+@pytest.fixture(scope="module")
+def function(experiment_config: ExperimentConfig) -> FunctionConfig:
+    return experiment_config.function
 
 
 @pytest.fixture
@@ -99,14 +114,15 @@ def latency_module(context: DeviceContext, cuda_probe_directory) -> DeviceModule
     return context.load_module(DeviceImage(path, target, "tests", (), None))
 
 
-@pytest.mark.parametrize("chain_length", [1, 512])
+@pytest.mark.parametrize("chain_length", [64, 512])
 def test_latency_benchmark_preserves_evaluation_results(
     context: DeviceContext,
     module: DeviceModule,
-    function: FunctionConfig,
+    experiment_config: ExperimentConfig,
     chain_length: int,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    function = experiment_config.function
     source = np.array([-110, -80, -1, 0, 1, 80, 100], dtype=np.float32)
     expected = np.empty_like(source)
 
@@ -128,36 +144,72 @@ def test_latency_benchmark_preserves_evaluation_results(
     )
     context.copy_to_host(expected, reference_output)
 
+    metric = experiment_config.metric
+    assert isinstance(metric, LatencyConfig)
+    metric = replace(
+        metric,
+        batch=replace(metric.batch, min_size=source.size, max_size=source.size),
+        chain=replace(
+            metric.chain,
+            unroll_factors=[1],
+            min_length=chain_length,
+            max_length=chain_length,
+            discount_dependency_cost=False,
+        ),
+        collection=replace(
+            metric.collection,
+            min_observations=source.size,
+            max_observations=source.size,
+        ),
+        throttle=replace(metric.throttle, min_clock_ratio=0.0),
+    )
+    kind = KernelKind.LATENCY
     kernel = module.get_kernel(
-        KernelRequest("llvm-libm", function.name, KernelKind.LATENCY).symbol,
-        spec=KernelSpec.from_config(function, kind=KernelKind.LATENCY),
+        KernelRequest("llvm-libm", function.name, kind, unroll_factor=1).symbol,
+        spec=KernelSpec.from_config(function, kind=kind),
+    )
+    identity = FunctionConfig(
+        "idf", SignatureConfig("float", [ArgumentConfig("x", "float", "input")]), {}
+    )
+    identity_spec = KernelSpec.from_config(identity, kind=kind)
+    estimate = estimate_dependency_cost(
+        context,
+        module.get_kernel("idfLatency16", spec=identity_spec),
+        module.get_kernel("idfLatency64", spec=identity_spec),
+        throttle_config=metric.throttle,
     )
     benchmark = LatencyBenchmark(
-        context,
-        kernel,
-        chain_length=chain_length,
-        warmup_runs=3,
+        context, {1: kernel}, dependency_cost=estimate, config=metric
     )
+    batch = inputs.InputBatch("core", {"x": source})
+    generator = Mock(spec=inputs.InputGenerator, domain=batch.domain)
+    generator.batches.side_effect = lambda size: repeat(
+        inputs.InputBatch(batch.domain, {"x": np.resize(source, size)})
+    )
+    deadline = monotonic() + metric.case_timeout_s
+    calibration = benchmark.calibrate_workload(
+        batch, timer_quantum_ns=estimate.timer_quantum_ns, deadline=deadline
+    )
+    collector = benchmark.create_collector(calibration, generator)
+    observed = np.empty(source.size, dtype=np.uint32)
+    launch_and_profile = context.launch_and_profile
 
-    launch = context.launch
-    observed = []
+    def record_result(kernel, *arguments, config, metrics):
+        profile = launch_and_profile(kernel, *arguments, config=config, metrics=metrics)
+        context.copy_to_host(observed, arguments[5])
+        return profile
 
-    def record_result(
-        kernel,
-        *arguments,
-        config: LaunchConfig,
-    ) -> None:
-        launch(kernel, *arguments, config=config)
+    with monkeypatch.context() as patch:
+        patch.setattr(context, "launch_and_profile", record_result)
+        collector.measure_next_batch(deadline=deadline)
 
-        value = np.empty(1, dtype=np.uint32)
-        context.copy_to_host(value, arguments[4])
-        observed.append(value[0])
-
-    monkeypatch.setattr(context, "launch", record_result)
-    benchmark.measure(inputs.InputBatch("core", {"x": source}))
-
-    expected_results = np.concatenate((expected[:3], expected))
-    np.testing.assert_array_equal(observed, expected_results.view(np.uint32))
+    np.testing.assert_array_equal(observed, expected.view(np.uint32))
+    checker = benchmark.create_stationarity_checker(calibration, generator)
+    while not checker.is_finished:
+        checker.measure_next_round(deadline=deadline)
+    result = analyze(collector.build_measurement(checker.result))
+    assert result.num_observations == source.size
+    assert result.mean > 0.0
 
 
 @pytest.mark.parametrize("chain_length", [1, 7])
@@ -216,6 +268,7 @@ def test_all_calls_preserve_input_bits_across_passes(
             kernel,
             np.uint32(pass_count),
             np.uint32(chain_length),
+            np.uint64(1),
             mask,
             elapsed,
             output,
@@ -306,6 +359,7 @@ def test_latency_preserves_all_arguments_for_scalar_signatures(
         kernel,
         np.uint32(pass_count),
         np.uint32(chain_length),
+        np.uint64(1),
         mask,
         elapsed,
         output,

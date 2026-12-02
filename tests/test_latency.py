@@ -33,7 +33,7 @@ from gpu_libm_bench.benchmarks.latency import DependencyCostDiscount
 from gpu_libm_bench.benchmarks.latency._observations import compute_latencies
 from gpu_libm_bench.configs import (
     ArgumentConfig,
-    EstimationConfig,
+    CollectionConfig,
     FunctionConfig,
     LatencyBatchConfig,
     LatencyChainConfig,
@@ -105,7 +105,7 @@ def _metric_config(**overrides) -> LatencyConfig:
             max_quantization_error=0.001,
             discount_dependency_cost=True,
         ),
-        estimation=EstimationConfig(
+        collection=CollectionConfig(
             min_observations=64,
             max_observations=256,
             confidence_level=0.95,
@@ -311,28 +311,28 @@ def test_validate_latency_config_accepts_valid_configuration() -> None:
             "max_quantization_error",
         ),
         (
-            lambda c: replace(c, estimation=replace(c.estimation, min_observations=1)),
+            lambda c: replace(c, collection=replace(c.collection, min_observations=1)),
             "min_observations",
         ),
         (
             lambda c: replace(
                 c,
-                estimation=replace(
-                    c.estimation, min_observations=64, max_observations=32
+                collection=replace(
+                    c.collection, min_observations=64, max_observations=32
                 ),
             ),
             "max_observations",
         ),
         (
             lambda c: replace(
-                c, estimation=replace(c.estimation, confidence_level=1.0)
+                c, collection=replace(c.collection, confidence_level=1.0)
             ),
-            "estimation.confidence_level",
+            "collection.confidence_level",
         ),
         (
             lambda c: replace(
                 c,
-                estimation=replace(c.estimation, max_relative_error_of_mean=0.0),
+                collection=replace(c.collection, max_relative_error_of_mean=0.0),
             ),
             "max_relative_error_of_mean",
         ),
@@ -445,7 +445,7 @@ def test_dependency_cost_estimate_allows_partial_inconclusive_estimate() -> None
     assert estimate.failure_reason == "growth indistinguishable from noise"
 
 
-# Differential dependency cost estimation
+# Differential dependency cost collection
 
 
 def test_estimate_dependency_cost_cancels_loop_bubble_and_extracts_timer_quantum() -> (
@@ -472,7 +472,7 @@ def test_estimate_dependency_cost_cancels_loop_bubble_and_extracts_timer_quantum
         _make_kernel("idfLatency16"),  # type: ignore[arg-type]
         _make_kernel("idfLatency64"),  # type: ignore[arg-type]
         warmup_launches=2,
-        throttle=ThrottlePolicy(min_clock_ratio=0.75),
+        throttle_config=ThrottleConfig(min_clock_ratio=0.75, initial_delay_s=0.0),
     )
 
     assert estimate.failure_reason is None
@@ -637,7 +637,7 @@ def test_calibrate_workload_selects_unroll_chain_and_batch_size(
 
     context = _FakeContext(on_launch)
     metric = _metric_config(
-        estimation=EstimationConfig(
+        collection=CollectionConfig(
             min_observations=2048,
             max_observations=32768,
             confidence_level=0.95,
@@ -662,7 +662,7 @@ def test_calibrate_workload_selects_unroll_chain_and_batch_size(
     assert calibration.chain_length & (calibration.chain_length - 1) == 0
     assert metric.batch.min_size <= calibration.batch_size <= metric.batch.max_size
     assert calibration.batch_size & (calibration.batch_size - 1) == 0
-    assert metric.estimation.min_observations % calibration.batch_size == 0
+    assert metric.collection.min_observations % calibration.batch_size == 0
     assert calibration.chain_step_ns == pytest.approx(
         cycles_by_unroll[expected_unroll] * (1e9 / clock_hz), rel=1e-2
     )
@@ -800,19 +800,18 @@ def test_measure_batch_reuses_buffers_and_retries_throttled_launches(
         return ticks, next(clocks)
 
     context = _FakeContext(on_launch)
-    metric = _metric_config(
-        throttle=ThrottleConfig(min_clock_ratio=0.75, initial_delay_s=0.01)
-    )
-    benchmark = latency.LatencyBenchmark(
+    spec = _latency_spec()
+    kernel = _make_kernel("expfLatency4", spec)
+    runner = latency._runner.KernelRunner(
         context,  # type: ignore[arg-type]
-        _make_kernels(),  # type: ignore[arg-type]
-        config=metric,
+        spec,
+        throttle=ThrottlePolicy(min_clock_ratio=0.75, initial_delay_s=0.01),
     )
     generator = _input_generator()
 
-    ticks_large, clock_large = benchmark.measure_batch(
+    ticks_large, clock_large = runner.measure_batch(
+        kernel,  # type: ignore[arg-type]
         generator.batch(16),
-        unroll_factor=4,
         pass_count=2,
         chain_length=64,
         deadline=monotonic() + 60.0,
@@ -820,9 +819,9 @@ def test_measure_batch_reuses_buffers_and_retries_throttled_launches(
     )
     created_after_first = len(context.created_buffers)
 
-    ticks_small, clock_small = benchmark.measure_batch(
+    ticks_small, clock_small = runner.measure_batch(
+        kernel,  # type: ignore[arg-type]
         generator.batch(8),
-        unroll_factor=4,
         pass_count=2,
         chain_length=64,
         deadline=monotonic() + 60.0,
@@ -980,7 +979,7 @@ def test_collector_expands_stages_when_variance_is_high() -> None:
 
     metric = _metric_config(
         chain=replace(_metric_config().chain, discount_dependency_cost=False),
-        estimation=EstimationConfig(
+        collection=CollectionConfig(
             min_observations=16,
             max_observations=64,
             confidence_level=0.95,
@@ -1028,7 +1027,7 @@ def test_collector_preserves_contiguous_input_prefix_across_non_dividing_batches
         return np.round(chain_step_ns * chain_length).astype(np.uint64), 2e9
 
     metric = _metric_config(
-        estimation=EstimationConfig(
+        collection=CollectionConfig(
             min_observations=16,
             max_observations=32,
             confidence_level=0.95,
@@ -1068,7 +1067,7 @@ def test_collector_can_stop_at_second_stage_within_one_launch() -> None:
 
     context = _FakeContext(on_launch)
     metric = _metric_config(
-        estimation=EstimationConfig(4, 32, 0.95, 0.35),
+        collection=CollectionConfig(4, 32, 0.95, 0.35),
     )
     benchmark = latency.LatencyBenchmark(
         context,  # type: ignore[arg-type]
@@ -1322,7 +1321,7 @@ def test_analyze_records_dependency_cost_skip_reason(
         metric,
         chain=replace(metric.chain, discount_dependency_cost=enabled),
         throttle=ThrottleConfig(min_clock_ratio=0.0, initial_delay_s=0.0),
-        estimation=replace(metric.estimation, min_observations=4, max_observations=4),
+        collection=replace(metric.collection, min_observations=4, max_observations=4),
         stationarity_check=replace(metric.stationarity_check, enabled=False),
     )
     benchmark = latency.LatencyBenchmark(

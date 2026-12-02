@@ -66,7 +66,7 @@ def test_config_can_be_inspected_without_running_experiment(tmp_path: Path) -> N
         "--resolve",
         "--details",
         *SELECTIONS,
-        "metric.sample.size=16",
+        "metric.collection.min_observations=16",
         "llvm.root=/nonexistent/llvm",
     )
     assert result.returncode == 0, result.stderr
@@ -79,19 +79,21 @@ def test_config_can_be_inspected_without_running_experiment(tmp_path: Path) -> N
         config.libraries["llvm-libm"].name,
         config.backend.name,
     ) == ("expf", "latency", "llvm-libm", "cuda")
-    assert config.metric.sample.size == 16
-    assert config.metric.sample.timeout_s == 60.0
+    assert config.metric.collection.min_observations == 16
+    assert config.metric.case_timeout_s == 60.0
     assert config.metric.throttle.min_clock_ratio == 0.75
     assert config.metric.throttle.initial_delay_s == 0.05
-    assert config.metric.should_discount_chain_cost is True
+    assert config.metric.chain.discount_dependency_cost is True
     assert list(config.metric) == [
         "name",
         "unit",
-        "sample",
-        "chain_length",
-        "warmup_runs",
+        "case_timeout_s",
+        "batch",
+        "chain",
+        "collection",
+        "stationarity_check",
+        "warmup",
         "throttle",
-        "should_discount_chain_cost",
     ]
     assert config.llvm.root == "/nonexistent/llvm"
 
@@ -114,8 +116,8 @@ def test_cli_runs_and_reports_experiment(
             "gpu-libm-bench",
             *SELECTIONS,
             *(["--details"] if show_details else []),
-            "metric.sample.size=16",
-            "metric.sample.timeout_s=25.0",
+            "metric.collection.min_observations=16",
+            "metric.case_timeout_s=25.0",
             "run.domains=[finite,core]",
         ],
     )
@@ -125,8 +127,8 @@ def test_cli_runs_and_reports_experiment(
     factory.assert_called_once()
     config = factory.call_args.args[0]
     assert config.function.name == "expf"
-    assert config.metric.sample.size == 16
-    assert config.metric.sample.timeout_s == 25.0
+    assert config.metric.collection.min_observations == 16
+    assert config.metric.case_timeout_s == 25.0
     assert config.run.domains == ["finite", "core"]
 
     experiment.run.assert_called_once_with()

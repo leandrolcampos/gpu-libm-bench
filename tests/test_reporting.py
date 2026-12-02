@@ -24,29 +24,37 @@ import numpy as np
 import pytest
 from rich.console import Console
 
-from gpu_libm_bench import inputs
+from gpu_libm_bench.benchmarks._sequential import RatioBounds
 from gpu_libm_bench.benchmarks.latency import (
-    ChainCostEstimate,
+    DependencyCostEstimate,
+    LatencyCalibration,
+    LatencyContrastResult,
     LatencyMeasurement,
     LatencyResult,
+    LatencyStationarityResult,
+    LatencyStationarityStatus,
 )
 from gpu_libm_bench.compiler.images import DeviceImageBuildInfo
 from gpu_libm_bench.compiler.targets import CompilationTarget
 from gpu_libm_bench.configs import (
     ArgumentConfig,
     BackendConfig,
+    CollectionConfig,
     DomainConfig,
     ExperimentConfig,
     FunctionConfig,
+    LatencyBatchConfig,
+    LatencyChainConfig,
     LatencyConfig,
     LibraryBitcodeConfig,
     LibraryConfig,
     LLVMConfig,
     RandomGeneratorConfig,
     RunConfig,
-    SampleConfig,
     SignatureConfig,
+    StationarityCheckConfig,
     ThrottleConfig,
+    WarmupConfig,
 )
 from gpu_libm_bench.devices import DeviceImage, DeviceInfo, LaunchLimits, TimerInfo
 from gpu_libm_bench.experiment import ExperimentResult, LatencyResults
@@ -88,9 +96,12 @@ def experiment() -> ExperimentResult:
         LatencyConfig(
             name="latency",
             unit="ns/call",
-            sample=SampleConfig(size=2, timeout_s=60.0),
-            chain_length=512,
-            warmup_runs=10,
+            case_timeout_s=60.0,
+            batch=LatencyBatchConfig(2, 2, 2.0, 10.0),
+            chain=LatencyChainConfig([4], 2, 512, 512, 32.0, 200.0, 0.002, 0.001, True),
+            collection=CollectionConfig(2, 2, 0.95, 0.015),
+            stationarity_check=StationarityCheckConfig(False, 0.95, 0.02),
+            warmup=WarmupConfig(10, 1),
             throttle=ThrottleConfig(min_clock_ratio=0.75, initial_delay_s=0.05),
         ),
         BackendConfig("cuda", target.target_triple, target.architecture, 0, "/cuda"),
@@ -122,14 +133,16 @@ def experiment() -> ExperimentResult:
     results = []
     for name in domains:
         measurement = LatencyMeasurement(
-            inputs=inputs.InputBatch(
-                name, {"x": np.array([1234567, 7654321], dtype=np.float32)}
-            ),
-            elapsed_ticks=np.full(2, 987654321, dtype=np.uint64),
+            domain=name,
             device_info=device_info,
-            pass_count=2,
-            chain_length=512,
-            warmup_runs=10,
+            calibration=LatencyCalibration(4, 2, 512, 2, 32.0),
+            elapsed_ticks=np.full(2, 987654321, dtype=np.uint64),
+            batch_observation_counts=(2,),
+            batch_clock_frequencies_hz=(2e9,),
+            stage_alpha=0.05,
+            stationarity=LatencyStationarityResult(
+                LatencyStationarityStatus.DISABLED, 0
+            ),
         )
 
         latencies = (
@@ -145,6 +158,10 @@ def experiment() -> ExperimentResult:
                 stdev=float(np.std(latencies, ddof=1)),
                 min=float(np.min(latencies)),
                 max=float(np.max(latencies)),
+                num_observations=2,
+                standard_error_of_mean=0.25,
+                relative_error_of_mean=0.015,
+                mean_clock_hz=2e9,
             )
         )
 
@@ -217,7 +234,8 @@ def test_report_presents_domain_statistics_without_details(
         "StDev",
         "Min",
         "Max",
-        "Sample size",
+        "Observations",
+        "Stationarity",
     ]
     assert [cell.strip() for cell in row.split("│")[1:-1]] == [
         "llvm-libm",
@@ -226,6 +244,7 @@ def test_report_presents_domain_statistics_without_details(
         "10.123",
         "14.123",
         "2",
+        "disabled",
     ]
 
     libraries = [
@@ -294,47 +313,60 @@ def test_domain_tables_preserve_widths_and_values(experiment: ExperimentResult) 
     ("estimate", "expected"),
     [
         (
-            ChainCostEstimate((8192, 32768, 131072), cycles_per_call=6.0),
+            DependencyCostEstimate((8192, 32768, 131072), 32.0, cycles_per_call=6.0),
             "6 cycles/call",
         ),
         (
-            ChainCostEstimate((8192, 32768, 131072), reason="clock unavailable"),
+            DependencyCostEstimate(
+                (8192, 32768, 131072), 32.0, failure_reason="clock unavailable"
+            ),
             "inconclusive: clock unavailable",
         ),
+        (DependencyCostEstimate((8192, 32768, 131072), 32.0), "inconclusive"),
     ],
 )
-def test_chain_cost_is_reported_once_in_details(experiment, estimate, expected):
+def test_dependency_cost_is_reported_once_in_details(experiment, estimate, expected):
     experiment = replace(
         experiment,
         results=tuple(
-            replace(library, chain_cost=estimate) for library in experiment.results
+            replace(library, dependency_cost=estimate) for library in experiment.results
         ),
     )
-    label = "Estimated chain cost"
+    label = "Instrumental dependency cost"
     assert label not in _render(experiment)
-    output = _render(experiment, show_details=True, width=140)
+    output = _render(experiment, show_details=True)
     assert output.count(label) == 1
-    assert f"{label}: {expected} (float, lengths 8192, 32768, 131072" in output
+    assert output.count("timer quantum") == 1
+    assert (
+        f"{label}: {expected} (float, estimated timer quantum 32 ns, "
+        "lengths 8192, 32768, 131072)\n\n  Domain: core"
+    ) in output
 
 
-def test_different_discounts_share_one_methodology(experiment):
-    libraries = tuple(
+def test_details_report_applied_discount_and_skip_reason(experiment):
+    first, second = experiment.results
+    libraries = (
         replace(
-            library,
+            first,
             results=tuple(
-                replace(result, mean_chain_cost_discount=cost)
-                for result in library.results
+                replace(result, mean_dependency_cost_discount=2.0935)
+                for result in first.results
             ),
-        )
-        for library, cost in zip(experiment.results, (2.0935, 2.0934), strict=True)
+        ),
+        replace(
+            second,
+            results=tuple(
+                replace(result, dependency_cost_skip_reason="discount disabled")
+                for result in second.results
+            ),
+        ),
     )
     output = _render(replace(experiment, results=libraries), show_details=True)
+    assert output.count("Method: dependent-call chain") == 1
+    assert output.count("    Dependency cost discount: 2.0935 ns/call\n") == 2
     assert (
-        output.count("Method: dependent-call chain (estimated chain cost subtracted)")
-        == 1
+        output.count("    Dependency cost discount: skipped (discount disabled)\n") == 2
     )
-    assert "2.0935 ns/call" not in output
-    assert "2.0934 ns/call" not in output
 
 
 def test_report_includes_provenance_when_requested(
@@ -348,26 +380,35 @@ def test_report_includes_provenance_when_requested(
     assert "Memory:" not in comparisons and "Timer:" not in comparisons
 
     assert provenance.count("Memory: 1,024.00 MiB") == 1
-    assert provenance.count("Timer: %globaltimer, 64 bits, 1000000000 Hz") == 1
+    assert provenance.count("Timer: %globaltimer, 64 bits, 1,000,000,000 Hz") == 1
     assert provenance.count("Seed: 42") == 1
     assert provenance.count("Environment: Python=3.12; NumPy=2.0") == 1
 
-    method_lines = (
-        "Method: dependent-call chain",
-        "Estimator: mean of per-input latencies",
-        "Chain length: 512",
-        "Passes: 2",
-        "Warmup runs: 10",
-    )
-    assert provenance.count("\n".join(f"  {line}" for line in method_lines)) == 1
-
-    assert "Domains: core, finite" in provenance
-
-    methodology, builds = provenance.split("Library: llvm-libm", 1)
-    assert "Method:" in methodology and "Method:" not in builds
+    methodology, builds = provenance.split("\n  Library: llvm-libm\n", 1)
+    assert (
+        "  Method: dependent-call chain\n"
+        "  Collection: 95% confidence, target relative error ≤ 1.5% (2 observations)\n"
+        "  Stationarity check: disabled\n"
+        "  Warmup: 10 initial launches, 1 on library switch\n"
+        "  Throttle: min clock ratio 0.75\n\n"
+    ) in methodology
+    assert "Method:" not in builds
     assert builds.count("Compiler:") == 2
 
-    original, variant = provenance.split("Library: variant", 1)
+    case_lines = (
+        "    Precision of mean: standard error 0.25 ns/call, relative error ±1.5%\n"
+        "    Calibration: unroll factor 4, chain length 512, 2 passes, "
+        "batch size 2 (1 batch)\n"
+        "    Mean clock frequency: 2 GHz\n"
+        "    Stationarity: disabled (0 rounds)\n"
+    )
+    for domain in ("core", "finite"):
+        for library in ("llvm-libm", "variant"):
+            assert f"\n\n  Domain: {domain} — Library: {library}\n{case_lines}" in (
+                methodology
+            )
+
+    original, variant = builds.split("\n  Library: variant\n", 1)
     assert "/libm.bc" in original and "/variant.bc" not in original
     assert "/variant.bc" in variant and "/variant.cubin" in variant
     assert "NVVM reflection: __CUDA_FTZ=0" in original
@@ -392,7 +433,16 @@ def test_report_identifies_libraries_with_different_measurement_settings(
     finite = variant["finite"]
     changed = replace(
         finite,
-        measurement=replace(finite.measurement, warmup_runs=20),
+        measurement=replace(
+            finite.measurement,
+            calibration=replace(
+                finite.measurement.calibration,
+                pass_count=1,
+                chain_length=1024,
+                chain_step_ns=5.0,
+                fixed_cost_ns=0.0,
+            ),
+        ),
     )
     result = replace(
         experiment,
@@ -403,11 +453,109 @@ def test_report_identifies_libraries_with_different_measurement_settings(
     )
 
     output = _render(result, show_details=True)
-    details = output.split("Configuration and Provenance", 1)[1].split("Library:", 1)[0]
+    details = output.split("Configuration and Provenance", 1)[1]
+    original = details.split("Domain: finite — Library: llvm-libm\n", 1)[1].split(
+        "\n\n", 1
+    )[0]
+    variant = details.split("Domain: finite — Library: variant\n", 1)[1].split(
+        "\n\n", 1
+    )[0]
+    assert "chain length 512" in original
+    assert "Pilot:" not in original
+    assert "chain length 1024, 1 pass," in variant
+    assert "      Pilot: median chain step 5 ns/call, p90 fixed cost 0 ns" in variant
 
-    assert details.count("Domains: core") == 1
 
-    original = details.split("Libraries: llvm-libm\n", 1)[1].split("Libraries:", 1)[0]
-    variant = details.split("Libraries: variant\n", 1)[1].split("Libraries:", 1)[0]
-    assert "Domains: finite\n" in original and "Warmup runs: 10\n" in original
-    assert "Domains: finite\n" in variant and "Warmup runs: 20\n" in variant
+@pytest.mark.parametrize(
+    ("status", "num_rounds", "reason", "has_contrasts", "label"),
+    [
+        (LatencyStationarityStatus.STATIONARY, 16, None, True, "stationary"),
+        (LatencyStationarityStatus.DRIFT_DETECTED, 16, None, True, "drift detected"),
+        (
+            LatencyStationarityStatus.INCONCLUSIVE,
+            1,
+            "invalid reference mean",
+            False,
+            "inconclusive",
+        ),
+        (
+            LatencyStationarityStatus.INCONCLUSIVE,
+            64,
+            "maximum rounds reached without a decision",
+            True,
+            "inconclusive",
+        ),
+    ],
+)
+def test_report_stationarity_details(
+    experiment, status, num_rounds, reason, has_contrasts, label
+):
+    bounds = RatioBounds(1.0, 0.99, 1.01)
+    if status is LatencyStationarityStatus.DRIFT_DETECTED:
+        chain_bounds = RatioBounds(1.04, 1.035, 1.045)
+        chain_drift_bounds = RatioBounds(1.04, 1.03, 1.05)
+    else:
+        chain_bounds = bounds
+        chain_drift_bounds = RatioBounds(1.0, 0.98, 1.02)
+    contrasts = (
+        (
+            LatencyContrastResult(
+                "2x_chain", 2, 1024, chain_bounds, chain_drift_bounds
+            ),
+            LatencyContrastResult(
+                "plus_1_pass", 3, 512, bounds, RatioBounds(1.0, 0.98, 1.02)
+            ),
+        )
+        if has_contrasts
+        else ()
+    )
+    stationarity = LatencyStationarityResult(status, num_rounds, contrasts, reason)
+    first, second = experiment.results
+    core = first["core"]
+    core = replace(
+        core, measurement=replace(core.measurement, stationarity=stationarity)
+    )
+    metric = experiment.config.metric
+    assert isinstance(metric, LatencyConfig)
+    experiment = replace(
+        experiment,
+        config=replace(
+            experiment.config,
+            metric=replace(
+                metric,
+                stationarity_check=replace(metric.stationarity_check, enabled=True),
+            ),
+        ),
+        results=(replace(first, results=(core, first["finite"])), second),
+    )
+
+    output = _render(experiment, show_details=True)
+    table, details = output.split("Configuration and Provenance", 1)
+    row = next(line for line in table.splitlines() if "12.123" in line)
+    assert row.split("│")[-2].strip() == label
+    assert (
+        "  Stationarity check: 95% confidence, relative tolerance 2%, "
+        "equivalence bounds [0.98039, 1.02]\n"
+    ) in details
+    rounds = "1 round" if num_rounds == 1 else f"{num_rounds} rounds"
+    assert f"    Stationarity: {label} ({rounds})\n" in details
+    assert (
+        "      2x chain (length 1024): equivalence bounds" in details
+    ) == has_contrasts
+    assert (
+        "      +1 pass (3 passes): equivalence bounds [0.99, 1.01]" in details
+    ) == has_contrasts
+    if status is LatencyStationarityStatus.DRIFT_DETECTED:
+        assert (
+            "      2x chain (length 1024): equivalence bounds [1.035, 1.045], "
+            "drift bounds [1.03, 1.05]\n"
+        ) in details
+        assert (
+            "+1 pass (3 passes): equivalence bounds [0.99, 1.01], "
+            "drift bounds [0.98, 1.02]" in details
+        )
+    else:
+        assert "drift bounds" not in details
+    assert "2x_chain" not in details and "plus_1_pass" not in details
+    if reason is not None:
+        assert f"      Reason: {reason}\n" in details
