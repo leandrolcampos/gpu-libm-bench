@@ -14,10 +14,10 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Sequential doubling-stage latency measurement collection."""
+"""Sequential latency measurement collection."""
 
-from dataclasses import dataclass
-from math import inf
+from dataclasses import dataclass, field
+from math import isfinite
 
 import numpy as np
 from numpy.typing import NDArray
@@ -32,7 +32,11 @@ from .._sequential import (
     spend_stage_alphas,
 )
 from ._calibration import LatencyCalibration
-from ._dependency_cost import DependencyCostEstimate, discount_dependency_cost
+from ._observations import (
+    DependencyCostDiscount,
+    compute_latencies,
+    validate_observation_metadata,
+)
 from ._runner import KernelRunner
 from ._stationarity import LatencyStationarityResult
 
@@ -43,10 +47,29 @@ class LatencyMeasurement:
     device_info: DeviceInfo
     calibration: LatencyCalibration
     elapsed_ticks: NDArray[np.uint64]
-    clock_frequencies_hz: NDArray[np.float64] | None
-    num_batches: int
+    batch_observation_counts: tuple[int, ...]
+    batch_clock_frequencies_hz: tuple[float | None, ...]
     stage_alpha: float
     stationarity: LatencyStationarityResult
+    discount: DependencyCostDiscount = field(default_factory=DependencyCostDiscount)
+
+    def __post_init__(self) -> None:
+        validate_observation_metadata(
+            self.elapsed_ticks,
+            batch_observation_counts=self.batch_observation_counts,
+            batch_clock_frequencies_hz=self.batch_clock_frequencies_hz,
+            discount=self.discount,
+        )
+        if not isfinite(self.stage_alpha) or not 0.0 < self.stage_alpha < 1.0:
+            raise ValueError("stage_alpha must be finite and strictly between 0 and 1")
+
+    @property
+    def num_observations(self) -> int:
+        return self.elapsed_ticks.size
+
+    @property
+    def num_batches(self) -> int:
+        return len(self.batch_observation_counts)
 
 
 class LatencyCollector:
@@ -56,21 +79,17 @@ class LatencyCollector:
         kernel: DeviceKernel,
         *,
         calibration: LatencyCalibration,
-        config: EstimationConfig,
         input_generator: inputs.InputGenerator,
-        dependency_cost: DependencyCostEstimate | None = None,
+        discount: DependencyCostDiscount | None = None,
+        config: EstimationConfig,
     ) -> None:
         self._runner = runner
         self._kernel = kernel
-        self._domain = input_generator.domain
         self._calibration = calibration
-        self._config = config
+        self._domain = input_generator.domain
         self._batches = input_generator.batches(calibration.batch_size)
-        self._pending_batch: inputs.InputBatch | None = None
-        self._dependency_cost = dependency_cost
-        self._require_clock = (
-            dependency_cost is not None and dependency_cost.cycles_per_call is not None
-        )
+        self._discount = DependencyCostDiscount() if discount is None else discount
+        self._config = config
 
         self._stages = plan_doubling_stages(
             config.min_observations, config.max_observations
@@ -80,22 +99,21 @@ class LatencyCollector:
         self._finished = False
 
         self._ticks_by_batch: list[NDArray[np.uint64]] = []
-        self._clocks_by_batch: list[NDArray[np.float64]] = []
-        self._has_all_clocks = True
-        self._num_observations = 0
-        self._num_batches = 0
+        self._clocks_by_batch: list[float | None] = []
+        self._total_measured = 0
 
     @property
     def is_finished(self) -> bool:
         return self._finished
 
-    def measure_next_batch(self, *, deadline: float = inf) -> None:
+    def measure_next_batch(self, *, deadline: float) -> None:
         if self._finished:
             return
 
-        target_observations = self._stages[self._stage_index]
-        remaining = target_observations - self._num_observations
-        batch = self._next_batch(remaining)
+        batch = next(self._batches)
+        remaining = self._config.max_observations - self._total_measured
+        if batch.size > remaining:
+            batch = batch[:remaining]
 
         ticks, clock_hz = self._runner.measure_batch(
             self._kernel,
@@ -103,27 +121,21 @@ class LatencyCollector:
             pass_count=self._calibration.pass_count,
             chain_length=self._calibration.chain_length,
             deadline=deadline,
-            require_clock=self._require_clock,
+            require_clock=self._discount.is_active,
         )
         self._ticks_by_batch.append(ticks)
-        if clock_hz is not None:
-            self._clocks_by_batch.append(
-                np.full(batch.size, clock_hz, dtype=np.float64)
-            )
-        else:
-            self._has_all_clocks = False
-        self._num_observations += batch.size
-        self._num_batches += 1
+        self._clocks_by_batch.append(clock_hz)
+        self._total_measured += ticks.size
 
-        if self._num_observations < target_observations:
-            return
-        if (
-            self._stage_index == len(self._stages) - 1
-            or self._compute_relative_error_of_mean()
-            <= self._config.max_relative_error_of_mean
-        ):
-            self._finished = True
-        else:
+        # A single fixed-size launch can cross more than one stopping stage.
+        while self._stages[self._stage_index] <= self._total_measured:
+            if (
+                self._stage_index == len(self._stages) - 1
+                or self._compute_relative_error_of_mean()
+                <= self._config.max_relative_error_of_mean
+            ):
+                self._finished = True
+                return
             self._stage_index += 1
 
     def build_measurement(
@@ -132,56 +144,37 @@ class LatencyCollector:
         if not self._finished:
             raise RuntimeError("latency collection has not finished")
 
-        elapsed_ticks, clocks = self._assemble_observations()
+        elapsed_ticks, counts = self._stage_prefix()
         return LatencyMeasurement(
             domain=self._domain,
             device_info=self._runner.device_info,
             calibration=self._calibration,
             elapsed_ticks=elapsed_ticks,
-            clock_frequencies_hz=clocks,
-            num_batches=self._num_batches,
+            batch_observation_counts=counts,
+            batch_clock_frequencies_hz=tuple(self._clocks_by_batch),
             stage_alpha=self._alphas[self._stage_index],
             stationarity=stationarity,
+            discount=self._discount,
         )
 
-    def _next_batch(self, max_size: int) -> inputs.InputBatch:
-        if self._pending_batch is not None:
-            batch = self._pending_batch
-            self._pending_batch = None
-        else:
-            batch = next(self._batches)
-
-        if batch.size > max_size:
-            self._pending_batch = batch[max_size:]
-            batch = batch[:max_size]
-        return batch
-
-    def _assemble_observations(
-        self,
-    ) -> tuple[NDArray[np.uint64], NDArray[np.float64] | None]:
-        elapsed_ticks = np.concatenate(self._ticks_by_batch)
-        clocks = (
-            np.concatenate(self._clocks_by_batch)
-            if self._has_all_clocks and self._clocks_by_batch
-            else None
-        )
-        return elapsed_ticks, clocks
+    def _stage_prefix(self) -> tuple[NDArray[np.uint64], tuple[int, ...]]:
+        # Only the latest launch can straddle the current stage boundary.
+        excess = self._total_measured - self._stages[self._stage_index]
+        batches = self._ticks_by_batch.copy()
+        if excess:
+            batches[-1] = batches[-1][:-excess]
+        return np.concatenate(batches), tuple(batch.size for batch in batches)
 
     def _compute_relative_error_of_mean(self) -> float:
-        elapsed_ticks, clocks = self._assemble_observations()
-        raw_latencies = (
-            self._runner.device_info.timer_info.to_ns(elapsed_ticks)
-            / self._calibration.chain_length
-        )
-        if self._dependency_cost is not None:
-            latencies = discount_dependency_cost(
-                raw_latencies,
-                self._dependency_cost,
-                clock_frequencies_hz=clocks,
-            ).latencies_ns
-        else:
-            latencies = raw_latencies
-
+        elapsed_ticks, counts = self._stage_prefix()
+        latencies = compute_latencies(
+            elapsed_ticks,
+            timer_info=self._runner.device_info.timer_info,
+            chain_length=self._calibration.chain_length,
+            batch_observation_counts=counts,
+            batch_clock_frequencies_hz=tuple(self._clocks_by_batch),
+            discount=self._discount,
+        ).latencies
         return compute_relative_error_of_mean(
             float(np.mean(latencies)),
             float(np.std(latencies, ddof=1)),

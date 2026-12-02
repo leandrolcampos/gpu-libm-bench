@@ -18,19 +18,21 @@
 
 from dataclasses import dataclass
 from math import sqrt
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 from numpy.typing import NDArray
 
 from .._sequential import compute_relative_error_of_mean
-from ._dependency_cost import DependencyCostEstimate, discount_dependency_cost
-from ._measurement import LatencyMeasurement
+from ._observations import compute_latencies
+
+if TYPE_CHECKING:
+    from ._measurement import LatencyMeasurement
 
 
 @dataclass(frozen=True, slots=True)
 class LatencyResult:
-    measurement: LatencyMeasurement
+    measurement: "LatencyMeasurement"
     latencies: NDArray[np.float64]
     mean: float
     stdev: float
@@ -45,48 +47,32 @@ class LatencyResult:
     unit: ClassVar[str] = "ns/call"
 
 
-def analyze(
-    measurement: LatencyMeasurement,
-    *,
-    dependency_cost: DependencyCostEstimate | None = None,
-    should_discount_dependency_cost: bool = True,
-) -> LatencyResult:
-    if measurement.elapsed_ticks.size < 2:
+def analyze(measurement: "LatencyMeasurement") -> LatencyResult:
+    num_observations = measurement.num_observations
+    if num_observations < 2:
         raise ValueError("latency analysis requires at least 2 observations")
 
-    raw_latencies = (
-        measurement.device_info.timer_info.to_ns(measurement.elapsed_ticks)
-        / measurement.calibration.chain_length
+    observations = compute_latencies(
+        measurement.elapsed_ticks,
+        timer_info=measurement.device_info.timer_info,
+        chain_length=measurement.calibration.chain_length,
+        batch_observation_counts=measurement.batch_observation_counts,
+        batch_clock_frequencies_hz=measurement.batch_clock_frequencies_hz,
+        discount=measurement.discount,
     )
-    mean_dependency_cost_discount: float | None = None
-    dependency_cost_skip_reason: str | None = None
-    if not should_discount_dependency_cost:
-        latencies = raw_latencies
-        dependency_cost_skip_reason = "discount disabled"
-    elif dependency_cost is None:
-        latencies = raw_latencies
-    else:
-        discounted = discount_dependency_cost(
-            raw_latencies,
-            dependency_cost,
-            clock_frequencies_hz=measurement.clock_frequencies_hz,
-        )
-        latencies = discounted.latencies_ns
-        mean_dependency_cost_discount = discounted.mean_dependency_cost_ns
-        dependency_cost_skip_reason = discounted.skip_reason
-
+    latencies = observations.latencies
     sample_mean = float(np.mean(latencies))
     sample_stdev = float(np.std(latencies, ddof=1))
-    num_observations = int(latencies.size)
     standard_error_of_mean = sample_stdev / sqrt(num_observations)
     relative_error_of_mean = compute_relative_error_of_mean(
         sample_mean, sample_stdev, num_observations, alpha=measurement.stage_alpha
     )
-    mean_clock_hz = (
-        float(np.mean(measurement.clock_frequencies_hz))
-        if measurement.clock_frequencies_hz is not None
-        else None
-    )
+    mean_clock_hz = None
+    if all(clock is not None for clock in measurement.batch_clock_frequencies_hz):
+        clocks = np.asarray(measurement.batch_clock_frequencies_hz, dtype=np.float64)
+        mean_clock_hz = float(
+            np.average(clocks, weights=measurement.batch_observation_counts)
+        )
 
     return LatencyResult(
         measurement=measurement,
@@ -99,6 +85,6 @@ def analyze(
         standard_error_of_mean=standard_error_of_mean,
         relative_error_of_mean=relative_error_of_mean,
         mean_clock_hz=mean_clock_hz,
-        mean_dependency_cost_discount=mean_dependency_cost_discount,
-        dependency_cost_skip_reason=dependency_cost_skip_reason,
+        mean_dependency_cost_discount=observations.mean_dependency_cost_discount,
+        dependency_cost_skip_reason=measurement.discount.skip_reason,
     )

@@ -14,10 +14,10 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Low-level latency kernel execution, GPU buffer reuse, and throttling."""
+"""Latency kernel execution."""
 
 from dataclasses import dataclass
-from math import inf, isfinite
+from math import isfinite
 from time import monotonic, sleep
 from typing import Any
 
@@ -91,10 +91,11 @@ class KernelRunner:
         pass_count: int,
         chain_length: int,
         launches: int,
-        deadline: float = inf,
+        deadline: float,
     ) -> None:
         if launches <= 0:
             return
+        check_deadline(deadline, batch.domain, detail="during warmup")
 
         arrays = self._prepare_input_arrays(batch)
         buffers = self._ensure_buffers(batch.size)
@@ -108,12 +109,12 @@ class KernelRunner:
         )
 
         for _ in range(launches):
-            _check_deadline(deadline, batch.domain, "during warmup")
+            check_deadline(deadline, batch.domain, detail="during warmup")
             self._context.launch(kernel, *arguments, config=LaunchConfig())
-            if deadline != inf:
-                self._context.copy_to_host(
-                    buffers.host_elapsed_ticks, buffers.elapsed_ticks
-                )
+            self._context.copy_to_host(
+                buffers.host_elapsed_ticks, buffers.elapsed_ticks
+            )
+        check_deadline(deadline, batch.domain, detail="during warmup")
 
     def measure_batch(
         self,
@@ -122,9 +123,10 @@ class KernelRunner:
         *,
         pass_count: int,
         chain_length: int,
-        deadline: float = inf,
+        deadline: float,
         require_clock: bool = False,
     ) -> tuple[NDArray[np.uint64], float | None]:
+        check_deadline(deadline, batch.domain)
         arrays = self._prepare_input_arrays(batch)
         buffers = self._ensure_buffers(batch.size)
         self._copy_inputs(arrays, buffers)
@@ -143,7 +145,7 @@ class KernelRunner:
         discard_summary: str | None = None
 
         while True:
-            _check_deadline(deadline, batch.domain, discard_summary)
+            check_deadline(deadline, batch.domain, detail=discard_summary)
             profile = self._context.launch_and_profile(
                 kernel,
                 *arguments,
@@ -166,13 +168,13 @@ class KernelRunner:
                 self._context.copy_to_host(
                     buffers.host_elapsed_ticks, buffers.elapsed_ticks
                 )
-                _check_deadline(deadline, batch.domain, discard_summary)
+                check_deadline(deadline, batch.domain, detail=discard_summary)
                 return buffers.host_elapsed_ticks[: batch.size].copy(), clock_hz
 
             discard_summary = _format_discard_summary(
                 throttled_discards, unavailable_discards
             )
-            remaining_s = _check_deadline(deadline, batch.domain, discard_summary)
+            remaining_s = check_deadline(deadline, batch.domain, detail=discard_summary)
             delay_s = self._throttle.recovery_delay_s(
                 delay_s, throttled_discards + unavailable_discards
             )
@@ -255,6 +257,18 @@ class KernelRunner:
         )
 
 
+def check_deadline(deadline: float, domain: str, *, detail: str | None = None) -> float:
+    if not isfinite(deadline):
+        raise ValueError("latency case deadline must be finite")
+    remaining_s = deadline - monotonic()
+    if remaining_s <= 0.0:
+        message = f"latency measurement for domain {domain!r} timed out"
+        if detail is not None:
+            message = f"{message} ({detail})"
+        raise TimeoutError(message)
+    return remaining_s
+
+
 def _parse_latency_spec(
     spec: KernelSpec,
 ) -> tuple[dict[str, np.dtype[Any]], tuple[KernelArgument, ...]]:
@@ -302,13 +316,3 @@ def _format_discard_summary(
     if unavailable_discards:
         parts.append(f"{unavailable_discards} with clock unavailable")
     return ", ".join(parts) if parts else None
-
-
-def _check_deadline(deadline: float, domain: str, detail: str | None = None) -> float:
-    remaining_s = deadline - monotonic()
-    if remaining_s <= 0.0:
-        message = f"latency measurement for domain {domain!r} timed out"
-        if detail is not None:
-            message = f"{message} ({detail})"
-        raise TimeoutError(message)
-    return remaining_s

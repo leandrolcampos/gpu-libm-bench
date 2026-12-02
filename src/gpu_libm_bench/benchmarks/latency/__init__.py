@@ -14,13 +14,14 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Dependent-call latency calibration, sequential measurement, and analysis."""
+"""Dependent-call latency calibration, measurement, and analysis."""
 
 from ._analysis import LatencyResult, analyze
 from ._benchmark import LatencyBenchmark, validate_latency_config
 from ._calibration import LatencyCalibration
 from ._dependency_cost import DependencyCostEstimate, estimate_dependency_cost
 from ._measurement import LatencyCollector, LatencyMeasurement
+from ._observations import DependencyCostDiscount
 from ._stationarity import (
     LatencyContrastResult,
     LatencyStationarityChecker,
@@ -29,6 +30,7 @@ from ._stationarity import (
 )
 
 __all__ = [
+    "DependencyCostDiscount",
     "DependencyCostEstimate",
     "LatencyBenchmark",
     "LatencyCalibration",

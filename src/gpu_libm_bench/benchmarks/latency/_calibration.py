@@ -14,11 +14,11 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Closed-form latency workload parameter selection."""
+"""Latency workload parameter selection."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from math import ceil, floor, log, sqrt
+from math import ceil, floor, isfinite, log, sqrt
 
 _UNROLL_TIE_TOLERANCE = 1.005
 
@@ -32,6 +32,32 @@ class LatencyCalibration:
     timer_quantum_ns: float
     chain_step_ns: float | None = None
     fixed_cost_ns: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.pass_count <= 0:
+            raise ValueError("pass_count must be positive")
+        validate_chain_length(
+            unroll_factor=self.unroll_factor, chain_length=self.chain_length
+        )
+        if self.batch_size <= 0:
+            raise ValueError("batch_size must be positive")
+        if not isfinite(self.timer_quantum_ns) or self.timer_quantum_ns <= 0.0:
+            raise ValueError("timer_quantum_ns must be finite and positive")
+        if self.chain_step_ns is not None and (
+            not isfinite(self.chain_step_ns) or self.chain_step_ns <= 0.0
+        ):
+            raise ValueError("chain_step_ns must be finite and positive")
+        if self.fixed_cost_ns is not None and (
+            not isfinite(self.fixed_cost_ns) or self.fixed_cost_ns < 0.0
+        ):
+            raise ValueError("fixed_cost_ns must be finite and nonnegative")
+
+
+def validate_chain_length(*, unroll_factor: int, chain_length: int) -> None:
+    if unroll_factor <= 0 or chain_length <= 0 or chain_length % unroll_factor != 0:
+        raise ValueError(
+            "chain length must be a positive multiple of the unroll factor"
+        )
 
 
 def select_unroll_factor(candidates: Sequence[int], scores: Mapping[int, float]) -> int:
@@ -94,8 +120,8 @@ def select_chain_length(
 
 
 def select_batch_size(
-    chain_step_ns: float,
     *,
+    chain_step_ns: float,
     pass_count: int,
     chain_length: int,
     min_size: int,

@@ -14,11 +14,11 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Sequential bilateral TOST stationarity check in Latin Square order."""
+"""Stationarity checks for latency measurements."""
 
 from dataclasses import dataclass
 from enum import StrEnum
-from math import inf
+from math import isfinite
 
 import numpy as np
 
@@ -34,7 +34,7 @@ from .._sequential import (
     spend_stage_alphas,
 )
 from ._calibration import LatencyCalibration
-from ._dependency_cost import DependencyCostEstimate, discount_dependency_cost
+from ._observations import DependencyCostDiscount, compute_latencies
 from ._runner import KernelRunner
 
 _BATCH_SIZE = 8
@@ -43,7 +43,7 @@ _MAX_ROUNDS = 64
 
 
 @dataclass(frozen=True, slots=True)
-class _CheckConfig:
+class _CheckVariant:
     name: str
     pass_count: int
     chain_length: int
@@ -68,8 +68,33 @@ class LatencyContrastResult:
 @dataclass(frozen=True, slots=True)
 class LatencyStationarityResult:
     status: LatencyStationarityStatus
-    rounds_completed: int
+    num_rounds: int
     contrasts: tuple[LatencyContrastResult, ...] = ()
+    inconclusive_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.num_rounds < 0:
+            raise ValueError("num_rounds must be nonnegative")
+        if self.status is LatencyStationarityStatus.DISABLED:
+            if (
+                self.num_rounds != 0
+                or self.contrasts
+                or self.inconclusive_reason is not None
+            ):
+                raise ValueError(
+                    "disabled stationarity requires zero rounds, no contrasts, "
+                    "and no reason"
+                )
+            return
+        if self.contrasts and self.num_rounds == 0:
+            raise ValueError("stationarity contrasts require completed rounds")
+        if self.status is LatencyStationarityStatus.INCONCLUSIVE:
+            if self.inconclusive_reason is None or not self.inconclusive_reason.strip():
+                raise ValueError("inconclusive stationarity requires a reason")
+        elif not self.contrasts or self.inconclusive_reason is not None:
+            raise ValueError(
+                "a stationarity decision requires contrasts and no inconclusive reason"
+            )
 
 
 class LatencyStationarityChecker:
@@ -79,38 +104,44 @@ class LatencyStationarityChecker:
         kernel: DeviceKernel,
         *,
         calibration: LatencyCalibration,
-        config: StationarityCheckConfig,
         input_generator: inputs.InputGenerator,
-        dependency_cost: DependencyCostEstimate | None = None,
+        discount: DependencyCostDiscount | None = None,
+        config: StationarityCheckConfig,
     ) -> None:
         self._runner = runner
         self._kernel = kernel
-        self._calibration = calibration
-        self._config = config
-        self._batches = input_generator.batches(_BATCH_SIZE)
-        self._dependency_cost = dependency_cost
-        self._require_clock = (
-            dependency_cost is not None and dependency_cost.cycles_per_call is not None
-        )
-
-        self._configs = (
-            _CheckConfig("ref", calibration.pass_count, calibration.chain_length),
-            _CheckConfig(
+        self._variants = (
+            _CheckVariant("ref", calibration.pass_count, calibration.chain_length),
+            _CheckVariant(
                 "2x_chain", calibration.pass_count, 2 * calibration.chain_length
             ),
-            _CheckConfig(
+            _CheckVariant(
                 "plus_1_pass", calibration.pass_count + 1, calibration.chain_length
             ),
         )
-        self._stages = plan_doubling_stages(_MIN_ROUNDS, _MAX_ROUNDS)
-        self._alphas = spend_stage_alphas(config.confidence_level, len(self._stages))
+        self._batches = (
+            input_generator.batches(_BATCH_SIZE) if config.enabled else iter(())
+        )
+        self._discount = DependencyCostDiscount() if discount is None else discount
+        self._config = config
 
         self._stage_index = 0
-        self._rounds_completed = 0
+        self._num_rounds = 0
         self._round_means: dict[str, list[float]] = {
-            config.name: [] for config in self._configs
+            variant.name: [] for variant in self._variants
         }
         self._result: LatencyStationarityResult | None = None
+        if config.enabled:
+            self._stages = plan_doubling_stages(_MIN_ROUNDS, _MAX_ROUNDS)
+            self._alphas = spend_stage_alphas(
+                config.confidence_level, len(self._stages)
+            )
+        else:
+            self._stages = ()
+            self._alphas = ()
+            self._result = LatencyStationarityResult(
+                status=LatencyStationarityStatus.DISABLED, num_rounds=0
+            )
 
     @property
     def is_finished(self) -> bool:
@@ -122,23 +153,35 @@ class LatencyStationarityChecker:
             raise RuntimeError("stationarity check has not finished")
         return self._result
 
-    def measure_next_round(self, *, deadline: float = inf) -> None:
+    def measure_next_round(self, *, deadline: float) -> None:
         if self._result is not None:
             return
 
         batch = next(self._batches)
-        for config in rotate_latin_square(self._configs, self._rounds_completed):
-            self._round_means[config.name].append(
-                self._measure_round_mean(
-                    batch,
-                    pass_count=config.pass_count,
-                    chain_length=config.chain_length,
-                    deadline=deadline,
-                )
+        round_means = {}
+        for variant in rotate_latin_square(self._variants, self._num_rounds):
+            mean = self._measure_round_mean(
+                batch,
+                pass_count=variant.pass_count,
+                chain_length=variant.chain_length,
+                deadline=deadline,
             )
+            if not isfinite(mean) or mean <= 0.0:
+                self._result = LatencyStationarityResult(
+                    status=LatencyStationarityStatus.INCONCLUSIVE,
+                    num_rounds=self._num_rounds,
+                    inconclusive_reason=(
+                        f"{variant.name} mean must be finite and positive "
+                        f"for a log-ratio (got {mean})"
+                    ),
+                )
+                return
+            round_means[variant.name] = mean
 
-        self._rounds_completed += 1
-        if self._rounds_completed >= self._stages[self._stage_index]:
+        for name, mean in round_means.items():
+            self._round_means[name].append(mean)
+        self._num_rounds += 1
+        if self._num_rounds >= self._stages[self._stage_index]:
             self._evaluate_stage()
 
     def _measure_round_mean(
@@ -155,29 +198,17 @@ class LatencyStationarityChecker:
             pass_count=pass_count,
             chain_length=chain_length,
             deadline=deadline,
-            require_clock=self._require_clock,
+            require_clock=self._discount.is_active,
         )
-        clocks = (
-            np.full(batch.size, clock_hz, dtype=np.float64)
-            if clock_hz is not None
-            else None
+        observations = compute_latencies(
+            ticks,
+            timer_info=self._runner.device_info.timer_info,
+            chain_length=chain_length,
+            batch_observation_counts=(ticks.size,),
+            batch_clock_frequencies_hz=(clock_hz,),
+            discount=self._discount,
         )
-        raw_latencies = self._runner.device_info.timer_info.to_ns(ticks) / chain_length
-        if self._dependency_cost is not None:
-            latencies = discount_dependency_cost(
-                raw_latencies,
-                self._dependency_cost,
-                clock_frequencies_hz=clocks,
-            ).latencies_ns
-        else:
-            latencies = raw_latencies
-
-        mean_latency = float(np.mean(latencies))
-        if mean_latency > 0.0:
-            return mean_latency
-        # Fall back to raw latency so paired log-ratios remain well-defined if
-        # dependency-cost subtraction yields a nonpositive mean.
-        return float(np.mean(raw_latencies))
+        return float(np.mean(observations.latencies))
 
     def _evaluate_stage(self) -> None:
         tolerance = self._config.relative_tolerance
@@ -185,32 +216,33 @@ class LatencyStationarityChecker:
         upper_limit = 1.0 + tolerance
         alpha = self._alphas[self._stage_index]
 
-        contrast_configs = self._configs[1:]
-        drift_alpha = alpha / (2 * len(contrast_configs))
+        contrast_variants = self._variants[1:]
+        drift_alpha = alpha / (2 * len(contrast_variants))
         reference = self._round_means["ref"]
 
         contrasts = tuple(
             LatencyContrastResult(
-                name=config.name,
-                pass_count=config.pass_count,
-                chain_length=config.chain_length,
+                name=variant.name,
+                pass_count=variant.pass_count,
+                chain_length=variant.chain_length,
                 bounds=compute_paired_ratio_bounds(
                     reference,
-                    self._round_means[config.name],
+                    self._round_means[variant.name],
                     lower_alpha=alpha,
                     upper_alpha=alpha,
                 ),
                 drift_bounds=compute_paired_ratio_bounds(
                     reference,
-                    self._round_means[config.name],
+                    self._round_means[variant.name],
                     lower_alpha=drift_alpha,
                     upper_alpha=drift_alpha,
                 ),
             )
-            for config in contrast_configs
+            for variant in contrast_variants
         )
 
         status: LatencyStationarityStatus | None = None
+        inconclusive_reason = None
         if all(
             lower_limit <= item.bounds.lower_bound
             and item.bounds.upper_bound <= upper_limit
@@ -225,12 +257,14 @@ class LatencyStationarityChecker:
             status = LatencyStationarityStatus.DRIFT_DETECTED
         elif self._stage_index == len(self._stages) - 1:
             status = LatencyStationarityStatus.INCONCLUSIVE
+            inconclusive_reason = "maximum rounds reached without a decision"
 
         if status is not None:
             self._result = LatencyStationarityResult(
                 status=status,
-                rounds_completed=self._rounds_completed,
+                num_rounds=self._num_rounds,
                 contrasts=contrasts,
+                inconclusive_reason=inconclusive_reason,
             )
         else:
             self._stage_index += 1

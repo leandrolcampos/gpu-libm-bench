@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Differential identity dependency-cost calibration and discounting."""
+"""Dependency-cost estimation for latency benchmarks."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -46,12 +46,18 @@ class DependencyCostEstimate:
     cycles_per_call_u64: float | None = None
     failure_reason: str | None = None
 
-
-@dataclass(frozen=True, slots=True)
-class DiscountedLatencies:
-    latencies_ns: NDArray[np.float64]
-    mean_dependency_cost_ns: float | None = None
-    skip_reason: str | None = None
+    def __post_init__(self) -> None:
+        if not self.lengths or any(length <= 0 for length in self.lengths):
+            raise ValueError(
+                "lengths must be nonempty and contain only positive lengths"
+            )
+        if not isfinite(self.timer_quantum_ns) or self.timer_quantum_ns <= 0.0:
+            raise ValueError("timer_quantum_ns must be finite and positive")
+        if self.cycles_per_call is not None:
+            if self.failure_reason is not None:
+                raise ValueError("cycles_per_call cannot be set with failure_reason")
+            if not isfinite(self.cycles_per_call) or self.cycles_per_call <= 0.0:
+                raise ValueError("cycles_per_call must be finite and positive")
 
 
 def estimate_dependency_cost(
@@ -134,28 +140,6 @@ def estimate_dependency_cost(
         resolution_u16=resolution_u16,
         cycles_u64=cycles_u64,
         resolution_u64=resolution_u64,
-    )
-
-
-def discount_dependency_cost(
-    latencies_ns: NDArray[np.float64],
-    dependency_cost: DependencyCostEstimate,
-    *,
-    clock_frequencies_hz: NDArray[np.float64] | None,
-) -> DiscountedLatencies:
-    if dependency_cost.cycles_per_call is None:
-        return DiscountedLatencies(latencies_ns, skip_reason="calibration inconclusive")
-    if (
-        clock_frequencies_hz is None
-        or clock_frequencies_hz.shape != latencies_ns.shape
-        or not np.all(np.isfinite(clock_frequencies_hz) & (clock_frequencies_hz > 0))
-    ):
-        return DiscountedLatencies(latencies_ns, skip_reason="incomplete launch clocks")
-
-    dependency_costs_ns = dependency_cost.cycles_per_call * 1e9 / clock_frequencies_hz
-    return DiscountedLatencies(
-        latencies_ns=latencies_ns - dependency_costs_ns,
-        mean_dependency_cost_ns=float(np.mean(dependency_costs_ns)),
     )
 
 
