@@ -979,7 +979,7 @@ def test_run_measures_each_library_with_the_same_domain_inputs(
         )
         expected_inputs = collection_gen.batch(128).inputs["x"]
         expected_tost = stationarity_gen.batch(16 * 8).inputs["x"]
-        pilot = calibration_gen.batch(1).inputs["x"]
+        expected_warmup = calibration_gen.batch(1).inputs["x"]
         for library_result, benchmark in zip(result.results, benchmarks, strict=True):
             count = library_result[domain].num_observations
             assert count == 128
@@ -996,7 +996,9 @@ def test_run_measures_each_library_with_the_same_domain_inputs(
             )
             for warmup in benchmark.warmup.call_args_list:
                 if warmup.args[0].domain == domain:
-                    np.testing.assert_array_equal(warmup.args[0].inputs["x"], pilot)
+                    np.testing.assert_array_equal(
+                        warmup.args[0].inputs["x"], expected_warmup
+                    )
 
         events = [
             (phase, library)

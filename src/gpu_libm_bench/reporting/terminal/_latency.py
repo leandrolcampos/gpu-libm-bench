@@ -156,15 +156,17 @@ def _case_details(result: LatencyResult) -> Text:
         f"chain length {calibration.chain_length}, {calibration.pass_count} {passes}, "
         f"batch size {calibration.batch_size} ({measurement.num_batches} {batches})",
     ]
-    pilot = []
+    estimates = []
     if calibration.chain_step_ns is not None:
-        pilot.append(
+        estimates.append(
             f"median chain step {format_number(calibration.chain_step_ns)} ns/call"
         )
     if calibration.fixed_cost_ns is not None:
-        pilot.append(f"p90 fixed cost {format_number(calibration.fixed_cost_ns)} ns")
-    if pilot:
-        lines.append(f"  Pilot: {', '.join(pilot)}")
+        estimates.append(
+            f"p90 fixed cost {format_number(calibration.fixed_cost_ns)} ns"
+        )
+    if estimates:
+        lines.append(f"  Estimates: {', '.join(estimates)}")
     if result.mean_clock_hz is not None:
         lines.append(
             f"Mean clock frequency: {format_number(result.mean_clock_hz / 1e9)} GHz"

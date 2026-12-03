@@ -447,10 +447,10 @@ def test_calibrate_workload_skips_probes_in_fixed_mode() -> None:
         _make_kernels((4,)),  # type: ignore[arg-type]
         config=metric,
     )
-    pilot = _input_generator().batch(8)
+    calibration_batch = _input_generator().batch(8)
 
     calibration = benchmark.calibrate_workload(
-        pilot, timer_quantum_ns=32.0, deadline=monotonic() + 60.0
+        calibration_batch, timer_quantum_ns=32.0, deadline=monotonic() + 60.0
     )
 
     assert context.launches == []
@@ -552,10 +552,10 @@ def test_calibrate_workload_selects_unroll_chain_and_batch_size(
         _make_kernels(),  # type: ignore[arg-type]
         config=metric,
     )
-    pilot = _input_generator().batch(16)
+    calibration_batch = _input_generator().batch(16)
 
     calibration = benchmark.calibrate_workload(
-        pilot, timer_quantum_ns=32.0, deadline=monotonic() + 60.0
+        calibration_batch, timer_quantum_ns=32.0, deadline=monotonic() + 60.0
     )
 
     assert calibration.unroll_factor == expected_unroll
@@ -943,14 +943,14 @@ def test_calibrate_workload_probe_long_length_is_order_independent(
 
 
 @pytest.mark.parametrize(
-    ("pilot_size", "invalid_count", "expected_step"),
+    ("batch_size", "invalid_count", "expected_step"),
     [(1, 0, 1.0), (10, 1, None), (11, 1, 6.0), (32, 3, 16.5), (32, 4, None)],
 )
-def test_calibrate_workload_preserves_pilot_ranks(
-    pilot_size: int, invalid_count: int, expected_step: float | None
+def test_calibrate_workload_preserves_slope_ranks(
+    batch_size: int, invalid_count: int, expected_step: float | None
 ) -> None:
-    def on_launch(_name, _pass_count, chain_length, batch_size, _inputs, _profile):
-        ticks = np.arange(1, batch_size + 1, dtype=np.uint64) * chain_length
+    def on_launch(_name, _pass_count, chain_length, launch_size, _inputs, _profile):
+        ticks = np.arange(1, launch_size + 1, dtype=np.uint64) * chain_length
         if chain_length > 64:
             ticks[:invalid_count] = 64
         return ticks, 2e9
@@ -963,25 +963,25 @@ def test_calibrate_workload_preserves_pilot_ranks(
         _make_kernels((4,)),  # type: ignore[arg-type]
         config=metric,
     )
-    pilot = _input_generator().batch(pilot_size)
+    calibration_batch = _input_generator().batch(batch_size)
     deadline = monotonic() + 60.0
     if expected_step is None:
         with pytest.raises(
             RuntimeError,
-            match=rf"{invalid_count} of {pilot_size} inputs.*"
-            rf"At most {(pilot_size - 1) // 10} invalid estimates",
+            match=rf"{invalid_count} of {batch_size} inputs.*"
+            rf"At most {(batch_size - 1) // 10} invalid estimates",
         ):
             benchmark.calibrate_workload(
-                pilot, timer_quantum_ns=32.0, deadline=deadline
+                calibration_batch, timer_quantum_ns=32.0, deadline=deadline
             )
     else:
         calibration = benchmark.calibrate_workload(
-            pilot, timer_quantum_ns=32.0, deadline=deadline
+            calibration_batch, timer_quantum_ns=32.0, deadline=deadline
         )
         assert calibration.chain_step_ns == pytest.approx(expected_step)
 
 
-def test_calibrate_workload_rejects_empty_pilot_before_launch() -> None:
+def test_calibrate_workload_rejects_empty_batch_before_launch() -> None:
     context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
     benchmark = latency.LatencyBenchmark(
         context,  # type: ignore[arg-type]
