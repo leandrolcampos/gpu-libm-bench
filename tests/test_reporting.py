@@ -500,9 +500,11 @@ def test_report_identifies_libraries_with_different_measurement_settings(
         "\n\n", 1
     )[0]
     assert "chain length 512" in original
-    assert "Pilot:" not in original
+    assert "Estimates:" not in original
     assert "chain length 1024, 1 pass," in variant
-    assert "      Pilot: median chain step 5 ns/call, p90 fixed cost 0 ns" in variant
+    assert (
+        "      Estimates: median chain step 5 ns/call, p90 fixed cost 0 ns" in variant
+    )
 
 
 @pytest.mark.parametrize(
