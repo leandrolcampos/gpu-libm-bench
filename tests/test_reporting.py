@@ -328,6 +328,22 @@ def test_domain_tables_preserve_widths_and_values(experiment: ExperimentResult) 
             ),
             "inconclusive: clock unavailable",
         ),
+        (
+            DependencyCostEstimate(
+                (8192, 32768, 131072),
+                32.0,
+                failure_reason="U=16 timing increase too small to resolve",
+            ),
+            "inconclusive: U=16 timing increase too small to resolve",
+        ),
+        (
+            DependencyCostEstimate(
+                (8192, 32768, 131072),
+                32.0,
+                failure_reason="U=64 cycles/call varied across chain lengths",
+            ),
+            "inconclusive: U=64 cycles/call varied across chain lengths",
+        ),
         (DependencyCostEstimate((8192, 32768, 131072), 32.0), "inconclusive"),
     ],
 )

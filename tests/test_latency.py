@@ -267,7 +267,13 @@ def test_dependency_cost_discount_rejects_invalid_values(
         ([100], (1,), (2e9, 2e9), DependencyCostDiscount(), "one clock entry"),
         ([100], (1.0,), (2e9,), DependencyCostDiscount(), "positive integers"),
         ([100], (0, 1), (2e9, 2e9), DependencyCostDiscount(), "positive integers"),
-        ([100], (2,), (2e9,), DependencyCostDiscount(4.0), "cover the observed ticks"),
+        (
+            [100],
+            (2,),
+            (2e9,),
+            DependencyCostDiscount(4.0),
+            "counts sum to 2, but elapsed_ticks has size 1",
+        ),
         ([100], (1,), (0.0,), DependencyCostDiscount(), "finite and positive"),
         ([100], (1,), (-1.0,), DependencyCostDiscount(), "finite and positive"),
         ([100], (1,), (nan,), DependencyCostDiscount(), "finite and positive"),
@@ -492,7 +498,10 @@ def test_calibrate_batch_only_rejects_zero_duration() -> None:
         config=metric,
     )
 
-    with pytest.raises(RuntimeError, match=r"'core'.*invalid batch.*chain length 64"):
+    with pytest.raises(
+        RuntimeError,
+        match=r"'core'.*median pass time of 0 ns with 64 calls.*multiple of 4",
+    ):
         benchmark.calibrate_workload(
             _input_generator().batch(8),
             timer_quantum_ns=32.0,
@@ -574,7 +583,8 @@ def test_calibrate_workload_rejects_all_invalid_unroll_probes() -> None:
     )
 
     with pytest.raises(
-        RuntimeError, match=r"'core': no unroll factor has a finite positive mean slope"
+        RuntimeError,
+        match=r"'core'.*mean cycles per call.*\[1, 2, 4, 8\].*64 and 2048 calls",
     ):
         benchmark.calibrate_workload(
             _input_generator().batch(8),
@@ -753,7 +763,29 @@ def test_validate_latency_config_requires_two_mmc_aligned_probes(monkeypatch) ->
     monkeypatch.setattr(KernelKind, "unroll_factors", property(lambda _: (3, 5, 7)))
     metric = _metric_config()
     metric.chain = replace(metric.chain, unroll_factors=[3, 5, 7], max_length=209)
-    with pytest.raises(ValueError, match="two aligned probe lengths"):
+    with pytest.raises(
+        ValueError,
+        match=r"max_length is 209.*\[3, 5, 7\].*at least 210 calls.*divisible",
+    ):
+        latency.validate_latency_config(metric)
+
+
+@pytest.mark.parametrize(
+    ("min_length", "max_length", "message"),
+    [
+        (1, 7, r"max_length is 7.*\[8\].*at least 16 calls"),
+        (7, 7, r"range \[7, 7\].*Set both min_length and max_length to 8"),
+        (17, 23, r"range \[17, 23\].*Lower min_length to 16 or raise max_length to 24"),
+    ],
+)
+def test_validate_latency_config_explains_unusable_chain_length_ranges(
+    min_length: int, max_length: int, message: str
+) -> None:
+    metric = _metric_config()
+    metric.chain = replace(
+        metric.chain, unroll_factors=[8], min_length=min_length, max_length=max_length
+    )
+    with pytest.raises(ValueError, match=message):
         latency.validate_latency_config(metric)
 
 
@@ -936,8 +968,8 @@ def test_calibrate_workload_preserves_pilot_ranks(
     if expected_step is None:
         with pytest.raises(
             RuntimeError,
-            match=rf"{invalid_count} of {pilot_size} slopes invalid.*"
-            rf"maximum {(pilot_size - 1) // 10}",
+            match=rf"{invalid_count} of {pilot_size} inputs.*"
+            rf"At most {(pilot_size - 1) // 10} invalid estimates",
         ):
             benchmark.calibrate_workload(
                 pilot, timer_quantum_ns=32.0, deadline=deadline
@@ -1030,7 +1062,13 @@ def test_benchmark_checks_abi_limits_for_configured_contrasts(field, enabled) ->
     latency.LatencyBenchmark(context, _make_kernels(), config=metric)  # type: ignore[arg-type]
 
     setattr(metric.chain, field, maximum + 1)
-    with pytest.raises(ValueError, match="chain_length|pass_count"):
+    message = rf"metric\.chain\.{field} is {maximum + 1} and must be at most {maximum}"
+    if enabled:
+        action = (
+            "adds one pass" if field == "pass_count" else "doubles the chain length"
+        )
+        message += f" because the stationarity check {action}"
+    with pytest.raises(ValueError, match=f"^{message}$"):
         latency.LatencyBenchmark(context, _make_kernels(), config=metric)  # type: ignore[arg-type]
     assert not context.created_buffers
 
@@ -1133,7 +1171,9 @@ def test_warmup_checks_deadline_only_when_launching(
             deadline=10.0,
         )
     for invalid_deadline in (inf, nan):
-        with pytest.raises(ValueError, match="deadline must be finite"):
+        with pytest.raises(
+            ValueError, match=rf"deadline for domain 'core'.*got {invalid_deadline}"
+        ):
             benchmark.warmup(
                 batch,
                 unroll_factor=4,
@@ -1282,22 +1322,28 @@ def test_estimate_dependency_cost_cancels_loop_bubble_and_extracts_timer_quantum
 
 
 @pytest.mark.parametrize(
-    ("ticks_for_length", "expected_reason"),
+    ("invalid_unroll", "ticks_for_length", "expected_reason"),
     [
-        (lambda _length: 1000, "growth indistinguishable from noise"),
+        (16, lambda _length: 1000, "U=16 timing increase too small to resolve"),
         (
+            64,
             lambda length: 1000 + (length if length < 100000 else 3 * length),
-            "inconsistent interval slopes",
+            "U=64 cycles/call varied across chain lengths",
         ),
     ],
 )
 def test_estimate_dependency_cost_reports_inconclusive_on_invalid_growth(
-    ticks_for_length, expected_reason: str
+    invalid_unroll: int, ticks_for_length, expected_reason: str
 ) -> None:
     clock_hz = 2_000_000_000.0
 
-    def on_launch(_name, _pass_count, chain_length, batch_size, _inputs, _profile):
-        ticks = np.full(batch_size, ticks_for_length(chain_length), dtype=np.uint64)
+    def on_launch(name, _pass_count, chain_length, batch_size, _inputs, _profile):
+        value = (
+            ticks_for_length(chain_length)
+            if name == f"idfLatency{invalid_unroll}"
+            else 1000 + chain_length
+        )
+        ticks = np.full(batch_size, value, dtype=np.uint64)
         return ticks, clock_hz
 
     context = _FakeContext(on_launch)
@@ -2435,7 +2481,7 @@ def test_benchmark_validates_kernel_specs_and_required_unroll_factors() -> None:
                 c,
                 chain=replace(c.chain, unroll_factors=[8], min_length=1, max_length=15),
             ),
-            "two aligned probe lengths",
+            "set it to at least 16 calls",
         ),
         (
             lambda c: replace(c, chain=replace(c.chain, min_pass_duration_us=0.0)),

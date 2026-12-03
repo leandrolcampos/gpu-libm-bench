@@ -769,6 +769,31 @@ def test_run_latency_with_no_images_does_not_load_modules(
     context.load_module.assert_not_called()
 
 
+def test_run_latency_rejects_invalid_chain_limits_before_loading_modules(
+    experiment_result: ExperimentResult,
+) -> None:
+    config = experiment_result.config
+    assert isinstance(config.metric, LatencyConfig)
+    metric = replace(
+        config.metric,
+        chain=replace(config.metric.chain, max_length=2**31),
+        stationarity_check=replace(config.metric.stationarity_check, enabled=True),
+    )
+    context = Mock()
+    with pytest.raises(
+        ValueError, match=r"max_length is 2147483648.*at most 2147483647"
+    ):
+        _latency.run(
+            context,
+            config.function,
+            (experiment_result.results[0].image_build_info,),
+            {},
+            metric,
+            ordering_rng=np.random.default_rng(0),
+        )
+    context.load_module.assert_not_called()
+
+
 @pytest.mark.parametrize("min_clock_ratio", [0.0, 0.75])
 def test_run_latency_handles_persistent_unavailable_clock(
     experiment_result: ExperimentResult,
@@ -841,9 +866,16 @@ def test_run_latency_handles_persistent_unavailable_clock(
 
     if min_clock_ratio > 0.0:
         with pytest.raises(
-            TimeoutError, match=r"expf \(llvm-libm\):.*'core'.*clock unavailable"
-        ):
+            TimeoutError,
+            match=(
+                r"expf \(llvm-libm\): latency collection for domain 'core' "
+                r"exceeded the 3 s case budget \(metric\.case_timeout_s\).*"
+                r"discarded 3 launches because the GPU clock was unavailable"
+            ),
+        ) as caught:
             run()
+        assert str(caught.value).count("domain 'core'") == 1
+        assert isinstance(caught.value.__cause__, TimeoutError)
         assert len(workload_inputs) == 3
         for batch in workload_inputs[1:]:
             np.testing.assert_array_equal(batch, workload_inputs[0])
@@ -853,7 +885,7 @@ def test_run_latency_handles_persistent_unavailable_clock(
         assert dependency_cost is not None
         assert dependency_cost.cycles_per_call is None
         assert dependency_cost.failure_reason is not None
-        assert "clock unavailable" in dependency_cost.failure_reason
+        assert "GPU clock was unavailable" in dependency_cost.failure_reason
         assert library["core"].mean == pytest.approx(10.0)
         assert len(workload_inputs) == 1
 
@@ -1045,7 +1077,9 @@ def test_latency_timeout_counts_only_each_librarys_turns(
         assert _latency.monotonic() > config.metric.case_timeout_s
     else:
         with pytest.raises(
-            TimeoutError, match=r"expf \(llvm-libm\): .*'core' timed out"
+            TimeoutError,
+            match=r"expf \(llvm-libm\): latency collection for domain 'core' "
+            r"exceeded the 10 s case budget",
         ):
             experiment.run()
         # The second and final collection turn for this library exceeded its balance.
@@ -1132,7 +1166,7 @@ def test_latency_warmup_and_collection_share_turn_budget(
 
     if warmup_s > 0.0:
         with pytest.raises(
-            TimeoutError, match=r"expf \(llvm-libm\): latency measurement"
+            TimeoutError, match=r"expf \(llvm-libm\): latency collection"
         ):
             experiment.run()
     else:

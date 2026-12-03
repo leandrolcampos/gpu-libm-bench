@@ -48,22 +48,33 @@ class LatencyCalibration:
 
     def __post_init__(self) -> None:
         if self.pass_count <= 0:
-            raise ValueError("pass_count must be positive")
+            raise ValueError(f"pass_count must be positive (got {self.pass_count!r})")
         validate_chain_length(
             unroll_factor=self.unroll_factor, chain_length=self.chain_length
         )
         if type(self.batch_size) is not int or self.batch_size <= 0:
-            raise ValueError("batch_size must be a positive integer")
+            raise ValueError(
+                f"batch_size must be a positive integer (got {self.batch_size!r})"
+            )
         if not isfinite(self.timer_quantum_ns) or self.timer_quantum_ns <= 0.0:
-            raise ValueError("timer_quantum_ns must be finite and positive")
+            raise ValueError(
+                "timer_quantum_ns must be finite and positive "
+                f"(got {self.timer_quantum_ns!r})"
+            )
         if self.chain_step_ns is not None and (
             not isfinite(self.chain_step_ns) or self.chain_step_ns <= 0.0
         ):
-            raise ValueError("chain_step_ns must be finite and positive")
+            raise ValueError(
+                f"chain_step_ns must be finite and positive "
+                f"(got {self.chain_step_ns!r})"
+            )
         if self.fixed_cost_ns is not None and (
             not isfinite(self.fixed_cost_ns) or self.fixed_cost_ns < 0.0
         ):
-            raise ValueError("fixed_cost_ns must be finite and nonnegative")
+            raise ValueError(
+                f"fixed_cost_ns must be finite and nonnegative "
+                f"(got {self.fixed_cost_ns!r})"
+            )
 
 
 # ===----------------------------------------------------------------------=== #
@@ -188,10 +199,16 @@ def is_fixed_workload(config: LatencyConfig) -> bool:
 
 def validate_chain_length(*, unroll_factor: int, chain_length: int) -> None:
     if type(unroll_factor) is not int or type(chain_length) is not int:
-        raise ValueError("unroll factor and chain length must be integers")
-    if unroll_factor <= 0 or chain_length <= 0 or chain_length % unroll_factor != 0:
         raise ValueError(
-            "chain length must be a positive multiple of the unroll factor"
+            "unroll factor and chain length must be integers "
+            f"(got unroll_factor={unroll_factor!r}, chain_length={chain_length!r})"
+        )
+    if unroll_factor <= 0:
+        raise ValueError(f"unroll factor must be positive (got {unroll_factor})")
+    if chain_length <= 0 or chain_length % unroll_factor != 0:
+        raise ValueError(
+            f"chain length must be a positive multiple of the unroll factor "
+            f"({unroll_factor}), got {chain_length}"
         )
 
 
@@ -227,11 +244,17 @@ def _calibrate_batch_size_only(
 
     observed_pass_ns = float(np.median(runner.device_info.timer_info.to_ns(ticks)))
     if not isfinite(observed_pass_ns) or observed_pass_ns <= 0.0:
-        raise RuntimeError(
-            f"latency calibration for {calibration_batch.domain!r}: invalid batch "
-            f"duration per call ({observed_pass_ns / chain_length} ns) at chain length "
-            f"{chain_length}"
+        message = (
+            f"latency calibration for domain {calibration_batch.domain!r} measured "
+            f"an invalid median pass time of {observed_pass_ns:g} ns "
+            f"with {chain_length} calls"
         )
+        if observed_pass_ns == 0.0:
+            message += (
+                ". For a longer fixed chain, increase both metric.chain.min_length "
+                f"and metric.chain.max_length to the same multiple of {unroll_factor}."
+            )
+        raise RuntimeError(message)
 
     return LatencyCalibration(
         unroll_factor=unroll_factor,
@@ -266,7 +289,9 @@ def _measure_calibration_probes(
     chain: LatencyChainConfig,
     deadline: float,
 ) -> tuple[int, int, dict[int, _CalibrationProbe]]:
-    # Both probes use a common multiple and may run below the workload minimum.
+    # Use the same short and long chain lengths for every unroll factor so their
+    # timing estimates cover the same interval. Both lengths must be divisible
+    # by every factor. The configured minimum applies to the final workload.
     alignment = lcm(*chain.unroll_factors)
     max_chain_length = _round_down_to_multiple(chain.max_length, multiple=alignment)
     short_chain_length = min(
@@ -285,7 +310,7 @@ def _measure_calibration_probes(
         validate_chain_length(
             unroll_factor=unroll_factor, chain_length=short_chain_length
         )
-        short_ticks, short_gpu_clock_hz = runner.measure_batch(
+        short_ticks, short_clock_hz = runner.measure_batch(
             kernels[unroll_factor],
             calibration_batch,
             pass_count=chain.pass_count,
@@ -294,7 +319,7 @@ def _measure_calibration_probes(
         )
         short_probes[unroll_factor] = (
             short_ticks,
-            short_gpu_clock_hz,
+            short_clock_hz,
             timer_info.to_ns(short_ticks),
         )
 
@@ -314,8 +339,8 @@ def _measure_calibration_probes(
         validate_chain_length(
             unroll_factor=unroll_factor, chain_length=long_chain_length
         )
-        short_ticks, short_gpu_clock_hz, short_times_ns = short_probes[unroll_factor]
-        long_ticks, long_gpu_clock_hz = runner.measure_batch(
+        short_ticks, short_clock_hz, short_times_ns = short_probes[unroll_factor]
+        long_ticks, long_clock_hz = runner.measure_batch(
             kernels[unroll_factor],
             calibration_batch,
             pass_count=chain.pass_count,
@@ -334,9 +359,9 @@ def _measure_calibration_probes(
             (long_times_ns - short_times_ns) / length_delta
         )
         mean_chain_step_cycles: float | None = None
-        if short_gpu_clock_hz is not None and long_gpu_clock_hz is not None:
-            short_cycles = short_ticks * (short_gpu_clock_hz / timer_hz)
-            long_cycles = long_ticks * (long_gpu_clock_hz / timer_hz)
+        if short_clock_hz is not None and long_clock_hz is not None:
+            short_cycles = short_ticks * (short_clock_hz / timer_hz)
+            long_cycles = long_ticks * (long_clock_hz / timer_hz)
             mean_chain_step_cycles = compute_trimmed_mean(
                 (long_cycles - short_cycles) / length_delta
             )
@@ -374,7 +399,7 @@ def _select_long_chain_length_for_probes(
         ),
     )
     max_short_median_ns = max(float(np.median(times)) for times in short_times_ns)
-    # With no resolved signal in the short probe, use the longest candidate.
+    # If every short-chain median is zero, give the timer more calls to measure.
     if max_short_median_ns == 0.0:
         return candidate_long
 
@@ -400,13 +425,13 @@ def _select_long_chain_length_for_probes(
 
 def _score_calibration_probes(
     probes: Mapping[int, _CalibrationProbe],
-) -> dict[int, float]:
+) -> tuple[dict[int, float], str]:
     # Score all candidates in a consistent unit: cycles/call when every
     # probe has a valid launch clock, otherwise ns/call.
     use_cycles = all(
         probe.mean_chain_step_cycles is not None for probe in probes.values()
     )
-    return {
+    scores = {
         factor: (
             probe.mean_chain_step_cycles
             if use_cycles and probe.mean_chain_step_cycles is not None
@@ -414,6 +439,7 @@ def _score_calibration_probes(
         )
         for factor, probe in probes.items()
     }
+    return scores, "cycles per call" if use_cycles else "time per call"
 
 
 def _select_unroll_factor(
@@ -423,15 +449,16 @@ def _select_unroll_factor(
     short_chain_length: int,
     long_chain_length: int,
 ) -> int:
-    scores = _score_calibration_probes(probes)
+    scores, quantity = _score_calibration_probes(probes)
     valid_factors = [
         factor for factor, score in scores.items() if isfinite(score) and score > 0.0
     ]
     if not valid_factors:
         raise RuntimeError(
-            f"latency calibration for {domain!r}: no unroll factor "
-            f"has a finite positive mean slope at lengths "
-            f"{short_chain_length}, {long_chain_length}"
+            f"latency calibration for domain {domain!r} could not estimate a "
+            f"positive, finite mean {quantity} for any of the unroll factors "
+            f"{list(probes)} using chains of {short_chain_length} and "
+            f"{long_chain_length} calls"
         )
 
     best_score = min(scores[factor] for factor in valid_factors)
@@ -470,12 +497,15 @@ def _estimate_timing_quantiles(
     max_invalid = (slopes.size - 1) // 10
     if invalid_count > max_invalid:
         raise RuntimeError(
-            f"latency calibration for {domain!r}, U={unroll_factor}, "
-            f"lengths {short_chain_length}, {long_chain_length}: {invalid_count} of "
-            f"{slopes.size} slopes invalid for Q0.10 (maximum {max_invalid})"
+            f"latency calibration for domain {domain!r} could not estimate a "
+            f"positive, finite time per call for {invalid_count} of {slopes.size} "
+            f"inputs at unroll factor {unroll_factor}, using chains of "
+            f"{short_chain_length} and {long_chain_length} calls. "
+            f"At most {max_invalid} invalid estimates are allowed."
         )
 
-    # Preserve slope ranks. All 0.0 placeholders lie below both Q0.10 endpoints.
+    # Keep invalid estimates below all valid ones so the quantile ranks still
+    # refer to the full calibration batch.
     chain_step_low_ns, chain_step_median_ns, chain_step_high_ns = np.quantile(
         np.where(valid, slopes, 0.0), [0.10, 0.50, 0.90]
     ).tolist()

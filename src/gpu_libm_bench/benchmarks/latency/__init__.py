@@ -27,6 +27,7 @@ from ._dependency_cost import (
 )
 from ._measurement import LatencyCollector, LatencyMeasurement
 from ._observations import DependencyCostDiscount
+from ._runner import LatencyDeadlineExceeded
 from ._stationarity import (
     LatencyContrastResult,
     LatencyStationarityChecker,
@@ -41,6 +42,7 @@ __all__ = [
     "LatencyCalibration",
     "LatencyCollector",
     "LatencyContrastResult",
+    "LatencyDeadlineExceeded",
     "LatencyMeasurement",
     "LatencyResult",
     "LatencyStationarityChecker",

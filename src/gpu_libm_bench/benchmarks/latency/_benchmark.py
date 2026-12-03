@@ -59,21 +59,15 @@ class LatencyBenchmark:
         first_spec = selected_kernels[config.chain.unroll_factors[0]].spec
         for factor in config.chain.unroll_factors[1:]:
             if selected_kernels[factor].spec != first_spec:
-                raise ValueError("all latency kernels must share the same kernel spec")
+                raise ValueError(
+                    f"latency kernels must share the same kernel spec (unroll factor "
+                    f"{factor} differs from {config.chain.unroll_factors[0]})"
+                )
 
         runner = KernelRunner(
             context,
             first_spec,
             throttle=ThrottlePolicy.from_config(config.throttle),
-        )
-
-        max_pass_count = config.chain.pass_count
-        max_chain_length = config.chain.max_length
-        if config.stationarity_check.enabled:
-            max_pass_count += 1
-            max_chain_length *= 2
-        runner.validate_chain_parameters(
-            pass_count=max_pass_count, chain_length=max_chain_length
         )
 
         self._runner = runner

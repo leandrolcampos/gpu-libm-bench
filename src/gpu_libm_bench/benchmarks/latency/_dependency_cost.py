@@ -133,7 +133,8 @@ def estimate_dependency_cost(
             launches=warmup_launches,
             deadline=deadline,
         )
-        # Short probe exposes small tick differences for timer-quantum GCD.
+        # Include a short-chain reading so the longer timings are less likely
+        # to make the GCD overestimate the timer's tick interval.
         short_ticks, _ = runner.measure_batch(
             control_unroll16,
             batch,
@@ -232,7 +233,7 @@ def _measure_control_cycles(
     cycles = np.empty((len(lengths), batch.size), dtype=np.float64)
     max_cycles_per_timer_tick = 0.0
     for row, length in enumerate(lengths):
-        ticks, gpu_clock_hz = runner.measure_batch(
+        ticks, clock_hz = runner.measure_batch(
             kernel,
             batch,
             pass_count=_PASS_COUNT,
@@ -240,9 +241,9 @@ def _measure_control_cycles(
             deadline=deadline,
             require_clock=True,
         )
-        assert gpu_clock_hz is not None
+        assert clock_hz is not None
         observed_ticks.append(ticks)
-        cycles_per_tick = gpu_clock_hz / timer_hz
+        cycles_per_tick = clock_hz / timer_hz
         cycles[row] = ticks * cycles_per_tick
         max_cycles_per_timer_tick = max(max_cycles_per_timer_tick, cycles_per_tick)
     return cycles, max_cycles_per_timer_tick
@@ -275,7 +276,7 @@ def _estimate_differential_cost(
         return DependencyCostEstimate(
             lengths=lengths,
             timer_quantum_ns=timer_quantum_ns,
-            failure_reason=reason_u16,
+            failure_reason=f"U=16 {reason_u16}",
         )
 
     slope_u64, reason_u64 = _fit_control_slope(lengths, cycles_u64, resolution_u64)
@@ -284,7 +285,7 @@ def _estimate_differential_cost(
             lengths=lengths,
             timer_quantum_ns=timer_quantum_ns,
             cycles_per_call_u16=slope_u16,
-            failure_reason=reason_u64,
+            failure_reason=f"U=64 {reason_u64}",
         )
 
     # Both controls assume the same branch cost per loop and no extra
@@ -298,7 +299,9 @@ def _estimate_differential_cost(
             timer_quantum_ns=timer_quantum_ns,
             cycles_per_call_u16=slope_u16,
             cycles_per_call_u64=slope_u64,
-            failure_reason="nonpositive differential dependency cost",
+            failure_reason=(
+                f"invalid differential estimate ({differential_cycles:g} cycles/call)"
+            ),
         )
 
     return DependencyCostEstimate(
@@ -324,11 +327,11 @@ def _fit_control_slope(
         + median_absolute_deviations[1:]
     )
     if np.any(growth <= growth_threshold_cycles):
-        return None, "growth indistinguishable from noise"
+        return None, "timing increase too small to resolve"
 
     slopes = growth / np.diff(lengths)
     if np.ptp(slopes) > _MAX_RELATIVE_SLOPE_DIFFERENCE * np.mean(slopes):
-        return None, "inconsistent interval slopes"
+        return None, "cycles/call varied across chain lengths"
 
     cycles_per_call, _ = np.polyfit(lengths, medians, deg=1)
     return float(cycles_per_call), None

@@ -36,6 +36,7 @@ from gpu_libm_bench.benchmarks.latency import (
     LatencyBenchmark,
     LatencyCalibration,
     LatencyCollector,
+    LatencyDeadlineExceeded,
     LatencyResult,
     LatencyStationarityChecker,
     analyze,
@@ -182,24 +183,30 @@ def _measure_domain(
     calibrations: dict[str, LatencyCalibration] = {}
 
     @contextmanager
-    def turn(library: str) -> Generator[float, None, None]:
-        timeout_message = (
-            f"latency measurement for domain {generator.domain!r} timed out"
-        )
+    def turn(library: str, phase: str) -> Generator[float, None, None]:
+        label = f"{function_name} ({library}): {phase} for domain {generator.domain!r}"
+        budget = f"{config.case_timeout_s:g} s case budget (metric.case_timeout_s)"
+        exceeded = f"{label} exceeded the {budget}"
+        if remaining_s[library] <= 0.0:
+            raise TimeoutError(exceeded)
+        deadline = monotonic() + remaining_s[library]
         try:
-            if remaining_s[library] <= 0.0:
-                raise TimeoutError(timeout_message)
-            deadline = monotonic() + remaining_s[library]
             yield deadline
-            remaining_s[library] = deadline - monotonic()
-            if remaining_s[library] <= 0.0:
-                raise TimeoutError(timeout_message)
+        except LatencyDeadlineExceeded as error:
+            message = exceeded
+            if error.detail:
+                message = f"{message} ({error.detail})"
+            raise TimeoutError(message) from error
         except TimeoutError as error:
-            raise TimeoutError(f"{function_name} ({library}): {error}") from error
+            raise TimeoutError(f"{label} timed out ({budget}): {error}") from error
+
+        remaining_s[library] = deadline - monotonic()
+        if remaining_s[library] <= 0.0:
+            raise TimeoutError(exceeded)
 
     for library in ordering_rng.permutation(list(benchmarks)).tolist():
         benchmark = benchmarks[library]
-        with turn(library) as deadline:
+        with turn(library, "latency calibration") as deadline:
             calibration = benchmark.calibrate_workload(
                 calibration_batch, timer_quantum_ns=timer_quantum_ns, deadline=deadline
             )
@@ -208,14 +215,14 @@ def _measure_domain(
             last_library = library
 
     def interleave[T: (LatencyCollector, LatencyStationarityChecker)](
-        cases: Mapping[str, T], advance: Callable[[T, float], None]
+        cases: Mapping[str, T], advance: Callable[[T, float], None], *, phase: str
     ) -> None:
         nonlocal last_library
         warmup_launches = config.warmup.between_kernel_launches
         active = [library for library, case in cases.items() if not case.is_finished]
         while active:
             for library in ordering_rng.permutation(active).tolist():
-                with turn(library) as deadline:
+                with turn(library, phase) as deadline:
                     if (
                         warmup_launches
                         and last_library is not None
@@ -241,6 +248,7 @@ def _measure_domain(
     interleave(
         collectors,
         lambda collector, deadline: collector.measure_next_batch(deadline=deadline),
+        phase="latency collection",
     )
 
     checkers = {
@@ -252,6 +260,7 @@ def _measure_domain(
     interleave(
         checkers,
         lambda checker, deadline: checker.measure_next_round(deadline=deadline),
+        phase="stationarity check",
     )
 
     results = {

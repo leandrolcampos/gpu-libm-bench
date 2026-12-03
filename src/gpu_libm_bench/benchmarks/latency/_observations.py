@@ -63,9 +63,15 @@ def validate_observation_metadata(
     ):
         raise ValueError("elapsed ticks must be a NumPy array with dtype uint64")
     if elapsed_ticks.ndim != 1:
-        raise ValueError("elapsed ticks must be one-dimensional")
+        raise ValueError(
+            f"elapsed ticks must be one-dimensional (got shape {elapsed_ticks.shape})"
+        )
     if len(batch_clock_frequencies_hz) != len(batch_observation_counts):
-        raise ValueError("each batch must have one clock entry")
+        raise ValueError(
+            "each batch must have one clock entry "
+            f"(got {len(batch_clock_frequencies_hz)} for "
+            f"{len(batch_observation_counts)} batches)"
+        )
     if any(
         isinstance(count, (bool, np.bool_))
         or not isinstance(count, (int, np.integer))
@@ -73,8 +79,12 @@ def validate_observation_metadata(
         for count in batch_observation_counts
     ):
         raise ValueError("batch observation counts must be positive integers")
-    if sum(int(count) for count in batch_observation_counts) != elapsed_ticks.size:
-        raise ValueError("batch contributions must cover the observed ticks")
+    total_count = sum(int(count) for count in batch_observation_counts)
+    if total_count != elapsed_ticks.size:
+        raise ValueError(
+            f"batch observation counts sum to {total_count}, but elapsed_ticks "
+            f"has size {elapsed_ticks.size}"
+        )
     for clock in batch_clock_frequencies_hz:
         if clock is None:
             if discount.is_active:
@@ -104,16 +114,17 @@ def compute_latencies(
         discount=discount,
     )
 
-    # The kernel records ticks for the final pass only.
+    # The kernel records only the final pass for each tuple, so divide by the
+    # number of calls in that pass.
     latencies = timer_info.to_ns(elapsed_ticks) / chain_length
     if discount.cycles_per_call is None or not elapsed_ticks.size:
         return LatencyObservations(latencies)
 
     # Approximate dependency cost as additive in cycles per call and use the
     # launch-wide clock as the clock of each observation in that batch.
-    gpu_clocks_hz = np.asarray(batch_clock_frequencies_hz, dtype=np.float64)
+    batch_clocks_hz = np.asarray(batch_clock_frequencies_hz, dtype=np.float64)
     dependency_costs_ns = np.repeat(
-        discount.cycles_per_call * 1e9 / gpu_clocks_hz, batch_observation_counts
+        discount.cycles_per_call * 1e9 / batch_clocks_hz, batch_observation_counts
     )
     return LatencyObservations(
         latencies=latencies - dependency_costs_ns,
