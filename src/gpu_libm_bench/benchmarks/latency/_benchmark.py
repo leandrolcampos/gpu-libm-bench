@@ -17,23 +17,18 @@
 """Latency benchmark interface."""
 
 from collections.abc import Mapping
-from math import isfinite
+from copy import deepcopy
 
 from gpu_libm_bench import inputs
-from gpu_libm_bench.configs import LatencyChainConfig, LatencyConfig
-from gpu_libm_bench.devices import DeviceContext, DeviceInfo, DeviceKernel
-from gpu_libm_bench.kernels import KernelKind
+from gpu_libm_bench.configs import LatencyConfig
+from gpu_libm_bench.devices import DeviceContext, DeviceKernel
 
 from .._throttle import ThrottlePolicy
 from . import _calibration
-from ._calibration import (
-    LatencyCalibration,
-    round_up_to_multiple,
-    validate_chain_length,
-)
-from ._dependency_cost import DependencyCostEstimate
+from ._calibration import LatencyCalibration, validate_chain_length
+from ._config_validation import validate_latency_config
+from ._dependency_cost import DependencyCostEstimate, resolve_dependency_discount
 from ._measurement import LatencyCollector
-from ._observations import DependencyCostDiscount
 from ._runner import KernelRunner
 from ._stationarity import LatencyStationarityChecker
 
@@ -47,6 +42,7 @@ class LatencyBenchmark:
         dependency_cost: DependencyCostEstimate | None = None,
         config: LatencyConfig,
     ) -> None:
+        config = deepcopy(config)
         validate_latency_config(config)
 
         missing = [
@@ -55,10 +51,18 @@ class LatencyBenchmark:
         if missing:
             raise ValueError(f"missing latency kernels for unroll factors: {missing}")
 
-        first_spec = kernels[config.chain.unroll_factors[0]].spec
+        selected_kernels = {
+            factor: kernels[factor] for factor in config.chain.unroll_factors
+        }
+        _validate_workload_symbols(selected_kernels)
+
+        first_spec = selected_kernels[config.chain.unroll_factors[0]].spec
         for factor in config.chain.unroll_factors[1:]:
-            if kernels[factor].spec != first_spec:
-                raise ValueError("all latency kernels must share the same kernel spec")
+            if selected_kernels[factor].spec != first_spec:
+                raise ValueError(
+                    f"latency kernels must share the same kernel spec (unroll factor "
+                    f"{factor} differs from {config.chain.unroll_factors[0]})"
+                )
 
         runner = KernelRunner(
             context,
@@ -66,34 +70,14 @@ class LatencyBenchmark:
             throttle=ThrottlePolicy.from_config(config.throttle),
         )
 
-        # Leave room for the doubled chain in the stationarity check.
-        max_allowed_length = (
-            runner.max_chain_length // 2
-            if config.stationarity_check.enabled
-            else runner.max_chain_length
-        )
-        if config.chain.max_length > max_allowed_length:
-            raise ValueError(
-                f"metric.chain.max_length must be at most {max_allowed_length}"
-            )
-
         self._runner = runner
-        self._kernels = {
-            factor: kernels[factor] for factor in config.chain.unroll_factors
-        }
-        self._discount = _resolve_dependency_discount(
+        self._kernels = selected_kernels
+        self._discount = resolve_dependency_discount(
+            runner,
             enabled=config.chain.discount_dependency_cost,
             dependency_cost=dependency_cost,
         )
         self._config = config
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        return self._runner.device_info
-
-    @property
-    def config(self) -> LatencyConfig:
-        return self._config
 
     @property
     def is_fixed_workload(self) -> bool:
@@ -101,7 +85,7 @@ class LatencyBenchmark:
 
     def calibrate_workload(
         self,
-        pilot_batch: inputs.InputBatch,
+        calibration_batch: inputs.InputBatch,
         *,
         timer_quantum_ns: float,
         deadline: float,
@@ -109,7 +93,7 @@ class LatencyBenchmark:
         return _calibration.calibrate_workload(
             self._runner,
             self._kernels,
-            pilot_batch,
+            calibration_batch,
             timer_quantum_ns=timer_quantum_ns,
             config=self._config,
             deadline=deadline,
@@ -164,123 +148,33 @@ class LatencyBenchmark:
         )
 
 
-def validate_latency_config(config: LatencyConfig) -> None:
-    _require_positive(config.case_timeout_s, "metric.case_timeout_s")
+def _validate_workload_symbols(kernels: Mapping[int, DeviceKernel]) -> None:
+    if len({id(kernel) for kernel in kernels.values()}) != len(kernels):
+        raise ValueError("the same latency kernel cannot serve multiple unroll factors")
 
-    batch = config.batch
-    if batch.min_size < 1:
-        raise ValueError("metric.batch.min_size must be at least 1")
-    if batch.max_size < batch.min_size:
-        raise ValueError("metric.batch.max_size must be >= metric.batch.min_size")
-    _require_positive(batch.min_duration_ms, "metric.batch.min_duration_ms")
-    if (
-        not isfinite(batch.max_duration_ms)
-        or batch.max_duration_ms < batch.min_duration_ms
-    ):
+    symbols = {
+        factor: symbol
+        for factor, kernel in kernels.items()
+        if (symbol := kernel.symbol) is not None
+    }
+    if not symbols:
+        return
+    if len(symbols) != len(kernels):
+        missing = [factor for factor in kernels if factor not in symbols]
         raise ValueError(
-            "metric.batch.max_duration_ms must be finite and >= "
-            "metric.batch.min_duration_ms"
+            f"missing latency kernel symbols for unroll factors: {missing}"
         )
 
-    _validate_chain_config(config.chain)
+    functions = set()
+    for factor, symbol in symbols.items():
+        suffix = f"Latency{factor}"
+        function = symbol.removesuffix(suffix)
+        if not symbol.endswith(suffix) or not function:
+            raise ValueError(
+                f"latency kernel symbol {symbol!r} must match <function>{suffix} "
+                f"for unroll factor {factor}"
+            )
+        functions.add(function)
 
-    collection = config.collection
-    if collection.min_observations < 2:
-        raise ValueError("metric.collection.min_observations must be at least 2")
-    if collection.max_observations < collection.min_observations:
-        raise ValueError(
-            "metric.collection.max_observations must be >= "
-            "metric.collection.min_observations"
-        )
-    _require_open_unit_interval(
-        collection.confidence_level, "metric.collection.confidence_level"
-    )
-    _require_positive(
-        collection.max_relative_error_of_mean,
-        "metric.collection.max_relative_error_of_mean",
-    )
-
-    stationarity_check = config.stationarity_check
-    _require_open_unit_interval(
-        stationarity_check.confidence_level,
-        "metric.stationarity_check.confidence_level",
-    )
-    _require_positive(
-        stationarity_check.relative_tolerance,
-        "metric.stationarity_check.relative_tolerance",
-    )
-
-    if config.warmup.initial_launches < 0:
-        raise ValueError("metric.warmup.initial_launches must be nonnegative")
-    if config.warmup.between_kernel_launches < 0:
-        raise ValueError("metric.warmup.between_kernel_launches must be nonnegative")
-
-    # Reuse ThrottlePolicy's validation for the configuration values.
-    ThrottlePolicy.from_config(config.throttle)
-
-
-def _validate_chain_config(chain: LatencyChainConfig) -> None:
-    valid_unroll_factors = KernelKind.LATENCY.unroll_factors
-    if (
-        not chain.unroll_factors
-        or len(set(chain.unroll_factors)) != len(chain.unroll_factors)
-        or any(factor not in valid_unroll_factors for factor in chain.unroll_factors)
-    ):
-        raise ValueError(
-            "metric.chain.unroll_factors must be a nonempty list of unique "
-            f"values in {valid_unroll_factors}"
-        )
-    if chain.pass_count < 1:
-        raise ValueError("metric.chain.pass_count must be at least 1")
-    if chain.min_length < 1:
-        raise ValueError("metric.chain.min_length must be at least 1")
-    if chain.max_length < chain.min_length:
-        raise ValueError("metric.chain.max_length must be >= metric.chain.min_length")
-    alignment = max(chain.unroll_factors)
-    needs_probes = len(chain.unroll_factors) > 1 or chain.min_length < chain.max_length
-    if needs_probes and chain.max_length < 2 * alignment:
-        raise ValueError("metric.chain.max_length must allow two aligned probe lengths")
-    if round_up_to_multiple(chain.min_length, multiple=alignment) > chain.max_length:
-        raise ValueError(
-            "metric.chain length range must contain a multiple of the largest "
-            "unroll factor"
-        )
-    _require_positive(chain.min_pass_duration_us, "metric.chain.min_pass_duration_us")
-    if (
-        not isfinite(chain.max_pass_duration_us)
-        or chain.max_pass_duration_us < chain.min_pass_duration_us
-    ):
-        raise ValueError(
-            "metric.chain.max_pass_duration_us must be finite and >= "
-            "metric.chain.min_pass_duration_us"
-        )
-    _require_open_unit_interval(
-        chain.max_fixed_cost_ratio, "metric.chain.max_fixed_cost_ratio"
-    )
-    _require_open_unit_interval(
-        chain.max_quantization_error, "metric.chain.max_quantization_error"
-    )
-
-
-def _resolve_dependency_discount(
-    *,
-    enabled: bool,
-    dependency_cost: DependencyCostEstimate | None,
-) -> DependencyCostDiscount:
-    if not enabled:
-        return DependencyCostDiscount(skip_reason="discount disabled")
-    if dependency_cost is None:
-        return DependencyCostDiscount(skip_reason="dependency cost unavailable")
-    if dependency_cost.cycles_per_call is None:
-        return DependencyCostDiscount(skip_reason="calibration inconclusive")
-    return DependencyCostDiscount(dependency_cost.cycles_per_call)
-
-
-def _require_positive(value: float, name: str) -> None:
-    if not isfinite(value) or value <= 0.0:
-        raise ValueError(f"{name} must be finite and positive")
-
-
-def _require_open_unit_interval(value: float, name: str) -> None:
-    if not isfinite(value) or not (0.0 < value < 1.0):
-        raise ValueError(f"{name} must be strictly between 0 and 1")
+    if len(functions) != 1:
+        raise ValueError("all latency kernel symbols must name the same function")

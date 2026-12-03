@@ -98,6 +98,13 @@ def test_compute_trimmed_mean_ignores_tail_outliers_and_preserves_modes() -> Non
     )
 
 
+@pytest.mark.parametrize(("size", "expected"), [(9, 20.0), (10, 10.0)])
+def test_trimmed_mean_first_trims_at_ten_samples(size, expected) -> None:
+    assert compute_trimmed_mean([10.0] * (size - 1) + [100.0]) == pytest.approx(
+        expected
+    )
+
+
 @pytest.mark.parametrize(
     ("values", "trim_fraction"),
     [

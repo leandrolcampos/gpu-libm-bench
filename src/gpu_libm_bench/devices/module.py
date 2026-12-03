@@ -51,15 +51,28 @@ class KernelInfo:
 
 
 class DeviceKernel:
-    def __init__(self, native: "_cuda.DeviceKernel", spec: KernelSpec) -> None:
+    def __init__(
+        self,
+        native: "_cuda.DeviceKernel",
+        spec: KernelSpec,
+        *,
+        symbol: str | None = None,
+    ) -> None:
+        if symbol is not None and not symbol.strip():
+            raise ValueError("kernel symbol must contain a non-whitespace character")
         self._native = native
         self._spec = spec
+        self._symbol = symbol
         self._info: KernelInfo | None = None
         self._occupancy: dict[tuple[int, int], int] = {}
 
     @property
     def spec(self) -> KernelSpec:
         return self._spec
+
+    @property
+    def symbol(self) -> str | None:
+        return self._symbol
 
     @property
     def info(self) -> KernelInfo:
@@ -120,7 +133,7 @@ class DeviceModule:
         return self._image
 
     def get_kernel(self, symbol: str, *, spec: KernelSpec) -> DeviceKernel:
-        return DeviceKernel(self._native.get_kernel(symbol), spec)
+        return DeviceKernel(self._native.get_kernel(symbol), spec, symbol=symbol)
 
 
 def _normalize_integer(value: int, name: str) -> int:

@@ -21,6 +21,7 @@ from enum import StrEnum
 from math import isfinite
 
 import numpy as np
+from numpy.typing import NDArray
 
 from gpu_libm_bench import inputs
 from gpu_libm_bench.configs import StationarityCheckConfig
@@ -33,7 +34,9 @@ from .._statistics import (
     rotate_latin_square,
     spend_stage_alphas,
 )
+from ._batch_stream import next_checked_batch
 from ._calibration import LatencyCalibration
+from ._config_validation import validate_stationarity_config
 from ._observations import DependencyCostDiscount, compute_latencies
 from ._runner import KernelRunner
 
@@ -43,7 +46,7 @@ _MAX_ROUNDS = 64
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class _CheckVariant:
+class StationarityVariant:
     name: str
     pass_count: int
     chain_length: int
@@ -110,29 +113,17 @@ class LatencyStationarityChecker:
     ) -> None:
         self._runner = runner
         self._kernel = kernel
-        # Check sensitivity to a longer chain and to one extra warmup pass.
-        self._variants = (
-            _CheckVariant(
-                name="ref",
-                pass_count=calibration.pass_count,
-                chain_length=calibration.chain_length,
-            ),
-            _CheckVariant(
-                name="2x_chain",
-                pass_count=calibration.pass_count,
-                chain_length=2 * calibration.chain_length,
-            ),
-            _CheckVariant(
-                name="plus_1_pass",
-                pass_count=calibration.pass_count + 1,
-                chain_length=calibration.chain_length,
-            ),
+        self._reference = StationarityVariant(
+            name="ref",
+            pass_count=calibration.pass_count,
+            chain_length=calibration.chain_length,
         )
-        self._batches = (
-            input_generator.batches(_BATCH_SIZE) if config.enabled else iter(())
-        )
+        self._contrasts = stationarity_contrasts(calibration)
+        self._variants = (self._reference, *self._contrasts)
         self._discount = DependencyCostDiscount() if discount is None else discount
-        self._config = config
+        self._relative_tolerance = config.relative_tolerance
+        self._pending_batch: inputs.InputBatch | None = None
+        self._terminal_error: Exception | None = None
 
         self._stage_index = 0
         self._num_rounds = 0
@@ -141,6 +132,13 @@ class LatencyStationarityChecker:
         }
         self._result: LatencyStationarityResult | None = None
         if config.enabled:
+            validate_stationarity_config(config)
+            for variant in self._variants:
+                runner.validate_chain_parameters(
+                    pass_count=variant.pass_count, chain_length=variant.chain_length
+                )
+            self._domain = input_generator.domain
+            self._batches = input_generator.batches(_BATCH_SIZE)
             self._stages = plan_doubling_stages(_MIN_ROUNDS, _MAX_ROUNDS)
             self._alphas = spend_stage_alphas(
                 config.confidence_level, len(self._stages)
@@ -154,63 +152,84 @@ class LatencyStationarityChecker:
 
     @property
     def is_finished(self) -> bool:
-        return self._result is not None
+        return self._terminal_error is None and self._result is not None
 
     @property
     def result(self) -> LatencyStationarityResult:
+        if self._terminal_error is not None:
+            raise RuntimeError(
+                "latency stationarity check failed"
+            ) from self._terminal_error
         if self._result is None:
             raise RuntimeError("stationarity check has not finished")
         return self._result
 
     def measure_next_round(self, *, deadline: float) -> None:
+        if self._terminal_error is not None:
+            raise RuntimeError(
+                "latency stationarity check failed"
+            ) from self._terminal_error
         if self._result is not None:
             return
 
-        # Measure all variants on the same batch in rotated order; commit only
-        # complete rounds so paired contrasts remain aligned.
-        batch = next(self._batches)
-        round_means = {}
-        for variant in rotate_latin_square(self._variants, self._num_rounds):
-            mean = self._measure_variant_mean(
-                batch,
-                pass_count=variant.pass_count,
-                chain_length=variant.chain_length,
-                deadline=deadline,
-            )
-            if not isfinite(mean) or mean <= 0.0:
-                self._result = LatencyStationarityResult(
-                    status=LatencyStationarityStatus.INCONCLUSIVE,
-                    num_rounds=self._num_rounds,
-                    inconclusive_reason=(
-                        f"{variant.name} mean must be finite and positive "
-                        f"for a log-ratio (got {mean})"
-                    ),
+        retryable_timeout = False
+        try:
+            if self._pending_batch is None:
+                self._pending_batch = next_checked_batch(
+                    self._batches, domain=self._domain, expected_size=_BATCH_SIZE
                 )
-                return
-            round_means[variant.name] = mean
 
-        for name, mean in round_means.items():
-            self._round_means[name].append(mean)
-        self._num_rounds += 1
-        if self._num_rounds >= self._stages[self._stage_index]:
-            self._evaluate_stage()
+            # A timeout retries the whole round, including variants already measured.
+            round_means = {}
+            for variant in rotate_latin_square(self._variants, self._num_rounds):
+                try:
+                    ticks, clock_hz = self._runner.measure_batch(
+                        self._kernel,
+                        self._pending_batch,
+                        pass_count=variant.pass_count,
+                        chain_length=variant.chain_length,
+                        deadline=deadline,
+                        require_clock=self._discount.is_active,
+                    )
+                except TimeoutError:
+                    retryable_timeout = True
+                    raise
 
-    def _measure_variant_mean(
+                mean = self._variant_mean(
+                    ticks, clock_hz, chain_length=variant.chain_length
+                )
+                if not isfinite(mean) or mean <= 0.0:
+                    self._result = LatencyStationarityResult(
+                        status=LatencyStationarityStatus.INCONCLUSIVE,
+                        num_rounds=self._num_rounds,
+                        inconclusive_reason=(
+                            f"{variant.name} mean must be finite and positive "
+                            f"for a log-ratio (got {mean})"
+                        ),
+                    )
+                    self._pending_batch = None
+                    return
+                round_means[variant.name] = mean
+
+            for name, mean in round_means.items():
+                self._round_means[name].append(mean)
+            self._num_rounds += 1
+            if self._num_rounds >= self._stages[self._stage_index]:
+                self._evaluate_stage()
+            self._pending_batch = None
+        except Exception as error:
+            if not retryable_timeout:
+                self._terminal_error = error
+                self._pending_batch = None
+            raise
+
+    def _variant_mean(
         self,
-        batch: inputs.InputBatch,
+        ticks: NDArray[np.uint64],
+        clock_hz: float | None,
         *,
-        pass_count: int,
         chain_length: int,
-        deadline: float,
     ) -> float:
-        ticks, clock_hz = self._runner.measure_batch(
-            self._kernel,
-            batch,
-            pass_count=pass_count,
-            chain_length=chain_length,
-            deadline=deadline,
-            require_clock=self._discount.is_active,
-        )
         observations = compute_latencies(
             ticks,
             timer_info=self._runner.device_info.timer_info,
@@ -222,7 +241,7 @@ class LatencyStationarityChecker:
         return float(np.mean(observations.latencies))
 
     def _evaluate_stage(self) -> None:
-        tolerance = self._config.relative_tolerance
+        tolerance = self._relative_tolerance
         # Equivalence bounds stay symmetric when the ratio is inverted.
         upper_limit = 1.0 + tolerance
         lower_limit = 1.0 / upper_limit
@@ -230,10 +249,12 @@ class LatencyStationarityChecker:
 
         # Equivalence requires both one-sided tests to pass on every contrast
         # (each uses alpha); drift splits alpha across both tails of all contrasts.
-        contrast_variants = self._variants[1:]
-        drift_alpha = alpha / (2 * len(contrast_variants))
-        reference = self._round_means["ref"]
+        drift_alpha = alpha / (2 * len(self._contrasts))
+        reference = self._round_means[self._reference.name]
 
+        # Within each round, compare each variant's mean latency with the
+        # reference mean for the same input batch. The t bounds assume
+        # independent rounds and an adequate t approximation for the mean log-ratio.
         contrasts = tuple(
             LatencyContrastResult(
                 name=variant.name,
@@ -252,7 +273,7 @@ class LatencyStationarityChecker:
                     upper_alpha=drift_alpha,
                 ),
             )
-            for variant in contrast_variants
+            for variant in self._contrasts
         )
 
         status: LatencyStationarityStatus | None = None
@@ -282,3 +303,21 @@ class LatencyStationarityChecker:
             )
         else:
             self._stage_index += 1
+
+
+def stationarity_contrasts(
+    calibration: LatencyCalibration,
+) -> tuple[StationarityVariant, StationarityVariant]:
+    # Check sensitivity to a longer chain and to one extra pass.
+    return (
+        StationarityVariant(
+            name="2x_chain",
+            pass_count=calibration.pass_count,
+            chain_length=2 * calibration.chain_length,
+        ),
+        StationarityVariant(
+            name="plus_1_pass",
+            pass_count=calibration.pass_count + 1,
+            chain_length=calibration.chain_length,
+        ),
+    )

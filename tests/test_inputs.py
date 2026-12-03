@@ -55,6 +55,32 @@ def test_input_batch_size_and_slicing() -> None:
         _ = batch[0]  # type: ignore[index]
 
 
+def test_input_batch_validates_inputs() -> None:
+    with pytest.raises(ValueError, match="at least one input"):
+        inputs.InputBatch(domain="core", inputs={})
+
+    with pytest.raises(TypeError, match="NumPy array"):
+        inputs.InputBatch(
+            domain="core",
+            inputs={"x": [1.0, 2.0]},  # type: ignore[dict-item]
+        )
+
+    with pytest.raises(ValueError, match="one-dimensional"):
+        inputs.InputBatch(
+            domain="core",
+            inputs={"x": np.zeros((2, 2), dtype=np.float32)},
+        )
+
+    with pytest.raises(ValueError, match="same length"):
+        inputs.InputBatch(
+            domain="core",
+            inputs={
+                "x": np.array([1.0, 2.0], dtype=np.float32),
+                "y": np.array([1.0], dtype=np.float32),
+            },
+        )
+
+
 def test_factory_rejects_unknown_arguments() -> None:
     with pytest.raises(TypeError, match="unexpected keyword argument 'unknown'"):
         inputs.InputGenerator.from_config(

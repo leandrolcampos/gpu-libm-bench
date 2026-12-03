@@ -38,14 +38,28 @@ from gpu_libm_bench.types import Scalar
 
 from .._throttle import ThrottlePolicy
 
+_SINGLE_THREAD_LAUNCH = LaunchConfig(
+    grid_dim=(1, 1, 1), block_dim=(1, 1, 1), shared_memory_bytes=0
+)
+_CHAIN_PARAMETER_DTYPE = np.dtype(np.uint32)
+CHAIN_PARAMETER_MAX = int(np.iinfo(_CHAIN_PARAMETER_DTYPE).max)
 _LATENCY_ARGUMENTS = (
-    ("pass_count", False, "uint32"),
-    ("chain_length", False, "uint32"),
+    ("pass_count", False, _CHAIN_PARAMETER_DTYPE.name),
+    ("chain_length", False, _CHAIN_PARAMETER_DTYPE.name),
     ("batch_size", False, "uint64"),
     ("mask", True, None),
     ("elapsed_ticks", True, "uint64"),
     ("output", True, None),
 )
+
+
+class LatencyDeadlineExceeded(TimeoutError):
+    def __init__(self, domain: str, detail: str | None) -> None:
+        self.detail = detail
+        message = f"latency measurement for domain {domain!r} timed out"
+        if detail is not None:
+            message = f"{message} ({detail})"
+        super().__init__(message)
 
 
 @dataclass(slots=True)
@@ -79,9 +93,13 @@ class KernelRunner:
     def input_arguments(self) -> tuple[KernelArgument, ...]:
         return self._input_arguments
 
-    @property
-    def max_chain_length(self) -> int:
-        return int(np.iinfo(self._dtypes["chain_length"]).max)
+    def validate_chain_parameters(self, *, pass_count: int, chain_length: int) -> None:
+        for name, value in (("pass_count", pass_count), ("chain_length", chain_length)):
+            if type(value) is not int or not 1 <= value <= CHAIN_PARAMETER_MAX:
+                raise ValueError(
+                    f"{name} must be an integer in [1, {CHAIN_PARAMETER_MAX}] "
+                    f"for the latency kernel (got {value!r})"
+                )
 
     def warmup(
         self,
@@ -97,6 +115,7 @@ class KernelRunner:
             return
         check_deadline(deadline, batch.domain, detail="during warmup")
 
+        self.validate_chain_parameters(pass_count=pass_count, chain_length=chain_length)
         arrays = self._prepare_input_arrays(batch)
         buffers = self._ensure_buffers(batch.size)
         self._copy_inputs(arrays, buffers)
@@ -110,11 +129,7 @@ class KernelRunner:
 
         for _ in range(launches):
             check_deadline(deadline, batch.domain, detail="during warmup")
-            self._context.launch(kernel, *arguments, config=LaunchConfig())
-            # Synchronize each warmup launch before checking the deadline.
-            self._context.copy_to_host(
-                buffers.host_elapsed_ticks, buffers.elapsed_ticks
-            )
+            self._context.launch(kernel, *arguments, config=_SINGLE_THREAD_LAUNCH)
         check_deadline(deadline, batch.domain, detail="during warmup")
 
     def measure_batch(
@@ -128,6 +143,7 @@ class KernelRunner:
         require_clock: bool = False,
     ) -> tuple[NDArray[np.uint64], float | None]:
         check_deadline(deadline, batch.domain)
+        self.validate_chain_parameters(pass_count=pass_count, chain_length=chain_length)
         arrays = self._prepare_input_arrays(batch)
         buffers = self._ensure_buffers(batch.size)
         self._copy_inputs(arrays, buffers)
@@ -151,12 +167,10 @@ class KernelRunner:
             profile = self._context.launch_and_profile(
                 kernel,
                 *arguments,
-                config=LaunchConfig(),
+                config=_SINGLE_THREAD_LAUNCH,
                 metrics={KernelMetric.CLOCK_FREQUENCY},
             )
             clock_hz = profile.clock_frequency_hz
-            if clock_hz is not None and (not isfinite(clock_hz) or clock_hz <= 0.0):
-                clock_hz = None
 
             # Clock profiling can fail transiently (e.g. mismatched
             # multiprocessor probes), so retry until the deadline.
@@ -177,6 +191,7 @@ class KernelRunner:
             discard_summary = _format_discard_summary(
                 throttled_discards=throttled_discards,
                 unavailable_discards=unavailable_discards,
+                min_clock_hz=min_clock_hz,
             )
             remaining_s = check_deadline(deadline, batch.domain, detail=discard_summary)
             delay_s = self._throttle.recovery_delay_s(
@@ -190,25 +205,25 @@ class KernelRunner:
         self, batch: inputs.InputBatch
     ) -> tuple[NDArray[Scalar], ...]:
         expected_names = {argument.name for argument in self._input_arguments}
-        if set(batch.inputs) != expected_names:
-            raise ValueError("latency inputs must match the kernel input arguments")
+        actual_names = batch.inputs.keys()
+        if actual_names != expected_names:
+            raise ValueError(
+                f"latency inputs for domain {batch.domain!r} must match the kernel "
+                f"arguments (missing {sorted(expected_names - actual_names)}, "
+                f"unexpected {sorted(actual_names - expected_names)})"
+            )
+        if batch.size == 0:
+            raise ValueError(
+                f"latency inputs must be nonempty for domain {batch.domain!r}"
+            )
 
-        size: int | None = None
         arrays: list[NDArray[Scalar]] = []
         for argument in self._input_arguments:
             source = batch.inputs[argument.name]
-            label = f"latency input {argument.name!r}"
-
-            if not isinstance(source, np.ndarray):
-                raise TypeError(f"{label} must be a NumPy array")
             if source.dtype != np.dtype(argument.dtype):
-                raise ValueError(f"{label} must have dtype {argument.dtype}")
-            if source.ndim != 1 or source.size == 0:
-                raise ValueError(f"{label} must be a nonempty one-dimensional array")
-            if size is not None and source.size != size:
-                raise ValueError("latency inputs must have the same number of elements")
-
-            size = source.size
+                raise ValueError(
+                    f"latency input {argument.name!r} must have dtype {argument.dtype}"
+                )
             arrays.append(np.ascontiguousarray(source))
 
         return tuple(arrays)
@@ -265,13 +280,12 @@ class KernelRunner:
 
 def check_deadline(deadline: float, domain: str, *, detail: str | None = None) -> float:
     if not isfinite(deadline):
-        raise ValueError("latency case deadline must be finite")
+        raise ValueError(
+            f"latency deadline for domain {domain!r} must be finite (got {deadline})"
+        )
     remaining_s = deadline - monotonic()
     if remaining_s <= 0.0:
-        message = f"latency measurement for domain {domain!r} timed out"
-        if detail is not None:
-            message = f"{message} ({detail})"
-        raise TimeoutError(message)
+        raise LatencyDeadlineExceeded(domain, detail)
     return remaining_s
 
 
@@ -288,11 +302,21 @@ def _parse_latency_spec(
             or argument.name != name
             or argument.is_pointer != is_pointer
         ):
-            raise ValueError("kernel does not match the latency protocol")
+            expected_kind = "pointer" if is_pointer else "scalar"
+            if argument is None:
+                actual = "end of argument list"
+            else:
+                actual_kind = "pointer" if argument.is_pointer else "scalar"
+                actual = f"{argument.name!r} as a {actual_kind}"
+            raise ValueError(
+                f"latency protocol expects {name!r} as a {expected_kind} (got {actual})"
+            )
 
         actual_dtype = np.dtype(argument.dtype)
         if expected_dtype is not None and actual_dtype != np.dtype(expected_dtype):
-            raise ValueError(f"{name} must have dtype {expected_dtype}")
+            raise ValueError(
+                f"{name} must have dtype {expected_dtype} (got {actual_dtype})"
+            )
         dtypes[name] = actual_dtype
 
     input_arguments = tuple(arguments)
@@ -303,23 +327,37 @@ def _parse_latency_spec(
 
     first_input_dtype = np.dtype(input_arguments[0].dtype)
     if first_input_dtype.kind != "f" or first_input_dtype.itemsize not in (2, 4, 8):
-        raise ValueError("latency kernel first input must have a supported float dtype")
+        raise ValueError(
+            "latency kernel first input must have dtype float16, float32, or float64 "
+            f"(got {first_input_dtype})"
+        )
 
     # Mask and output carry raw bit patterns with the same width as the first input.
     storage_dtype = np.dtype(f"uint{8 * first_input_dtype.itemsize}")
     for name in ("mask", "output"):
         if dtypes[name] != storage_dtype:
-            raise ValueError(f"{name} must have dtype {storage_dtype}")
+            raise ValueError(
+                f"{name} must have dtype {storage_dtype} to store {first_input_dtype} "
+                f"bits (got {dtypes[name]})"
+            )
 
     return dtypes, input_arguments
 
 
 def _format_discard_summary(
-    *, throttled_discards: int, unavailable_discards: int
+    *, throttled_discards: int, unavailable_discards: int, min_clock_hz: float
 ) -> str | None:
     parts = []
     if throttled_discards:
-        parts.append(f"{throttled_discards} below clock threshold")
+        launches = "launch" if throttled_discards == 1 else "launches"
+        parts.append(
+            f"discarded {throttled_discards} {launches} with GPU clock "
+            f"below {min_clock_hz / 1e9:g} GHz"
+        )
     if unavailable_discards:
-        parts.append(f"{unavailable_discards} with clock unavailable")
+        launches = "launch" if unavailable_discards == 1 else "launches"
+        parts.append(
+            f"discarded {unavailable_discards} {launches} because the GPU clock "
+            "was unavailable"
+        )
     return ", ".join(parts) if parts else None

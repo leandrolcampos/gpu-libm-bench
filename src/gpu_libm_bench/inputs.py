@@ -47,6 +47,22 @@ class InputBatch:
     domain: str
     inputs: dict[str, NDArray[Scalar]]
 
+    def __post_init__(self) -> None:
+        if not self.inputs:
+            raise ValueError("InputBatch must contain at least one input")
+
+        size: int | None = None
+        for name, values in self.inputs.items():
+            if not isinstance(values, np.ndarray):
+                raise TypeError(f"InputBatch input {name!r} must be a NumPy array")
+            if values.ndim != 1:
+                raise ValueError(
+                    f"InputBatch input {name!r} must be a one-dimensional array"
+                )
+            if size is not None and values.size != size:
+                raise ValueError("InputBatch inputs must have the same length")
+            size = values.size
+
     def __getitem__(self, key: slice) -> "InputBatch":
         if not isinstance(key, slice):
             raise TypeError("InputBatch indices must be slices")

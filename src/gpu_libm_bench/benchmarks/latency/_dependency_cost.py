@@ -17,7 +17,7 @@
 """Timer quantum and dependency cost calibration with identity kernels."""
 
 from collections.abc import Sequence
-from dataclasses import KW_ONLY, dataclass
+from dataclasses import KW_ONLY, dataclass, replace
 from math import gcd, isfinite
 from time import monotonic
 
@@ -26,9 +26,10 @@ from numpy.typing import NDArray
 
 from gpu_libm_bench import inputs
 from gpu_libm_bench.configs import ThrottleConfig
-from gpu_libm_bench.devices import DeviceContext, DeviceKernel
+from gpu_libm_bench.devices import DeviceContext, DeviceInfo, DeviceKernel
 
 from .._throttle import ThrottlePolicy
+from ._observations import DependencyCostDiscount
 from ._runner import KernelRunner
 
 _PASS_COUNT = 2
@@ -36,6 +37,11 @@ _SHORT_LENGTH = 16
 _LENGTHS = (8192, 32768, 131072)
 _BATCH_SIZE = 5
 _MAX_RELATIVE_SLOPE_DIFFERENCE = 0.05
+_IDENTITY_NAMES = {
+    "float16": "idf16",
+    "float32": "idf",
+    "float64": "id",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +53,8 @@ class DependencyCostEstimate:
     cycles_per_call_u16: float | None = None
     cycles_per_call_u64: float | None = None
     failure_reason: str | None = None
+    device_info: DeviceInfo | None = None
+    control_dtype: str | None = None
 
     def __post_init__(self) -> None:
         if not self.lengths or any(length <= 0 for length in self.lengths):
@@ -60,6 +68,14 @@ class DependencyCostEstimate:
                 raise ValueError("cycles_per_call cannot be set with failure_reason")
             if not isfinite(self.cycles_per_call) or self.cycles_per_call <= 0.0:
                 raise ValueError("cycles_per_call must be finite and positive")
+        if self.control_dtype is not None:
+            object.__setattr__(
+                self, "control_dtype", _normalize_control_dtype(self.control_dtype)
+            )
+
+
+def get_identity_function_name(dtype: str) -> str:
+    return _IDENTITY_NAMES[_normalize_control_dtype(dtype)]
 
 
 def estimate_dependency_cost(
@@ -85,10 +101,23 @@ def estimate_dependency_cost(
     if len(runner.input_arguments) != 1:
         raise ValueError("identity control kernels must declare a single input")
 
-    lengths = _LENGTHS
-    timer_hz = context.device_info.timer_info.frequency_hz
-    deadline = monotonic() + timeout_s
     (input_argument,) = runner.input_arguments
+    control_dtype = _normalize_control_dtype(input_argument.dtype)
+    identity_name = _IDENTITY_NAMES[control_dtype]
+    for unroll, control in ((16, control_unroll16), (64, control_unroll64)):
+        expected = f"{identity_name}Latency{unroll}"
+        if control.symbol != expected:
+            raise ValueError(
+                f"control_unroll{unroll} must have symbol {expected!r}, "
+                f"got {control.symbol!r}"
+            )
+
+    lengths = _LENGTHS
+    runner.validate_chain_parameters(pass_count=_PASS_COUNT, chain_length=_SHORT_LENGTH)
+    runner.validate_chain_parameters(pass_count=_PASS_COUNT, chain_length=max(lengths))
+    device_info = context.device_info
+    timer_hz = device_info.timer_info.frequency_hz
+    deadline = monotonic() + timeout_s
     batch = inputs.InputBatch(
         "identity",
         {input_argument.name: np.zeros(_BATCH_SIZE, dtype=input_argument.dtype)},
@@ -104,7 +133,8 @@ def estimate_dependency_cost(
             launches=warmup_launches,
             deadline=deadline,
         )
-        # Short probe exposes small tick differences for timer-quantum GCD.
+        # Include a short-chain reading so the longer timings are less likely
+        # to make the GCD overestimate the timer's tick interval.
         short_ticks, _ = runner.measure_batch(
             control_unroll16,
             batch,
@@ -113,39 +143,81 @@ def estimate_dependency_cost(
             deadline=deadline,
         )
         observed_ticks.append(short_ticks)
-        cycles_u16, resolution_u16, ticks_u16 = _measure_control_cycles(
+        cycles_u16, resolution_u16 = _measure_control_cycles(
             runner,
             control_unroll16,
             batch,
             lengths,
             timer_hz=timer_hz,
             deadline=deadline,
+            observed_ticks=observed_ticks,
         )
-        observed_ticks.extend(ticks_u16)
-        cycles_u64, resolution_u64, ticks_u64 = _measure_control_cycles(
+        cycles_u64, resolution_u64 = _measure_control_cycles(
             runner,
             control_unroll64,
             batch,
             lengths,
             timer_hz=timer_hz,
             deadline=deadline,
+            observed_ticks=observed_ticks,
         )
-        observed_ticks.extend(ticks_u64)
     except TimeoutError as error:
-        return DependencyCostEstimate(
+        estimate = DependencyCostEstimate(
             lengths=lengths,
             timer_quantum_ns=_estimate_timer_quantum_ns(observed_ticks, timer_hz),
             failure_reason=str(error),
         )
+    else:
+        estimate = _estimate_differential_cost(
+            lengths=lengths,
+            timer_quantum_ns=_estimate_timer_quantum_ns(observed_ticks, timer_hz),
+            cycles_u16=cycles_u16,
+            resolution_u16=resolution_u16,
+            cycles_u64=cycles_u64,
+            resolution_u64=resolution_u64,
+        )
 
-    return _estimate_differential_cost(
-        lengths=lengths,
-        timer_quantum_ns=_estimate_timer_quantum_ns(observed_ticks, timer_hz),
-        cycles_u16=cycles_u16,
-        resolution_u16=resolution_u16,
-        cycles_u64=cycles_u64,
-        resolution_u64=resolution_u64,
-    )
+    return replace(estimate, device_info=device_info, control_dtype=control_dtype)
+
+
+def resolve_dependency_discount(
+    runner: KernelRunner,
+    *,
+    enabled: bool,
+    dependency_cost: DependencyCostEstimate | None,
+) -> DependencyCostDiscount:
+    if not enabled:
+        return DependencyCostDiscount(skip_reason="discount disabled")
+    if dependency_cost is None:
+        return DependencyCostDiscount(skip_reason="dependency cost unavailable")
+    if dependency_cost.cycles_per_call is None:
+        return DependencyCostDiscount(skip_reason="calibration inconclusive")
+    if (
+        dependency_cost.device_info is not None
+        and dependency_cost.device_info != runner.device_info
+    ):
+        raise ValueError("dependency cost was estimated for a different device")
+
+    control_dtype = dependency_cost.control_dtype
+    if control_dtype is not None:
+        workload_dtype = np.dtype(runner.input_arguments[0].dtype).name
+        if control_dtype != workload_dtype:
+            raise ValueError(
+                f"dependency cost control dtype {control_dtype!r} does not match "
+                f"workload dtype {workload_dtype!r}"
+            )
+
+    return DependencyCostDiscount(dependency_cost.cycles_per_call)
+
+
+def _normalize_control_dtype(value: str) -> str:
+    try:
+        dtype = np.dtype(value).name
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"invalid latency control dtype {value!r}") from error
+    if dtype not in _IDENTITY_NAMES:
+        raise ValueError(f"unsupported latency control dtype {value!r}")
+    return dtype
 
 
 def _measure_control_cycles(
@@ -156,12 +228,12 @@ def _measure_control_cycles(
     *,
     timer_hz: int,
     deadline: float,
-) -> tuple[NDArray[np.float64], float, list[NDArray[np.uint64]]]:
+    observed_ticks: list[NDArray[np.uint64]],
+) -> tuple[NDArray[np.float64], float]:
     cycles = np.empty((len(lengths), batch.size), dtype=np.float64)
     max_cycles_per_timer_tick = 0.0
-    observed_ticks: list[NDArray[np.uint64]] = []
     for row, length in enumerate(lengths):
-        ticks, gpu_clock_hz = runner.measure_batch(
+        ticks, clock_hz = runner.measure_batch(
             kernel,
             batch,
             pass_count=_PASS_COUNT,
@@ -169,12 +241,12 @@ def _measure_control_cycles(
             deadline=deadline,
             require_clock=True,
         )
-        assert gpu_clock_hz is not None
+        assert clock_hz is not None
         observed_ticks.append(ticks)
-        cycles_per_tick = gpu_clock_hz / timer_hz
+        cycles_per_tick = clock_hz / timer_hz
         cycles[row] = ticks * cycles_per_tick
         max_cycles_per_timer_tick = max(max_cycles_per_timer_tick, cycles_per_tick)
-    return cycles, max_cycles_per_timer_tick, observed_ticks
+    return cycles, max_cycles_per_timer_tick
 
 
 def _estimate_timer_quantum_ns(
@@ -183,6 +255,8 @@ def _estimate_timer_quantum_ns(
     positive_ticks = [
         int(tick) for ticks in tick_arrays for tick in ticks if int(tick) > 0
     ]
+    # On a common timer grid the GCD is a multiple of the physical quantum.
+    # A subgrid can overestimate it, and an off-grid reading can reduce it.
     # Fall back to one nominal tick when no positive reading is available.
     tick_gcd = gcd(*positive_ticks) if positive_ticks else 1
     return tick_gcd * 1e9 / timer_hz
@@ -202,7 +276,7 @@ def _estimate_differential_cost(
         return DependencyCostEstimate(
             lengths=lengths,
             timer_quantum_ns=timer_quantum_ns,
-            failure_reason=reason_u16,
+            failure_reason=f"U=16 {reason_u16}",
         )
 
     slope_u64, reason_u64 = _fit_control_slope(lengths, cycles_u64, resolution_u64)
@@ -211,10 +285,13 @@ def _estimate_differential_cost(
             lengths=lengths,
             timer_quantum_ns=timer_quantum_ns,
             cycles_per_call_u16=slope_u16,
-            failure_reason=reason_u64,
+            failure_reason=f"U=64 {reason_u64}",
         )
 
-    # Cancel the loop-branch cost (modeled as 1/unroll): (64*c64 - 16*c16) / 48.
+    # Both controls assume the same branch cost per loop and no extra
+    # instruction-cache misses or spills at U=64. Weighting each slope by its
+    # unroll factor cancels the branch term, giving
+    # (64 * slope_u64 - 16 * slope_u16) / 48.
     differential_cycles = (4.0 * slope_u64 - slope_u16) / 3.0
     if not isfinite(differential_cycles) or differential_cycles <= 0.0:
         return DependencyCostEstimate(
@@ -222,7 +299,9 @@ def _estimate_differential_cost(
             timer_quantum_ns=timer_quantum_ns,
             cycles_per_call_u16=slope_u16,
             cycles_per_call_u64=slope_u64,
-            failure_reason="nonpositive differential dependency cost",
+            failure_reason=(
+                f"invalid differential estimate ({differential_cycles:g} cycles/call)"
+            ),
         )
 
     return DependencyCostEstimate(
@@ -248,11 +327,11 @@ def _fit_control_slope(
         + median_absolute_deviations[1:]
     )
     if np.any(growth <= growth_threshold_cycles):
-        return None, "growth indistinguishable from noise"
+        return None, "timing increase too small to resolve"
 
     slopes = growth / np.diff(lengths)
     if np.ptp(slopes) > _MAX_RELATIVE_SLOPE_DIFFERENCE * np.mean(slopes):
-        return None, "inconsistent interval slopes"
+        return None, "cycles/call varied across chain lengths"
 
     cycles_per_call, _ = np.polyfit(lengths, medians, deg=1)
     return float(cycles_per_call), None

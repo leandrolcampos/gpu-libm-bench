@@ -92,3 +92,26 @@ def test_profiling_rejects_empty_metrics(context: DeviceContext) -> None:
 def test_profiling_rejects_string_metrics(context: DeviceContext) -> None:
     with pytest.raises(TypeError, match="KernelMetric"):
         context.launch_and_profile(Mock(), config=LaunchConfig(), metrics={"duration"})
+
+
+@pytest.mark.parametrize("clock_hz", [0.0, -1.0, float("nan"), float("inf")])
+def test_kernel_profile_rejects_invalid_clock_and_normalizes_native_result(
+    context: DeviceContext, clock_hz: float
+) -> None:
+    with pytest.raises(ValueError, match="clock_frequency_hz"):
+        KernelProfile(clock_frequency_hz=clock_hz)
+
+    context._native.profile.return_value = {
+        "clock_frequency_hz": clock_hz,
+        "duration_ms": 0.0,
+    }
+    profile = context.launch_and_profile(
+        Mock(), config=LaunchConfig(), metrics={KernelMetric.CLOCK_FREQUENCY}
+    )
+    assert profile == KernelProfile(clock_frequency_hz=None, duration_ms=0.0)
+
+
+@pytest.mark.parametrize("duration_ms", [-0.1, float("nan"), float("inf")])
+def test_kernel_profile_rejects_invalid_duration(duration_ms: float) -> None:
+    with pytest.raises(ValueError, match="duration_ms"):
+        KernelProfile(duration_ms=duration_ms)

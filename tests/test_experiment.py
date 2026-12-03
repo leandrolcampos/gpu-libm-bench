@@ -29,6 +29,7 @@ import pytest
 from hydra import compose, initialize_config_module
 from rich.console import Console
 
+from gpu_libm_bench import inputs
 from gpu_libm_bench.benchmarks import latency, throughput
 from gpu_libm_bench.compiler.backends import BackendModuleNotFoundError
 from gpu_libm_bench.compiler.images import DeviceImageBuildInfo
@@ -48,10 +49,13 @@ from gpu_libm_bench.configs import (
 from gpu_libm_bench.devices import (
     DeviceImage,
     DeviceInfo,
+    DeviceKernel,
     KernelInfo,
+    KernelProfile,
     LaunchLimits,
     TimerInfo,
 )
+from gpu_libm_bench.distributions import Uniform
 from gpu_libm_bench.experiment import (
     Experiment,
     ExperimentResult,
@@ -196,8 +200,8 @@ def execution(
         value.sampled_batches = []
         value.stationarity_batches = []
 
-        def calibrate_workload(pilot_batch, *, timer_quantum_ns, deadline):
-            events.append(("calibrate", library, pilot_batch.domain))
+        def calibrate_workload(calibration_batch, *, timer_quantum_ns, deadline):
+            events.append(("calibrate", library, calibration_batch.domain))
             return latency.LatencyCalibration(
                 unroll_factor=config.chain.unroll_factors[0],
                 pass_count=config.chain.pass_count,
@@ -651,14 +655,26 @@ def test_run_propagates_failures_and_closes_the_context(
 
 
 @pytest.mark.parametrize(
-    ("return_type", "name"), [("_Float16", "idf16"), ("float", "idf"), ("double", "id")]
+    ("return_type", "expected_name", "expected_dtype"),
+    [
+        ("_Float16", "idf16", "float16"),
+        ("float", "idf", "float32"),
+        ("double", "id", "float64"),
+    ],
 )
-def test_latency_control_matches_return_type(return_type, name):
-    identity = _latency._get_identity_config(return_type)
-    assert identity.name == name
-    assert identity.signature.return_type == return_type
-    (argument,) = identity.signature.arguments
-    assert (argument.type, argument.role) == (return_type, "input")
+def test_latency_control_matches_return_type(
+    return_type: str, expected_name: str, expected_dtype: str
+) -> None:
+    name, spec = _latency._get_identity_control(return_type)
+    assert name == expected_name
+    input_arg = next(arg for arg in spec.arguments if arg.name == "x")
+    assert input_arg.dtype == expected_dtype
+    assert input_arg.is_pointer
+
+
+def test_latency_control_rejects_unsupported_return_type() -> None:
+    with pytest.raises(ValueError, match="_Float16, float, or double"):
+        _latency._get_identity_control("int")
 
 
 def test_run_latency_reuses_instrumental_calibration(
@@ -707,8 +723,7 @@ def test_run_latency_reuses_instrumental_calibration(
 
     assert [result.image_build_info for result in results] == build_infos
     assert context.load_module.call_args_list == [call(image) for image in images]
-    identity = _latency._get_identity_config("float")
-    identity_spec = KernelSpec.from_config(identity, kind=KernelKind.LATENCY)
+    _, identity_spec = _latency._get_identity_control("float")
     function_spec = KernelSpec.from_config(config.function, kind=KernelKind.LATENCY)
     assert first_module.get_kernel.call_args_list == [
         call("idfLatency16", spec=identity_spec),
@@ -752,6 +767,127 @@ def test_run_latency_with_no_images_does_not_load_modules(
         == ()
     )
     context.load_module.assert_not_called()
+
+
+def test_run_latency_rejects_invalid_chain_limits_before_loading_modules(
+    experiment_result: ExperimentResult,
+) -> None:
+    config = experiment_result.config
+    assert isinstance(config.metric, LatencyConfig)
+    metric = replace(
+        config.metric,
+        chain=replace(config.metric.chain, max_length=2**31),
+        stationarity_check=replace(config.metric.stationarity_check, enabled=True),
+    )
+    context = Mock()
+    with pytest.raises(
+        ValueError, match=r"max_length is 2147483648.*at most 2147483647"
+    ):
+        _latency.run(
+            context,
+            config.function,
+            (experiment_result.results[0].image_build_info,),
+            {},
+            metric,
+            ordering_rng=np.random.default_rng(0),
+        )
+    context.load_module.assert_not_called()
+
+
+@pytest.mark.parametrize("min_clock_ratio", [0.0, 0.75])
+def test_run_latency_handles_persistent_unavailable_clock(
+    experiment_result: ExperimentResult,
+    min_clock_ratio: float,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = experiment_result.config
+    assert isinstance(config.metric, LatencyConfig)
+    metric = replace(
+        config.metric,
+        case_timeout_s=3.0,
+        batch=replace(config.metric.batch, min_size=2, max_size=2),
+        chain=replace(
+            config.metric.chain,
+            unroll_factors=[4],
+            max_length=config.metric.chain.min_length,
+            discount_dependency_cost=min_clock_ratio > 0.0,
+        ),
+        collection=replace(
+            config.metric.collection, min_observations=2, max_observations=2
+        ),
+        stationarity_check=replace(config.metric.stationarity_check, enabled=False),
+        warmup=replace(config.metric.warmup, initial_launches=0),
+        throttle=replace(
+            config.metric.throttle, min_clock_ratio=min_clock_ratio, initial_delay_s=0.0
+        ),
+    )
+    generator = inputs.RandomGenerator(
+        {"x": Uniform(low=-10.0, high=10.0, dtype=np.float32)},
+        domain="core",
+        rng=np.random.default_rng(42),
+    )
+    now = 0.0
+    workload_inputs = []
+
+    def launch_and_profile(
+        kernel, _passes, length, size, _mask, elapsed, _output, source, **_kwargs
+    ) -> KernelProfile:
+        nonlocal now
+        now += 1.0
+        if kernel.symbol == "expfLatency4":
+            workload_inputs.append(source[:size].copy())
+        elapsed[:size] = 10 * length
+        return KernelProfile(clock_frequency_hz=None)
+
+    for module in (latency._dependency_cost, latency._runner, _latency):
+        monkeypatch.setattr(module, "monotonic", lambda: now)
+
+    module = Mock()
+    module.get_kernel.side_effect = lambda symbol, *, spec: DeviceKernel(
+        Mock(), spec, symbol=symbol
+    )
+    context = Mock(device_info=experiment_result.device_info)
+    context.load_module.return_value = module
+    context.create_buffer.side_effect = np.zeros
+    context.copy_to_device.side_effect = np.copyto
+    context.copy_to_host.side_effect = np.copyto
+    context.launch_and_profile.side_effect = launch_and_profile
+    image = experiment_result.results[0].image_build_info
+
+    def run() -> tuple[LatencyResults, ...]:
+        return _latency.run(
+            context,
+            config.function,
+            (image,),
+            {"core": generator},
+            metric,
+            ordering_rng=np.random.default_rng(0),
+        )
+
+    if min_clock_ratio > 0.0:
+        with pytest.raises(
+            TimeoutError,
+            match=(
+                r"expf \(llvm-libm\): latency collection for domain 'core' "
+                r"exceeded the 3 s case budget \(metric\.case_timeout_s\).*"
+                r"discarded 3 launches because the GPU clock was unavailable"
+            ),
+        ) as caught:
+            run()
+        assert str(caught.value).count("domain 'core'") == 1
+        assert isinstance(caught.value.__cause__, TimeoutError)
+        assert len(workload_inputs) == 3
+        for batch in workload_inputs[1:]:
+            np.testing.assert_array_equal(batch, workload_inputs[0])
+    else:
+        (library,) = run()
+        dependency_cost = library.dependency_cost
+        assert dependency_cost is not None
+        assert dependency_cost.cycles_per_call is None
+        assert dependency_cost.failure_reason is not None
+        assert "GPU clock was unavailable" in dependency_cost.failure_reason
+        assert library["core"].mean == pytest.approx(10.0)
+        assert len(workload_inputs) == 1
 
 
 def test_run_latency_rejects_duplicate_libraries_before_loading_modules(
@@ -941,7 +1077,9 @@ def test_latency_timeout_counts_only_each_librarys_turns(
         assert _latency.monotonic() > config.metric.case_timeout_s
     else:
         with pytest.raises(
-            TimeoutError, match=r"expf \(llvm-libm\): .*'core' timed out"
+            TimeoutError,
+            match=r"expf \(llvm-libm\): latency collection for domain 'core' "
+            r"exceeded the 10 s case budget",
         ):
             experiment.run()
         # The second and final collection turn for this library exceeded its balance.
@@ -1028,7 +1166,7 @@ def test_latency_warmup_and_collection_share_turn_budget(
 
     if warmup_s > 0.0:
         with pytest.raises(
-            TimeoutError, match=r"expf \(llvm-libm\): latency measurement"
+            TimeoutError, match=r"expf \(llvm-libm\): latency collection"
         ):
             experiment.run()
     else:

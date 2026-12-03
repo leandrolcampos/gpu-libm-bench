@@ -31,7 +31,9 @@ from .._statistics import (
     plan_doubling_stages,
     spend_stage_alphas,
 )
+from ._batch_stream import next_checked_batch
 from ._calibration import LatencyCalibration
+from ._config_validation import validate_collection_config
 from ._observations import (
     DependencyCostDiscount,
     compute_latencies,
@@ -39,7 +41,7 @@ from ._observations import (
     validate_observation_metadata,
 )
 from ._runner import KernelRunner
-from ._stationarity import LatencyStationarityResult
+from ._stationarity import LatencyStationarityResult, stationarity_contrasts
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +66,30 @@ class LatencyMeasurement:
         if not isfinite(self.stage_alpha) or not 0.0 < self.stage_alpha < 1.0:
             raise ValueError("stage_alpha must be finite and strictly between 0 and 1")
 
+        if self.stationarity.contrasts:
+            expected = {
+                variant.name: (variant.pass_count, variant.chain_length)
+                for variant in stationarity_contrasts(self.calibration)
+            }
+            for contrast in self.stationarity.contrasts:
+                counts = expected.get(contrast.name)
+                if counts is None:
+                    raise ValueError(
+                        f"unknown latency stationarity contrast {contrast.name!r}"
+                    )
+                if (contrast.pass_count, contrast.chain_length) != counts:
+                    raise ValueError(
+                        f"stationarity contrast {contrast.name!r} must use "
+                        f"pass_count={counts[0]} and chain_length={counts[1]} "
+                        "for this calibration"
+                    )
+
+        object.__setattr__(
+            self,
+            "elapsed_ticks",
+            np.frombuffer(self.elapsed_ticks.tobytes(), dtype=np.uint64),
+        )
+
     @property
     def num_observations(self) -> int:
         return self.elapsed_ticks.size
@@ -84,13 +110,17 @@ class LatencyCollector:
         discount: DependencyCostDiscount | None = None,
         config: CollectionConfig,
     ) -> None:
+        validate_collection_config(config)
+        runner.validate_chain_parameters(
+            pass_count=calibration.pass_count, chain_length=calibration.chain_length
+        )
         self._runner = runner
         self._kernel = kernel
         self._calibration = calibration
         self._domain = input_generator.domain
         self._batches = input_generator.batches(calibration.batch_size)
         self._discount = DependencyCostDiscount() if discount is None else discount
-        self._config = config
+        self._max_relative_error_of_mean = config.max_relative_error_of_mean
 
         self._stages = plan_doubling_stages(
             config.min_observations, config.max_observations
@@ -98,6 +128,8 @@ class LatencyCollector:
         self._alphas = spend_stage_alphas(config.confidence_level, len(self._stages))
         self._stage_index = 0
         self._finished = False
+        self._pending_batch: inputs.InputBatch | None = None
+        self._terminal_error: Exception | None = None
 
         self._ticks_by_batch: list[NDArray[np.uint64]] = []
         self._clocks_by_batch: list[float | None] = []
@@ -105,44 +137,53 @@ class LatencyCollector:
 
     @property
     def is_finished(self) -> bool:
-        return self._finished
+        return self._terminal_error is None and self._finished
 
     def measure_next_batch(self, *, deadline: float) -> None:
+        if self._terminal_error is not None:
+            raise RuntimeError("latency collection failed") from self._terminal_error
         if self._finished:
             return
 
-        batch = next(self._batches)
-        remaining = self._config.max_observations - self._total_measured
-        if batch.size > remaining:
-            batch = batch[:remaining]
+        retryable_timeout = False
+        try:
+            if self._pending_batch is None:
+                batch = next_checked_batch(
+                    self._batches,
+                    domain=self._domain,
+                    expected_size=self._calibration.batch_size,
+                )
+                remaining = self._stages[-1] - self._total_measured
+                self._pending_batch = (
+                    batch[:remaining] if batch.size > remaining else batch
+                )
 
-        ticks, clock_hz = self._runner.measure_batch(
-            self._kernel,
-            batch,
-            pass_count=self._calibration.pass_count,
-            chain_length=self._calibration.chain_length,
-            deadline=deadline,
-            require_clock=self._discount.is_active,
-        )
-        self._ticks_by_batch.append(ticks)
-        self._clocks_by_batch.append(clock_hz)
-        self._total_measured += ticks.size
+            try:
+                ticks, clock_hz = self._runner.measure_batch(
+                    self._kernel,
+                    self._pending_batch,
+                    pass_count=self._calibration.pass_count,
+                    chain_length=self._calibration.chain_length,
+                    deadline=deadline,
+                    require_clock=self._discount.is_active,
+                )
+            except TimeoutError:
+                retryable_timeout = True
+                raise
 
-        # A single fixed-size launch can cross more than one stopping stage.
-        while self._stages[self._stage_index] <= self._total_measured:
-            at_observation_limit = self._stage_index == len(self._stages) - 1
-            if (
-                at_observation_limit
-                or self._compute_relative_error_of_mean()
-                <= self._config.max_relative_error_of_mean
-            ):
-                self._finished = True
-                return
-            self._stage_index += 1
+            self._record_batch(ticks, clock_hz)
+            self._pending_batch = None
+        except Exception as error:
+            if not retryable_timeout:
+                self._terminal_error = error
+                self._pending_batch = None
+            raise
 
     def build_measurement(
         self, stationarity: LatencyStationarityResult
     ) -> LatencyMeasurement:
+        if self._terminal_error is not None:
+            raise RuntimeError("latency collection failed") from self._terminal_error
         if not self._finished:
             raise RuntimeError("latency collection has not finished")
 
@@ -158,6 +199,23 @@ class LatencyCollector:
             stationarity=stationarity,
             discount=self._discount,
         )
+
+    def _record_batch(self, ticks: NDArray[np.uint64], clock_hz: float | None) -> None:
+        self._ticks_by_batch.append(ticks)
+        self._clocks_by_batch.append(clock_hz)
+        self._total_measured += ticks.size
+
+        # A single fixed-size launch can cross more than one stopping stage.
+        while self._stages[self._stage_index] <= self._total_measured:
+            at_observation_limit = self._stage_index == len(self._stages) - 1
+            if (
+                at_observation_limit
+                or self._compute_relative_error_of_mean()
+                <= self._max_relative_error_of_mean
+            ):
+                self._finished = True
+                return
+            self._stage_index += 1
 
     def _stage_prefix(self) -> tuple[NDArray[np.uint64], tuple[int, ...]]:
         # Trim the last launch's contribution to the stage size. Its clock still
@@ -185,6 +243,7 @@ class LatencyCollector:
             domain=self._domain,
             mean_dependency_cost_discount=observations.mean_dependency_cost_discount,
         )
+        # The stopping interval assumes negligible correlation between tuples.
         return compute_relative_error_of_mean(
             sample_mean=sample_mean,
             sample_stdev=float(np.std(latencies, ddof=1)),

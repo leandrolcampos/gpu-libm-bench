@@ -16,7 +16,14 @@
 
 """Latency execution and result aggregation for experiments."""
 
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import contextmanager
 from dataclasses import dataclass
 from time import monotonic
@@ -29,10 +36,12 @@ from gpu_libm_bench.benchmarks.latency import (
     LatencyBenchmark,
     LatencyCalibration,
     LatencyCollector,
+    LatencyDeadlineExceeded,
     LatencyResult,
     LatencyStationarityChecker,
     analyze,
     estimate_dependency_cost,
+    get_identity_function_name,
     validate_latency_config,
 )
 from gpu_libm_bench.compiler.images import DeviceImageBuildInfo
@@ -43,7 +52,11 @@ from gpu_libm_bench.configs import (
     SignatureConfig,
 )
 from gpu_libm_bench.devices import DeviceContext, DeviceInfo
-from gpu_libm_bench.kernels import KernelKind, KernelRequest, KernelSpec
+from gpu_libm_bench.kernels import (
+    KernelKind,
+    KernelRequest,
+    KernelSpec,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,46 +175,54 @@ def _measure_domain(
     config: LatencyConfig,
 ) -> tuple[dict[str, LatencyResult], str | None]:
     calibration_gen, collection_gen, stationarity_gen = generator.spawn(3)
-    pilot_batch = calibration_gen.batch(min(32, config.collection.min_observations))
-    warmup_batch = pilot_batch[:1]
+    calibration_batch = calibration_gen.batch(
+        min(32, config.collection.min_observations)
+    )
+    warmup_batch = calibration_batch[:1]
     remaining_s = dict.fromkeys(benchmarks, config.case_timeout_s)
     calibrations: dict[str, LatencyCalibration] = {}
 
     @contextmanager
-    def turn(library: str) -> Iterator[float]:
-        timeout_message = (
-            f"latency measurement for domain {generator.domain!r} timed out"
-        )
+    def turn(library: str, phase: str) -> Generator[float, None, None]:
+        label = f"{function_name} ({library}): {phase} for domain {generator.domain!r}"
+        budget = f"{config.case_timeout_s:g} s case budget (metric.case_timeout_s)"
+        exceeded = f"{label} exceeded the {budget}"
+        if remaining_s[library] <= 0.0:
+            raise TimeoutError(exceeded)
+        deadline = monotonic() + remaining_s[library]
         try:
-            if remaining_s[library] <= 0.0:
-                raise TimeoutError(timeout_message)
-            deadline = monotonic() + remaining_s[library]
             yield deadline
-            remaining_s[library] = deadline - monotonic()
-            if remaining_s[library] <= 0.0:
-                raise TimeoutError(timeout_message)
+        except LatencyDeadlineExceeded as error:
+            message = exceeded
+            if error.detail:
+                message = f"{message} ({error.detail})"
+            raise TimeoutError(message) from error
         except TimeoutError as error:
-            raise TimeoutError(f"{function_name} ({library}): {error}") from error
+            raise TimeoutError(f"{label} timed out ({budget}): {error}") from error
+
+        remaining_s[library] = deadline - monotonic()
+        if remaining_s[library] <= 0.0:
+            raise TimeoutError(exceeded)
 
     for library in ordering_rng.permutation(list(benchmarks)).tolist():
         benchmark = benchmarks[library]
-        with turn(library) as deadline:
+        with turn(library, "latency calibration") as deadline:
             calibration = benchmark.calibrate_workload(
-                pilot_batch, timer_quantum_ns=timer_quantum_ns, deadline=deadline
+                calibration_batch, timer_quantum_ns=timer_quantum_ns, deadline=deadline
             )
         calibrations[library] = calibration
         if not benchmark.is_fixed_workload:
             last_library = library
 
     def interleave[T: (LatencyCollector, LatencyStationarityChecker)](
-        cases: Mapping[str, T], advance: Callable[[T, float], None]
+        cases: Mapping[str, T], advance: Callable[[T, float], None], *, phase: str
     ) -> None:
         nonlocal last_library
         warmup_launches = config.warmup.between_kernel_launches
         active = [library for library, case in cases.items() if not case.is_finished]
         while active:
             for library in ordering_rng.permutation(active).tolist():
-                with turn(library) as deadline:
+                with turn(library, phase) as deadline:
                     if (
                         warmup_launches
                         and last_library is not None
@@ -227,6 +248,7 @@ def _measure_domain(
     interleave(
         collectors,
         lambda collector, deadline: collector.measure_next_batch(deadline=deadline),
+        phase="latency collection",
     )
 
     checkers = {
@@ -238,6 +260,7 @@ def _measure_domain(
     interleave(
         checkers,
         lambda checker, deadline: checker.measure_next_round(deadline=deadline),
+        phase="stationarity check",
     )
 
     results = {
@@ -255,18 +278,17 @@ def _prepare_benchmarks(
 ) -> tuple[tuple[LatencyBenchmark, ...], DependencyCostEstimate]:
     kind = KernelKind.LATENCY
     spec = KernelSpec.from_config(function, kind=kind)
-    identity = _get_identity_config(function.signature.return_type)
-    identity_spec = KernelSpec.from_config(identity, kind=kind)
+    identity_name, identity_spec = _get_identity_control(function.signature.return_type)
 
     modules = [context.load_module(info.image) for info in image_build_infos]
     first_module = modules[0]
     dependency_cost = estimate_dependency_cost(
         context,
         control_unroll16=first_module.get_kernel(
-            f"{identity.name}Latency16", spec=identity_spec
+            f"{identity_name}Latency16", spec=identity_spec
         ),
         control_unroll64=first_module.get_kernel(
-            f"{identity.name}Latency64", spec=identity_spec
+            f"{identity_name}Latency64", spec=identity_spec
         ),
         warmup_launches=config.warmup.initial_launches,
         throttle_config=config.throttle,
@@ -292,10 +314,14 @@ def _prepare_benchmarks(
     return tuple(benchmarks), dependency_cost
 
 
-def _get_identity_config(return_type: str) -> FunctionConfig:
+def _get_identity_control(return_type: str) -> tuple[str, KernelSpec]:
     return_type = return_type.strip()
-    name = {"_Float16": "idf16", "float": "idf", "double": "id"}[return_type]
     signature = SignatureConfig(
         return_type, [ArgumentConfig("x", return_type, "input")]
     )
-    return FunctionConfig(name=name, signature=signature, domains={})
+    spec = KernelSpec.from_config(
+        FunctionConfig(name="identity", signature=signature, domains={}),
+        kind=KernelKind.LATENCY,
+    )
+    dtype = next(arg.dtype for arg in spec.arguments if arg.name == "x")
+    return get_identity_function_name(dtype), spec

@@ -21,6 +21,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from itertools import repeat
 from pathlib import Path
+from statistics import median
 from time import monotonic
 from unittest.mock import Mock
 
@@ -114,22 +115,75 @@ def latency_module(context: DeviceContext, cuda_probe_directory) -> DeviceModule
     return context.load_module(DeviceImage(path, target, "tests", (), None))
 
 
-def test_estimate_dependency_cost_from_identity_controls(
-    context: DeviceContext, module: DeviceModule
-) -> None:
+@pytest.fixture(scope="module")
+def identity_spec() -> KernelSpec:
     identity = FunctionConfig(
         "idf", SignatureConfig("float", [ArgumentConfig("x", "float", "input")]), {}
     )
-    spec = KernelSpec.from_config(identity, kind=KernelKind.LATENCY)
+    return KernelSpec.from_config(identity, kind=KernelKind.LATENCY)
 
+
+def test_estimate_dependency_cost_from_identity_controls(
+    context: DeviceContext, module: DeviceModule, identity_spec: KernelSpec
+) -> None:
     estimate = estimate_dependency_cost(
         context,
-        control_unroll16=module.get_kernel("idfLatency16", spec=spec),
-        control_unroll64=module.get_kernel("idfLatency64", spec=spec),
+        control_unroll16=module.get_kernel("idfLatency16", spec=identity_spec),
+        control_unroll64=module.get_kernel("idfLatency64", spec=identity_spec),
     )
 
     assert estimate.cycles_per_call is not None, estimate.failure_reason
     assert estimate.cycles_per_call > 0.0
+
+
+def test_production_latency_ticks_do_not_accumulate_across_passes(
+    context: DeviceContext, module: DeviceModule, identity_spec: KernelSpec
+) -> None:
+    kernel = module.get_kernel("idfLatency16", spec=identity_spec)
+    x = context.create_buffer(1, dtype=np.float32)
+    mask = context.create_buffer(1, dtype=np.uint32)
+    elapsed = context.create_buffer(1, dtype=np.uint64)
+    output = context.create_buffer(1, dtype=np.uint32)
+    host_ticks = np.empty(1, dtype=np.uint64)
+    zero_ticks = np.zeros(1, dtype=np.uint64)
+    launch = LaunchConfig(grid_dim=(1, 1, 1), block_dim=(1, 1, 1))
+
+    context.copy_to_device(x, np.array([1.25], dtype=np.float32))
+    context.copy_to_device(mask, np.zeros(1, dtype=np.uint32))
+
+    def measure_ticks(pass_count: int) -> int:
+        context.copy_to_device(elapsed, zero_ticks)
+        context.launch(
+            kernel,
+            np.uint32(pass_count),
+            np.uint32(32768),
+            np.uint64(1),
+            mask,
+            elapsed,
+            output,
+            x,
+            config=launch,
+        )
+        context.copy_to_host(host_ticks, elapsed)
+        return int(host_ticks[0])
+
+    for _ in range(2):
+        measure_ticks(1)
+        measure_ticks(8)
+
+    samples: dict[int, list[int]] = {1: [], 8: []}
+    for pair in range(7):
+        for pass_count in (1, 8) if pair % 2 == 0 else (8, 1):
+            ticks = measure_ticks(pass_count)
+            assert ticks > 0, f"expected positive ticks with {pass_count} passes"
+            samples[pass_count].append(ticks)
+
+    one_pass = median(samples[1])
+    eight_passes = median(samples[8])
+    # The margin allows timing noise while detecting a sum of all eight passes.
+    assert eight_passes < 4 * one_pass, (
+        f"median ticks with 8 passes: {eight_passes}; with 1 pass: {one_pass}"
+    )
 
 
 @pytest.mark.parametrize("chain_length", [64, 512])
