@@ -162,8 +162,6 @@ class KernelRunner:
                 metrics={KernelMetric.CLOCK_FREQUENCY},
             )
             clock_hz = profile.clock_frequency_hz
-            if clock_hz is not None and (not isfinite(clock_hz) or clock_hz <= 0.0):
-                clock_hz = None
 
             # Clock profiling can fail transiently (e.g. mismatched
             # multiprocessor probes), so retry until the deadline.
@@ -199,23 +197,16 @@ class KernelRunner:
         expected_names = {argument.name for argument in self._input_arguments}
         if set(batch.inputs) != expected_names:
             raise ValueError("latency inputs must match the kernel input arguments")
+        if batch.size == 0:
+            raise ValueError("latency inputs must be nonempty")
 
-        size: int | None = None
         arrays: list[NDArray[Scalar]] = []
         for argument in self._input_arguments:
             source = batch.inputs[argument.name]
-            label = f"latency input {argument.name!r}"
-
-            if not isinstance(source, np.ndarray):
-                raise TypeError(f"{label} must be a NumPy array")
             if source.dtype != np.dtype(argument.dtype):
-                raise ValueError(f"{label} must have dtype {argument.dtype}")
-            if source.ndim != 1 or source.size == 0:
-                raise ValueError(f"{label} must be a nonempty one-dimensional array")
-            if size is not None and source.size != size:
-                raise ValueError("latency inputs must have the same number of elements")
-
-            size = source.size
+                raise ValueError(
+                    f"latency input {argument.name!r} must have dtype {argument.dtype}"
+                )
             arrays.append(np.ascontiguousarray(source))
 
         return tuple(arrays)

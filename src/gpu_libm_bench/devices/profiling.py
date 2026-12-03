@@ -18,6 +18,7 @@
 
 from dataclasses import dataclass
 from enum import Enum, auto
+from math import isfinite
 
 
 class KernelMetric(Enum):
@@ -29,3 +30,14 @@ class KernelMetric(Enum):
 class KernelProfile:
     clock_frequency_hz: float | None = None
     duration_ms: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.clock_frequency_hz is not None and (
+            not isfinite(self.clock_frequency_hz) or self.clock_frequency_hz <= 0.0
+        ):
+            raise ValueError("clock_frequency_hz must be finite and positive")
+
+        if self.duration_ms is not None and (
+            not isfinite(self.duration_ms) or self.duration_ms < 0.0
+        ):
+            raise ValueError("duration_ms must be finite and nonnegative")

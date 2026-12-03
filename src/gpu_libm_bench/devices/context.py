@@ -18,6 +18,7 @@
 
 from collections.abc import Set
 from dataclasses import dataclass
+from math import isfinite
 from operator import index
 from types import ModuleType, TracebackType
 from typing import TYPE_CHECKING, Any, overload
@@ -276,7 +277,15 @@ class DeviceContext:
             config.shared_memory_bytes,
             native_metrics,
         )
-        return KernelProfile(**result)
+
+        clock_hz = result.get("clock_frequency_hz")
+        if clock_hz is not None and (not isfinite(clock_hz) or clock_hz <= 0.0):
+            clock_hz = None
+
+        return KernelProfile(
+            clock_frequency_hz=clock_hz,
+            duration_ms=result.get("duration_ms"),
+        )
 
     def _prepare_kernel_arguments(
         self,
