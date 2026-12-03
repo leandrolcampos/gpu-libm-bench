@@ -38,6 +38,9 @@ from gpu_libm_bench.types import Scalar
 
 from .._throttle import ThrottlePolicy
 
+_SINGLE_THREAD_LAUNCH = LaunchConfig(
+    grid_dim=(1, 1, 1), block_dim=(1, 1, 1), shared_memory_bytes=0
+)
 _LATENCY_ARGUMENTS = (
     ("pass_count", False, "uint32"),
     ("chain_length", False, "uint32"),
@@ -79,9 +82,11 @@ class KernelRunner:
     def input_arguments(self) -> tuple[KernelArgument, ...]:
         return self._input_arguments
 
-    @property
-    def max_chain_length(self) -> int:
-        return int(np.iinfo(self._dtypes["chain_length"]).max)
+    def validate_launch_counts(self, *, pass_count: int, chain_length: int) -> None:
+        for name, value in (("pass_count", pass_count), ("chain_length", chain_length)):
+            limit = int(np.iinfo(self._dtypes[name]).max)
+            if type(value) is not int or not 1 <= value <= limit:
+                raise ValueError(f"{name} must be an integer in [1, {limit}]")
 
     def warmup(
         self,
@@ -97,6 +102,7 @@ class KernelRunner:
             return
         check_deadline(deadline, batch.domain, detail="during warmup")
 
+        self.validate_launch_counts(pass_count=pass_count, chain_length=chain_length)
         arrays = self._prepare_input_arrays(batch)
         buffers = self._ensure_buffers(batch.size)
         self._copy_inputs(arrays, buffers)
@@ -110,7 +116,7 @@ class KernelRunner:
 
         for _ in range(launches):
             check_deadline(deadline, batch.domain, detail="during warmup")
-            self._context.launch(kernel, *arguments, config=LaunchConfig())
+            self._context.launch(kernel, *arguments, config=_SINGLE_THREAD_LAUNCH)
             # Synchronize each warmup launch before checking the deadline.
             self._context.copy_to_host(
                 buffers.host_elapsed_ticks, buffers.elapsed_ticks
@@ -128,6 +134,7 @@ class KernelRunner:
         require_clock: bool = False,
     ) -> tuple[NDArray[np.uint64], float | None]:
         check_deadline(deadline, batch.domain)
+        self.validate_launch_counts(pass_count=pass_count, chain_length=chain_length)
         arrays = self._prepare_input_arrays(batch)
         buffers = self._ensure_buffers(batch.size)
         self._copy_inputs(arrays, buffers)
@@ -151,7 +158,7 @@ class KernelRunner:
             profile = self._context.launch_and_profile(
                 kernel,
                 *arguments,
-                config=LaunchConfig(),
+                config=_SINGLE_THREAD_LAUNCH,
                 metrics={KernelMetric.CLOCK_FREQUENCY},
             )
             clock_hz = profile.clock_frequency_hz

@@ -58,6 +58,10 @@ def validate_observation_metadata(
     batch_clock_frequencies_hz: tuple[float | None, ...],
     discount: DependencyCostDiscount,
 ) -> None:
+    if not isinstance(elapsed_ticks, np.ndarray) or elapsed_ticks.dtype != np.dtype(
+        np.uint64
+    ):
+        raise ValueError("elapsed ticks must be a NumPy array with dtype uint64")
     if elapsed_ticks.ndim != 1:
         raise ValueError("elapsed ticks must be one-dimensional")
     if len(batch_clock_frequencies_hz) != len(batch_observation_counts):

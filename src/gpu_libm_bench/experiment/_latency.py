@@ -16,7 +16,14 @@
 
 """Latency execution and result aggregation for experiments."""
 
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Generator,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import contextmanager
 from dataclasses import dataclass
 from time import monotonic
@@ -162,13 +169,15 @@ def _measure_domain(
     config: LatencyConfig,
 ) -> tuple[dict[str, LatencyResult], str | None]:
     calibration_gen, collection_gen, stationarity_gen = generator.spawn(3)
-    pilot_batch = calibration_gen.batch(min(32, config.collection.min_observations))
-    warmup_batch = pilot_batch[:1]
+    calibration_batch = calibration_gen.batch(
+        min(32, config.collection.min_observations)
+    )
+    warmup_batch = calibration_batch[:1]
     remaining_s = dict.fromkeys(benchmarks, config.case_timeout_s)
     calibrations: dict[str, LatencyCalibration] = {}
 
     @contextmanager
-    def turn(library: str) -> Iterator[float]:
+    def turn(library: str) -> Generator[float, None, None]:
         timeout_message = (
             f"latency measurement for domain {generator.domain!r} timed out"
         )
@@ -187,7 +196,7 @@ def _measure_domain(
         benchmark = benchmarks[library]
         with turn(library) as deadline:
             calibration = benchmark.calibrate_workload(
-                pilot_batch, timer_quantum_ns=timer_quantum_ns, deadline=deadline
+                calibration_batch, timer_quantum_ns=timer_quantum_ns, deadline=deadline
             )
         calibrations[library] = calibration
         if not benchmark.is_fixed_workload:

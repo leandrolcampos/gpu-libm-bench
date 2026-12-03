@@ -86,6 +86,8 @@ def estimate_dependency_cost(
         raise ValueError("identity control kernels must declare a single input")
 
     lengths = _LENGTHS
+    runner.validate_launch_counts(pass_count=_PASS_COUNT, chain_length=_SHORT_LENGTH)
+    runner.validate_launch_counts(pass_count=_PASS_COUNT, chain_length=max(lengths))
     timer_hz = context.device_info.timer_info.frequency_hz
     deadline = monotonic() + timeout_s
     (input_argument,) = runner.input_arguments

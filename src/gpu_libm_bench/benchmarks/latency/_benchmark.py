@@ -17,20 +17,16 @@
 """Latency benchmark interface."""
 
 from collections.abc import Mapping
-from math import isfinite
+from copy import deepcopy
 
 from gpu_libm_bench import inputs
-from gpu_libm_bench.configs import LatencyChainConfig, LatencyConfig
+from gpu_libm_bench.configs import LatencyConfig
 from gpu_libm_bench.devices import DeviceContext, DeviceInfo, DeviceKernel
-from gpu_libm_bench.kernels import KernelKind
 
 from .._throttle import ThrottlePolicy
 from . import _calibration
-from ._calibration import (
-    LatencyCalibration,
-    round_up_to_multiple,
-    validate_chain_length,
-)
+from ._calibration import LatencyCalibration, validate_chain_length
+from ._config_validation import validate_latency_config
 from ._dependency_cost import DependencyCostEstimate
 from ._measurement import LatencyCollector
 from ._observations import DependencyCostDiscount
@@ -47,6 +43,7 @@ class LatencyBenchmark:
         dependency_cost: DependencyCostEstimate | None = None,
         config: LatencyConfig,
     ) -> None:
+        config = deepcopy(config)
         validate_latency_config(config)
 
         missing = [
@@ -66,16 +63,14 @@ class LatencyBenchmark:
             throttle=ThrottlePolicy.from_config(config.throttle),
         )
 
-        # Leave room for the doubled chain in the stationarity check.
-        max_allowed_length = (
-            runner.max_chain_length // 2
-            if config.stationarity_check.enabled
-            else runner.max_chain_length
+        max_pass_count = config.chain.pass_count
+        max_chain_length = config.chain.max_length
+        if config.stationarity_check.enabled:
+            max_pass_count += 1
+            max_chain_length *= 2
+        runner.validate_launch_counts(
+            pass_count=max_pass_count, chain_length=max_chain_length
         )
-        if config.chain.max_length > max_allowed_length:
-            raise ValueError(
-                f"metric.chain.max_length must be at most {max_allowed_length}"
-            )
 
         self._runner = runner
         self._kernels = {
@@ -93,7 +88,7 @@ class LatencyBenchmark:
 
     @property
     def config(self) -> LatencyConfig:
-        return self._config
+        return deepcopy(self._config)
 
     @property
     def is_fixed_workload(self) -> bool:
@@ -101,7 +96,7 @@ class LatencyBenchmark:
 
     def calibrate_workload(
         self,
-        pilot_batch: inputs.InputBatch,
+        calibration_batch: inputs.InputBatch,
         *,
         timer_quantum_ns: float,
         deadline: float,
@@ -109,7 +104,7 @@ class LatencyBenchmark:
         return _calibration.calibrate_workload(
             self._runner,
             self._kernels,
-            pilot_batch,
+            calibration_batch,
             timer_quantum_ns=timer_quantum_ns,
             config=self._config,
             deadline=deadline,
@@ -164,104 +159,6 @@ class LatencyBenchmark:
         )
 
 
-def validate_latency_config(config: LatencyConfig) -> None:
-    _require_positive(config.case_timeout_s, "metric.case_timeout_s")
-
-    batch = config.batch
-    if batch.min_size < 1:
-        raise ValueError("metric.batch.min_size must be at least 1")
-    if batch.max_size < batch.min_size:
-        raise ValueError("metric.batch.max_size must be >= metric.batch.min_size")
-    _require_positive(batch.min_duration_ms, "metric.batch.min_duration_ms")
-    if (
-        not isfinite(batch.max_duration_ms)
-        or batch.max_duration_ms < batch.min_duration_ms
-    ):
-        raise ValueError(
-            "metric.batch.max_duration_ms must be finite and >= "
-            "metric.batch.min_duration_ms"
-        )
-
-    _validate_chain_config(config.chain)
-
-    collection = config.collection
-    if collection.min_observations < 2:
-        raise ValueError("metric.collection.min_observations must be at least 2")
-    if collection.max_observations < collection.min_observations:
-        raise ValueError(
-            "metric.collection.max_observations must be >= "
-            "metric.collection.min_observations"
-        )
-    _require_open_unit_interval(
-        collection.confidence_level, "metric.collection.confidence_level"
-    )
-    _require_positive(
-        collection.max_relative_error_of_mean,
-        "metric.collection.max_relative_error_of_mean",
-    )
-
-    stationarity_check = config.stationarity_check
-    _require_open_unit_interval(
-        stationarity_check.confidence_level,
-        "metric.stationarity_check.confidence_level",
-    )
-    _require_positive(
-        stationarity_check.relative_tolerance,
-        "metric.stationarity_check.relative_tolerance",
-    )
-
-    if config.warmup.initial_launches < 0:
-        raise ValueError("metric.warmup.initial_launches must be nonnegative")
-    if config.warmup.between_kernel_launches < 0:
-        raise ValueError("metric.warmup.between_kernel_launches must be nonnegative")
-
-    # Reuse ThrottlePolicy's validation for the configuration values.
-    ThrottlePolicy.from_config(config.throttle)
-
-
-def _validate_chain_config(chain: LatencyChainConfig) -> None:
-    valid_unroll_factors = KernelKind.LATENCY.unroll_factors
-    if (
-        not chain.unroll_factors
-        or len(set(chain.unroll_factors)) != len(chain.unroll_factors)
-        or any(factor not in valid_unroll_factors for factor in chain.unroll_factors)
-    ):
-        raise ValueError(
-            "metric.chain.unroll_factors must be a nonempty list of unique "
-            f"values in {valid_unroll_factors}"
-        )
-    if chain.pass_count < 1:
-        raise ValueError("metric.chain.pass_count must be at least 1")
-    if chain.min_length < 1:
-        raise ValueError("metric.chain.min_length must be at least 1")
-    if chain.max_length < chain.min_length:
-        raise ValueError("metric.chain.max_length must be >= metric.chain.min_length")
-    alignment = max(chain.unroll_factors)
-    needs_probes = len(chain.unroll_factors) > 1 or chain.min_length < chain.max_length
-    if needs_probes and chain.max_length < 2 * alignment:
-        raise ValueError("metric.chain.max_length must allow two aligned probe lengths")
-    if round_up_to_multiple(chain.min_length, multiple=alignment) > chain.max_length:
-        raise ValueError(
-            "metric.chain length range must contain a multiple of the largest "
-            "unroll factor"
-        )
-    _require_positive(chain.min_pass_duration_us, "metric.chain.min_pass_duration_us")
-    if (
-        not isfinite(chain.max_pass_duration_us)
-        or chain.max_pass_duration_us < chain.min_pass_duration_us
-    ):
-        raise ValueError(
-            "metric.chain.max_pass_duration_us must be finite and >= "
-            "metric.chain.min_pass_duration_us"
-        )
-    _require_open_unit_interval(
-        chain.max_fixed_cost_ratio, "metric.chain.max_fixed_cost_ratio"
-    )
-    _require_open_unit_interval(
-        chain.max_quantization_error, "metric.chain.max_quantization_error"
-    )
-
-
 def _resolve_dependency_discount(
     *,
     enabled: bool,
@@ -274,13 +171,3 @@ def _resolve_dependency_discount(
     if dependency_cost.cycles_per_call is None:
         return DependencyCostDiscount(skip_reason="calibration inconclusive")
     return DependencyCostDiscount(dependency_cost.cycles_per_call)
-
-
-def _require_positive(value: float, name: str) -> None:
-    if not isfinite(value) or value <= 0.0:
-        raise ValueError(f"{name} must be finite and positive")
-
-
-def _require_open_unit_interval(value: float, name: str) -> None:
-    if not isfinite(value) or not (0.0 < value < 1.0):
-        raise ValueError(f"{name} must be strictly between 0 and 1")

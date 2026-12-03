@@ -196,8 +196,8 @@ def execution(
         value.sampled_batches = []
         value.stationarity_batches = []
 
-        def calibrate_workload(pilot_batch, *, timer_quantum_ns, deadline):
-            events.append(("calibrate", library, pilot_batch.domain))
+        def calibrate_workload(calibration_batch, *, timer_quantum_ns, deadline):
+            events.append(("calibrate", library, calibration_batch.domain))
             return latency.LatencyCalibration(
                 unroll_factor=config.chain.unroll_factors[0],
                 pass_count=config.chain.pass_count,

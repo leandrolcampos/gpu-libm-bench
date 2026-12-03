@@ -30,7 +30,7 @@ from gpu_libm_bench import inputs
 from gpu_libm_bench.benchmarks import latency
 from gpu_libm_bench.benchmarks._statistics import RatioBounds
 from gpu_libm_bench.benchmarks._throttle import ThrottlePolicy
-from gpu_libm_bench.benchmarks.latency import DependencyCostDiscount
+from gpu_libm_bench.benchmarks.latency import DependencyCostDiscount, _calibration
 from gpu_libm_bench.benchmarks.latency._observations import compute_latencies
 from gpu_libm_bench.configs import (
     ArgumentConfig,
@@ -182,7 +182,9 @@ class _FakeContext:
         destination[: backing.size] = backing
 
     def launch(self, kernel, *arguments, config: LaunchConfig) -> None:
-        assert config == LaunchConfig()
+        assert config.grid_dim == (1, 1, 1)
+        assert config.block_dim == (1, 1, 1)
+        assert config.shared_memory_bytes == 0
         self._execute(kernel, arguments, profile_clock=False)
 
     def launch_and_profile(
@@ -192,7 +194,9 @@ class _FakeContext:
         config: LaunchConfig,
         metrics: set[KernelMetric],
     ) -> KernelProfile:
-        assert config == LaunchConfig()
+        assert config.grid_dim == (1, 1, 1)
+        assert config.block_dim == (1, 1, 1)
+        assert config.shared_memory_bytes == 0
         assert metrics == {KernelMetric.CLOCK_FREQUENCY}
         clock_hz = self._execute(kernel, arguments, profile_clock=True)
         return KernelProfile(clock_frequency_hz=clock_hz)
@@ -303,6 +307,39 @@ def test_measurement_and_converter_reject_invalid_metadata(
             batch_clock_frequencies_hz=clocks,
             discount=discount,
         )
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_latency_measurement_keeps_immutable_tick_snapshot(read_only) -> None:
+    original = np.array([100, 200], dtype=np.uint64)
+    source = original.view()
+    if read_only:
+        source.setflags(write=False)
+    measurement = latency.LatencyMeasurement(
+        domain="core",
+        device_info=_device_info(),
+        calibration=latency.LatencyCalibration(
+            unroll_factor=4,
+            pass_count=2,
+            chain_length=64,
+            batch_size=2,
+            timer_quantum_ns=32.0,
+        ),
+        elapsed_ticks=source,
+        batch_observation_counts=(2,),
+        batch_clock_frequencies_hz=(None,),
+        stage_alpha=0.05,
+        stationarity=latency.LatencyStationarityResult(
+            latency.LatencyStationarityStatus.DISABLED, 0
+        ),
+    )
+    original[0] = 0
+    np.testing.assert_array_equal(measurement.elapsed_ticks, [100, 200])
+    with pytest.raises(ValueError, match="WRITEABLE"):
+        measurement.elapsed_ticks.setflags(write=True)
+
+    with pytest.raises(ValueError, match="dtype uint64"):
+        replace(measurement, elapsed_ticks=np.array([-10, 200], dtype=np.int64))
 
 
 def test_compute_latencies_rejects_zero_chain_length() -> None:
@@ -636,6 +673,165 @@ def test_calibrate_workload_aligns_short_probes_for_all_factors() -> None:
 
 
 @pytest.mark.parametrize(
+    ("factors", "min_length", "max_length", "warmup", "short", "long", "final"),
+    [
+        ((1, 3, 8), 49, 56, 56, 24, 48, 54),
+        ((128,), 128, 256, 128, 128, 256, 256),
+        ((3, 5, 7), 106, 210, 66, 105, 210, 210),
+    ],
+)
+def test_calibrate_workload_aligns_to_configured_factors(
+    monkeypatch, factors, min_length, max_length, warmup, short, long, final
+) -> None:
+    monkeypatch.setattr(KernelKind, "unroll_factors", property(lambda _: factors))
+    winner = 3 if factors == (1, 3, 8) else factors[0]
+
+    def on_launch(name, _pass_count, length, batch_size, _inputs, _profile):
+        unroll = int(name.removeprefix("expfLatency"))
+        step = 10 if unroll == winner else 20
+        return np.full(batch_size, step * length, dtype=np.uint64), 2e9
+
+    context = _FakeContext(on_launch)
+    metric = _metric_config()
+    metric.chain = replace(
+        metric.chain,
+        unroll_factors=list(factors),
+        min_length=min_length,
+        max_length=max_length,
+    )
+    metric.warmup = replace(metric.warmup, initial_launches=1)
+    benchmark = latency.LatencyBenchmark(
+        context,  # type: ignore[arg-type]
+        _make_kernels(factors),  # type: ignore[arg-type]
+        config=metric,
+    )
+    calibration = benchmark.calibrate_workload(
+        _input_generator().batch(8), timer_quantum_ns=32.0, deadline=monotonic() + 60.0
+    )
+
+    assert [length for _, _, length, _ in context.launches] == [
+        warmup,
+        *[short] * len(factors),
+        *[long] * len(factors),
+    ]
+    assert calibration.unroll_factor == winner
+    assert calibration.chain_length == final
+
+
+def test_validate_latency_config_requires_two_mmc_aligned_probes(monkeypatch) -> None:
+    monkeypatch.setattr(KernelKind, "unroll_factors", property(lambda _: (3, 5, 7)))
+    metric = _metric_config()
+    metric.chain = replace(metric.chain, unroll_factors=[3, 5, 7], max_length=209)
+    with pytest.raises(ValueError, match="two aligned probe lengths"):
+        latency.validate_latency_config(metric)
+
+
+@pytest.mark.parametrize(
+    ("short_ns", "max_pass_us", "expected"),
+    [(0, 2.0, 2048), (640, 2.0, 200), (640, 0.65, 72)],
+)
+def test_select_second_probe_length(short_ns, max_pass_us, expected) -> None:
+    chain = replace(_metric_config().chain, max_pass_duration_us=max_pass_us)
+    assert (
+        _calibration._select_long_chain_length_for_probes(
+            [np.full(8, short_ns, dtype=np.float64)],
+            chain=chain,
+            short_chain_length=64,
+            alignment=8,
+            max_chain_length=4096,
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("min_length", "quantum", "fixed_cost", "expected"),
+    [
+        (128, 440, 0, 176),
+        (128, 600, 0, 200),
+        (160, 1, 0, 160),
+        (160, 1, 2000, 160),
+        (160, 1, 2500, 160),
+    ],
+)
+def test_select_chain_length_respects_projected_cap(
+    min_length, quantum, fixed_cost, expected
+) -> None:
+    assert (
+        _calibration._select_chain_length(
+            unroll_factor=8,
+            chain_step_low_ns=10,
+            chain_step_high_ns=10,
+            fixed_cost_high_ns=fixed_cost,
+            timer_quantum_ns=quantum,
+            min_length=min_length,
+            max_length=512,
+            min_pass_duration_us=1,
+            max_pass_duration_us=2,
+            max_fixed_cost_ratio=0.1,
+            max_quantization_error=0.25,
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("window", "max_size", "expected"),
+    [
+        ((2.9, 3.1), 8, 3),
+        ((3.1, 3.4), 8, 3),
+        ((2.1, 4.1), 8, 4),
+        ((1.0, 1e12), 10**12, 2**20),
+        pytest.param((2.0**520, 2.0**522), 2**523, 2**521, id="large-powers"),
+        pytest.param(
+            (25.0 * 2**516, 25.0 * 2**516),
+            2**521,
+            25 * 2**516,
+            id="large-integers",
+        ),
+    ],
+)
+def test_select_batch_size_with_integer_and_power_of_two_candidates(
+    window, max_size, expected
+) -> None:
+    metric = _metric_config()
+    metric.batch = replace(
+        metric.batch,
+        max_size=max_size,
+        min_duration_ms=window[0],
+        max_duration_ms=window[1],
+    )
+    metric.collection = replace(metric.collection, min_observations=max_size)
+    assert _calibration._select_batch_size(1e6, config=metric) == expected
+
+
+@pytest.mark.parametrize("factors", [(1,), (1, 2)])
+def test_calibrate_workload_includes_paired_fixed_cost_in_batch_size(factors) -> None:
+    def on_launch(_name, _pass_count, length, batch_size, _inputs, _profile):
+        ticks = np.array([10, 5, 14], dtype=np.uint64) * length + [0, 680, 104]
+        return ticks.astype(np.uint64)[:batch_size], 2e9
+
+    metric = _metric_config()
+    metric.chain = replace(
+        metric.chain,
+        unroll_factors=list(factors),
+        pass_count=2,
+        min_length=64,
+        max_length=64,
+    )
+    metric.batch = replace(metric.batch, min_duration_ms=0.0059, max_duration_ms=0.0061)
+    benchmark = latency.LatencyBenchmark(
+        _FakeContext(on_launch),  # type: ignore[arg-type]
+        _make_kernels(factors),  # type: ignore[arg-type]
+        config=metric,
+    )
+    calibration = benchmark.calibrate_workload(
+        _input_generator().batch(3), timer_quantum_ns=32.0, deadline=monotonic() + 60.0
+    )
+    assert calibration.batch_size == 3
+
+
+@pytest.mark.parametrize(
     ("max_pass_duration_us", "expected_long_length"),
     [(25.0, 512), (50.0, 2048)],
 )
@@ -716,6 +912,93 @@ def test_calibrate_workload_preserves_pilot_ranks(invalid_count: int) -> None:
 # ===----------------------------------------------------------------------=== #
 # Kernel execution
 # ===----------------------------------------------------------------------=== #
+
+
+@pytest.mark.parametrize("warmup", [False, True])
+def test_runner_validates_launch_counts_before_allocating(warmup: bool) -> None:
+    context = _FakeContext(lambda *_: (np.array([100], dtype=np.uint64), 2e9))
+    spec = _latency_spec()
+    runner = latency._runner.KernelRunner(context, spec)  # type: ignore[arg-type]
+    kernel = _make_kernel("expfLatency4", spec)
+    batch = _input_generator().batch(1)
+    limit = 2**32 - 1
+    deadline = monotonic() + 60.0
+
+    def launch(pass_count, chain_length):
+        if warmup:
+            runner.warmup(
+                kernel,
+                batch,
+                pass_count=pass_count,
+                chain_length=chain_length,
+                launches=1,
+                deadline=deadline,
+            )
+        else:
+            runner.measure_batch(
+                kernel,
+                batch,
+                pass_count=pass_count,
+                chain_length=chain_length,
+                deadline=deadline,
+            )
+
+    for name, values in [
+        ("pass_count", (limit + 1, 1)),
+        ("chain_length", (1, limit + 1)),
+        ("pass_count", (True, 1)),
+        ("chain_length", (1, 4.0)),
+        ("pass_count", (0, 1)),
+        ("chain_length", (1, 0)),
+    ]:
+        with pytest.raises(ValueError, match=name):
+            launch(*values)
+
+    assert context.created_buffers == []
+    assert context.launches == []
+    launch(limit, limit)
+    assert context.launches == [("expfLatency4", limit, limit, 1)]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("field", ["pass_count", "max_length"])
+def test_benchmark_checks_abi_limits_for_configured_contrasts(field, enabled) -> None:
+    metric = _metric_config()
+    metric.stationarity_check.enabled = enabled
+    limit = 2**32 - 1
+    maximum = (
+        (limit - int(enabled)) if field == "pass_count" else limit // (1 + enabled)
+    )
+    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
+    setattr(metric.chain, field, maximum)
+    latency.LatencyBenchmark(context, _make_kernels(), config=metric)  # type: ignore[arg-type]
+
+    setattr(metric.chain, field, maximum + 1)
+    with pytest.raises(ValueError, match="chain_length|pass_count"):
+        latency.LatencyBenchmark(context, _make_kernels(), config=metric)  # type: ignore[arg-type]
+    assert not context.created_buffers
+
+
+@pytest.mark.parametrize(
+    ("constant", "value", "match"),
+    [
+        ("_SHORT_LENGTH", 2**32, "chain_length"),
+        ("_LENGTHS", (8192, 32768, 2**32), "chain_length"),
+        ("_PASS_COUNT", 2**32, "pass_count"),
+    ],
+)
+def test_instrumental_calibration_checks_abi_before_probing(
+    monkeypatch, constant, value, match
+):
+    monkeypatch.setattr(latency._dependency_cost, constant, value)
+    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
+    with pytest.raises(ValueError, match=match):
+        latency.estimate_dependency_cost(
+            context,  # type: ignore[arg-type]
+            control_unroll16=_make_kernel("idLatency16"),  # type: ignore[arg-type]
+            control_unroll64=_make_kernel("idLatency64"),  # type: ignore[arg-type]
+        )
+    assert not context.created_buffers
 
 
 def test_measure_batch_reuses_buffers_and_retries_throttled_launches(
@@ -1315,9 +1598,10 @@ def test_collector_expands_stages_when_variance_is_high() -> None:
     assert measurement.num_batches == 4
 
 
-def test_collector_preserves_contiguous_input_prefix_across_non_dividing_batches() -> (
-    None
-):
+@pytest.mark.parametrize("batch_size", [3, 10])
+def test_collector_preserves_contiguous_input_prefix_across_non_dividing_batches(
+    batch_size: int,
+) -> None:
     observed_inputs: list[np.ndarray] = []
 
     def on_launch(_name, _pass_count, chain_length, _batch_size, input_values, _prof):
@@ -1342,7 +1626,7 @@ def test_collector_preserves_contiguous_input_prefix_across_non_dividing_batches
         unroll_factor=4,
         pass_count=2,
         chain_length=512,
-        batch_size=10,
+        batch_size=batch_size,
         timer_quantum_ns=32.0,
     )
     latency_collector = benchmark.create_collector(
@@ -1355,7 +1639,246 @@ def test_collector_preserves_contiguous_input_prefix_across_non_dividing_batches
 
     expected = _input_generator(seed=123).batch(32).inputs["x"]
     np.testing.assert_array_equal(np.concatenate(observed_inputs), expected)
-    assert [batch.size for batch in observed_inputs] == [10, 10, 10, 2]
+    full_batches, remainder = divmod(expected.size, batch_size)
+    assert [batch.size for batch in observed_inputs] == [batch_size] * full_batches + [
+        remainder
+    ]
+
+
+def _stream_case(phase, runner, generator, config):
+    calibration = latency.LatencyCalibration(
+        unroll_factor=4,
+        pass_count=2,
+        chain_length=64,
+        batch_size=8,
+        timer_quantum_ns=32.0,
+    )
+    kernel = _make_kernel("expfLatency4")
+    if phase == "check":
+        checker = latency.LatencyStationarityChecker(
+            runner,
+            kernel,
+            calibration=calibration,
+            input_generator=generator,
+            config=config.stationarity_check,
+        )
+        return checker, checker.measure_next_round, lambda: checker.result
+
+    collector = latency.LatencyCollector(
+        runner,
+        kernel,
+        calibration=calibration,
+        input_generator=generator,
+        config=config.collection,
+    )
+    return (
+        collector,
+        collector.measure_next_batch,
+        lambda: collector.build_measurement(
+            latency.LatencyStationarityResult(
+                latency.LatencyStationarityStatus.DISABLED, 0
+            )
+        ),
+    )
+
+
+@pytest.mark.parametrize("phase", ["collect", "check"])
+@pytest.mark.parametrize(
+    ("domain", "size", "error_type", "match"),
+    [
+        ("core", None, RuntimeError, "domain 'core'.*ran out.*8 tuples"),
+        ("core", 7, ValueError, r"must contain 8 tuples \(got 7\)"),
+        ("core", 9, ValueError, r"must contain 8 tuples \(got 9\)"),
+        ("wrong", 8, ValueError, "domain 'wrong'.*expected domain 'core'"),
+    ],
+)
+def test_latency_stream_rejects_invalid_batches_before_measurement(
+    phase, domain, size, error_type, match
+):
+    source = _input_generator().batch(size) if size is not None else None
+    batches = [] if source is None else [replace(source, domain=domain)]
+    generator = Mock(domain="core")
+    generator.batches.return_value = iter(batches)
+    runner = Mock()
+    config = _metric_config(collection=CollectionConfig(2, 4, 0.95, 0.1))
+    case, advance, read_result = _stream_case(phase, runner, generator, config)
+    with pytest.raises(error_type, match=match) as original:
+        advance(deadline=1.0)
+
+    assert not case.is_finished
+    for action in (lambda: advance(deadline=2.0), read_result):
+        with pytest.raises(RuntimeError, match="failed") as failure:
+            action()
+        assert failure.value.__cause__ is original.value
+    runner.measure_batch.assert_not_called()
+    generator.batches.assert_called_once_with(8)
+
+
+@pytest.mark.parametrize("phase", ["collect", "check"])
+def test_latency_stream_retries_same_batch_after_measurement_timeout(phase):
+    first, second = tuple(_input_generator().batches(8, num_batches=2))
+    generator = Mock(domain="core")
+    generator.batches.return_value = iter([first, second])
+    runner = Mock(device_info=_device_info())
+    attempts = []
+
+    def measure(_kernel, batch, *, pass_count, chain_length, deadline, require_clock):
+        attempts.append((batch, pass_count, chain_length, deadline))
+        if len(attempts) == (1 if phase == "collect" else 2):
+            raise TimeoutError("launch timed out")
+        return np.full(batch.size, 10 * chain_length, dtype=np.uint64), 2e9
+
+    runner.measure_batch.side_effect = measure
+    config = _metric_config(collection=CollectionConfig(16, 16, 0.95, 0.1))
+    case, advance, read_result = _stream_case(phase, runner, generator, config)
+    with pytest.raises(TimeoutError, match="launch timed out"):
+        advance(deadline=1.0)
+    assert not case.is_finished
+    advance(deadline=2.0)
+    advance(deadline=3.0)
+
+    if phase == "collect":
+        assert case.is_finished
+        measurement = read_result()
+        assert measurement.num_observations == 16
+        assert measurement.batch_observation_counts == (8, 8)
+        assert [batch is first for batch, *_ in attempts] == [True, True, False]
+        assert attempts[-1][0] is second
+        assert [deadline for *_, deadline in attempts] == [1.0, 2.0, 3.0]
+    else:
+        assert all(batch is first for batch, *_ in attempts[:5])
+        assert all(batch is second for batch, *_ in attempts[5:])
+        assert [entry[1:] for entry in attempts] == [
+            (2, 64, 1.0),
+            (2, 128, 1.0),
+            (2, 64, 2.0),
+            (2, 128, 2.0),
+            (3, 64, 2.0),
+            (2, 128, 3.0),
+            (3, 64, 3.0),
+            (2, 64, 3.0),
+        ]
+
+
+@pytest.mark.parametrize("phase", ["collect", "check"])
+def test_latency_stream_remains_failed_after_stage_evaluation_error(phase, monkeypatch):
+    generator = Mock(domain="core")
+    generator.batches.return_value = _input_generator().batches(8)
+    runner = Mock(device_info=_device_info())
+    runner.measure_batch.side_effect = lambda _kernel, batch, **kw: (
+        np.full(batch.size, kw["chain_length"], dtype=np.uint64),
+        2e9,
+    )
+    config = _metric_config(collection=CollectionConfig(8, 16, 0.95, 0.1))
+    monkeypatch.setattr(latency._stationarity, "_MIN_ROUNDS", 2)
+    case, advance, read_result = _stream_case(phase, runner, generator, config)
+    failed_evaluation = TimeoutError("evaluation failed")
+    evaluate = (
+        "_evaluate_stage" if phase == "check" else "_compute_relative_error_of_mean"
+    )
+    monkeypatch.setattr(case, evaluate, Mock(side_effect=failed_evaluation))
+
+    if phase == "check":
+        advance(deadline=1.0)
+    with pytest.raises(TimeoutError, match="evaluation failed"):
+        advance(deadline=1.0)
+    assert runner.measure_batch.call_count == (6 if phase == "check" else 1)
+    count_after_failure = runner.measure_batch.call_count
+
+    assert not case.is_finished
+    for action in (lambda: advance(deadline=2.0), read_result):
+        with pytest.raises(RuntimeError, match="failed") as failure:
+            action()
+        assert failure.value.__cause__ is failed_evaluation
+    assert runner.measure_batch.call_count == count_after_failure
+
+
+@pytest.mark.parametrize(
+    ("field", "limit", "message"),
+    [
+        ("chain_length", 2**31 - 1, "chain_length"),
+        ("pass_count", 2**32 - 2, "pass_count"),
+    ],
+)
+def test_direct_checker_validates_contrast_abi_limits(field, limit, message):
+    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
+    spec = _latency_spec()
+    runner = latency._runner.KernelRunner(context, spec)  # type: ignore[arg-type]
+    kernel = _make_kernel("expfLatency1", spec)
+    calibration = latency.LatencyCalibration(
+        unroll_factor=1,
+        pass_count=2,
+        chain_length=64,
+        batch_size=8,
+        timer_quantum_ns=32.0,
+    )
+    generator = Mock(domain="core")
+    config = _metric_config().stationarity_check
+    with pytest.raises(ValueError, match=message):
+        latency.LatencyStationarityChecker(
+            runner,
+            kernel,
+            calibration=replace(calibration, **{field: limit + 1}),
+            input_generator=generator,
+            config=config,
+        )
+    generator.batches.assert_not_called()
+
+    checker = latency.LatencyStationarityChecker(
+        runner,
+        kernel,
+        calibration=replace(calibration, **{field: limit}),
+        input_generator=generator,
+        config=config,
+    )
+    assert not checker.is_finished
+    generator.batches.assert_called_once_with(8)
+
+
+def test_direct_latency_streams_validate_config_before_opening_generator():
+    generator = Mock(domain="core")
+    runner = Mock()
+    config = _metric_config()
+    config.collection.max_relative_error_of_mean = nan
+    with pytest.raises(ValueError, match="max_relative_error_of_mean"):
+        _stream_case("collect", runner, generator, config)
+    config.stationarity_check.relative_tolerance = -1.0
+    with pytest.raises(ValueError, match="relative_tolerance"):
+        _stream_case("check", runner, generator, config)
+    generator.batches.assert_not_called()
+
+
+def test_direct_latency_streams_keep_configured_stopping_parameters():
+    generator = Mock(domain="core")
+    generator.batches.side_effect = _input_generator().batches
+    runner = Mock(device_info=_device_info())
+
+    def measure(_kernel, batch, *, chain_length, **kwargs):
+        step = 20 if chain_length > 64 else 10
+        return np.full(batch.size, step * chain_length, dtype=np.uint64), 2e9
+
+    runner.measure_batch.side_effect = measure
+    config = _metric_config(collection=CollectionConfig(16, 16, 0.95, 0.1))
+    collector, advance, read_measurement = _stream_case(
+        "collect", runner, generator, config
+    )
+    checker, advance_round, read_stationarity = _stream_case(
+        "check", runner, generator, config
+    )
+
+    config.collection.max_observations = 1
+    config.stationarity_check.relative_tolerance = 2.0
+
+    advance(deadline=1.0)
+    assert not collector.is_finished
+    advance(deadline=1.0)
+    assert read_measurement().num_observations == 16
+    for _ in range(16):
+        advance_round(deadline=1.0)
+    assert checker.is_finished
+    assert (
+        read_stationarity().status is latency.LatencyStationarityStatus.DRIFT_DETECTED
+    )
 
 
 def test_collector_can_stop_at_second_stage_within_one_launch() -> None:
@@ -1460,6 +1983,56 @@ def test_public_constructors_reject_positional_fields(
         constructor(*args)
 
 
+def test_benchmark_uses_private_configuration_snapshot() -> None:
+    metric = _metric_config()
+    original_factors = metric.chain.unroll_factors.copy()
+    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
+    benchmark = latency.LatencyBenchmark(
+        context,
+        _make_kernels(),
+        config=metric,  # type: ignore[arg-type]
+    )
+    metric.chain.unroll_factors.clear()
+    metric.collection.max_observations = 1
+    exposed = benchmark.config
+    exposed.chain.unroll_factors[:] = [128]
+    exposed.stationarity_check.enabled = False
+
+    assert benchmark.config.chain.unroll_factors == original_factors
+    assert benchmark.config.collection.max_observations > 1
+    assert benchmark.config.stationarity_check.enabled
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("unroll_factors", [True]),
+        ("unroll_factors", [4.0]),
+        ("min_length", 64.0),
+        ("max_length", 512.0),
+    ],
+)
+def test_validate_latency_config_rejects_noninteger_chain_parameters(field, value):
+    metric = _metric_config()
+    setattr(metric.chain, field, value)
+    with pytest.raises(ValueError, match=field):
+        latency.validate_latency_config(metric)
+
+
+@pytest.mark.parametrize(
+    ("factor", "length"), [(True, 64), (4.0, 64), (1, True), (4, 64.0)]
+)
+def test_latency_calibration_rejects_noninteger_factors_and_lengths(factor, length):
+    with pytest.raises(ValueError, match="must be integers"):
+        latency.LatencyCalibration(
+            unroll_factor=factor,
+            chain_length=length,
+            pass_count=2,
+            batch_size=8,
+            timer_quantum_ns=32.0,
+        )
+
+
 def test_benchmark_validates_kernel_specs_and_required_unroll_factors() -> None:
     context = _FakeContext(lambda *_: (np.zeros(1, dtype=np.uint64), 2e9))
     metric = _metric_config()
@@ -1540,7 +2113,7 @@ def test_benchmark_validates_kernel_specs_and_required_unroll_factors() -> None:
                     c.chain, unroll_factors=[8, 4], min_length=20, max_length=20
                 ),
             ),
-            "multiple of the largest unroll factor",
+            "multiple of unroll factor 8",
         ),
         (
             lambda c: replace(

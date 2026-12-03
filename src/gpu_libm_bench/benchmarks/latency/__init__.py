@@ -17,8 +17,9 @@
 """Dependent-call latency benchmarks."""
 
 from ._analysis import LatencyResult, analyze
-from ._benchmark import LatencyBenchmark, validate_latency_config
+from ._benchmark import LatencyBenchmark
 from ._calibration import LatencyCalibration
+from ._config_validation import validate_latency_config
 from ._dependency_cost import DependencyCostEstimate, estimate_dependency_cost
 from ._measurement import LatencyCollector, LatencyMeasurement
 from ._observations import DependencyCostDiscount
