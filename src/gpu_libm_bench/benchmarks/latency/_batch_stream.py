@@ -37,10 +37,9 @@ def next_checked_batch(
             f"latency batch domain {batch.domain!r} does not match "
             f"expected domain {domain!r}"
         )
-    actual_size = batch.size if batch.inputs else 0
-    if actual_size != expected_size:
+    if batch.size != expected_size:
         raise ValueError(
             f"latency batch for domain {domain!r} must contain {expected_size} tuples "
-            f"(got {actual_size})"
+            f"(got {batch.size})"
         )
     return batch
