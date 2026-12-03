@@ -40,6 +40,7 @@ from gpu_libm_bench.benchmarks.latency import (
     LatencyStationarityChecker,
     analyze,
     estimate_dependency_cost,
+    get_identity_function_name,
     validate_latency_config,
 )
 from gpu_libm_bench.compiler.images import DeviceImageBuildInfo
@@ -50,7 +51,11 @@ from gpu_libm_bench.configs import (
     SignatureConfig,
 )
 from gpu_libm_bench.devices import DeviceContext, DeviceInfo
-from gpu_libm_bench.kernels import KernelKind, KernelRequest, KernelSpec
+from gpu_libm_bench.kernels import (
+    KernelKind,
+    KernelRequest,
+    KernelSpec,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,18 +269,17 @@ def _prepare_benchmarks(
 ) -> tuple[tuple[LatencyBenchmark, ...], DependencyCostEstimate]:
     kind = KernelKind.LATENCY
     spec = KernelSpec.from_config(function, kind=kind)
-    identity = _get_identity_config(function.signature.return_type)
-    identity_spec = KernelSpec.from_config(identity, kind=kind)
+    identity_name, identity_spec = _get_identity_control(function.signature.return_type)
 
     modules = [context.load_module(info.image) for info in image_build_infos]
     first_module = modules[0]
     dependency_cost = estimate_dependency_cost(
         context,
         control_unroll16=first_module.get_kernel(
-            f"{identity.name}Latency16", spec=identity_spec
+            f"{identity_name}Latency16", spec=identity_spec
         ),
         control_unroll64=first_module.get_kernel(
-            f"{identity.name}Latency64", spec=identity_spec
+            f"{identity_name}Latency64", spec=identity_spec
         ),
         warmup_launches=config.warmup.initial_launches,
         throttle_config=config.throttle,
@@ -301,10 +305,14 @@ def _prepare_benchmarks(
     return tuple(benchmarks), dependency_cost
 
 
-def _get_identity_config(return_type: str) -> FunctionConfig:
+def _get_identity_control(return_type: str) -> tuple[str, KernelSpec]:
     return_type = return_type.strip()
-    name = {"_Float16": "idf16", "float": "idf", "double": "id"}[return_type]
     signature = SignatureConfig(
         return_type, [ArgumentConfig("x", return_type, "input")]
     )
-    return FunctionConfig(name=name, signature=signature, domains={})
+    spec = KernelSpec.from_config(
+        FunctionConfig(name="identity", signature=signature, domains={}),
+        kind=KernelKind.LATENCY,
+    )
+    dtype = next(arg.dtype for arg in spec.arguments if arg.name == "x")
+    return get_identity_function_name(dtype), spec

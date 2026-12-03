@@ -20,7 +20,11 @@ from ._analysis import LatencyResult, analyze
 from ._benchmark import LatencyBenchmark
 from ._calibration import LatencyCalibration
 from ._config_validation import validate_latency_config
-from ._dependency_cost import DependencyCostEstimate, estimate_dependency_cost
+from ._dependency_cost import (
+    DependencyCostEstimate,
+    estimate_dependency_cost,
+    get_identity_function_name,
+)
 from ._measurement import LatencyCollector, LatencyMeasurement
 from ._observations import DependencyCostDiscount
 from ._stationarity import (
@@ -44,5 +48,6 @@ __all__ = [
     "LatencyStationarityStatus",
     "analyze",
     "estimate_dependency_cost",
+    "get_identity_function_name",
     "validate_latency_config",
 ]

@@ -162,7 +162,7 @@ def calibrate_workload(
         )
     )
     predicted_pass_ns = float(np.median(fixed_costs_ns + chain_length * valid_steps_ns))
-    # Approximate warmup cost by treating each pass as the timed final pass.
+    # Estimate the duration of earlier passes using the final pass duration.
     batch_size = _select_batch_size(chain.pass_count * predicted_pass_ns, config=config)
 
     return LatencyCalibration(
@@ -237,7 +237,7 @@ def _calibrate_batch_size_only(
         unroll_factor=unroll_factor,
         pass_count=chain.pass_count,
         chain_length=chain_length,
-        # Approximate warmup cost by treating each pass as the timed final pass.
+        # Estimate the duration of earlier passes using the final pass duration.
         batch_size=_select_batch_size(
             chain.pass_count * observed_pass_ns, config=config
         ),

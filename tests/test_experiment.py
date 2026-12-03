@@ -651,14 +651,26 @@ def test_run_propagates_failures_and_closes_the_context(
 
 
 @pytest.mark.parametrize(
-    ("return_type", "name"), [("_Float16", "idf16"), ("float", "idf"), ("double", "id")]
+    ("return_type", "expected_name", "expected_dtype"),
+    [
+        ("_Float16", "idf16", "float16"),
+        ("float", "idf", "float32"),
+        ("double", "id", "float64"),
+    ],
 )
-def test_latency_control_matches_return_type(return_type, name):
-    identity = _latency._get_identity_config(return_type)
-    assert identity.name == name
-    assert identity.signature.return_type == return_type
-    (argument,) = identity.signature.arguments
-    assert (argument.type, argument.role) == (return_type, "input")
+def test_latency_control_matches_return_type(
+    return_type: str, expected_name: str, expected_dtype: str
+) -> None:
+    name, spec = _latency._get_identity_control(return_type)
+    assert name == expected_name
+    input_arg = next(arg for arg in spec.arguments if arg.name == "x")
+    assert input_arg.dtype == expected_dtype
+    assert input_arg.is_pointer
+
+
+def test_latency_control_rejects_unsupported_return_type() -> None:
+    with pytest.raises(ValueError, match="_Float16, float, or double"):
+        _latency._get_identity_control("int")
 
 
 def test_run_latency_reuses_instrumental_calibration(
@@ -707,8 +719,7 @@ def test_run_latency_reuses_instrumental_calibration(
 
     assert [result.image_build_info for result in results] == build_infos
     assert context.load_module.call_args_list == [call(image) for image in images]
-    identity = _latency._get_identity_config("float")
-    identity_spec = KernelSpec.from_config(identity, kind=KernelKind.LATENCY)
+    _, identity_spec = _latency._get_identity_control("float")
     function_spec = KernelSpec.from_config(config.function, kind=KernelKind.LATENCY)
     assert first_module.get_kernel.call_args_list == [
         call("idfLatency16", spec=identity_spec),

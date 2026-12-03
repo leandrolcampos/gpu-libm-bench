@@ -25,7 +25,13 @@ from unittest.mock import Mock, PropertyMock
 import pytest
 
 from gpu_libm_bench.compiler import backends
-from gpu_libm_bench.devices import DeviceContext, DeviceKernel, KernelInfo, LaunchConfig
+from gpu_libm_bench.devices import (
+    DeviceContext,
+    DeviceKernel,
+    DeviceModule,
+    KernelInfo,
+    LaunchConfig,
+)
 from gpu_libm_bench.kernels import KernelSpec
 
 
@@ -43,6 +49,7 @@ def test_kernel_info_and_occupancy() -> None:
     native.max_active_blocks_per_multiprocessor.return_value = 0
     kernel = DeviceKernel(native, KernelSpec(arguments=()))
 
+    assert kernel.symbol is None
     info.assert_not_called()
     assert kernel.info == KernelInfo(256, 16, 32, 0)
     assert kernel.info is kernel.info
@@ -78,6 +85,24 @@ def test_kernel_info_and_occupancy() -> None:
             threads_per_block=128, dynamic_shared_memory_bytes=False
         )
     assert native.max_active_blocks_per_multiprocessor.call_count == 3
+
+
+@pytest.mark.parametrize("symbol", ["", "   "])
+def test_device_kernel_rejects_blank_symbol(symbol: str) -> None:
+    with pytest.raises(ValueError, match="kernel symbol"):
+        DeviceKernel(Mock(), KernelSpec(arguments=()), symbol=symbol)
+
+
+def test_device_module_retains_requested_kernel_symbol() -> None:
+    native = Mock()
+    module = DeviceModule(native, image=Mock())
+    spec = KernelSpec(arguments=())
+
+    kernel = module.get_kernel("expfLatency4", spec=spec)
+
+    native.get_kernel.assert_called_once_with("expfLatency4")
+    assert kernel.symbol == "expfLatency4"
+    assert kernel.spec is spec
 
 
 def test_import_does_not_load_cuda(tmp_path: Path) -> None:

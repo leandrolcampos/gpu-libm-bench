@@ -135,7 +135,9 @@ def _latency_spec(input_type: str = "float") -> KernelSpec:
 
 
 def _make_kernel(name: str, spec: KernelSpec | None = None) -> SimpleNamespace:
-    return SimpleNamespace(name=name, spec=_latency_spec() if spec is None else spec)
+    return SimpleNamespace(
+        name=name, symbol=name, spec=_latency_spec() if spec is None else spec
+    )
 
 
 def _make_kernels(
@@ -995,8 +997,8 @@ def test_instrumental_calibration_checks_abi_before_probing(
     with pytest.raises(ValueError, match=match):
         latency.estimate_dependency_cost(
             context,  # type: ignore[arg-type]
-            control_unroll16=_make_kernel("idLatency16"),  # type: ignore[arg-type]
-            control_unroll64=_make_kernel("idLatency64"),  # type: ignore[arg-type]
+            control_unroll16=_make_kernel("idfLatency16"),  # type: ignore[arg-type]
+            control_unroll64=_make_kernel("idfLatency64"),  # type: ignore[arg-type]
         )
     assert not context.created_buffers
 
@@ -1117,6 +1119,12 @@ def test_dependency_cost_estimate_rejects_invalid_values(field_name, value) -> N
         replace(estimate, **{field_name: value})
 
 
+@pytest.mark.parametrize("dtype", ["invalid", "int32"])
+def test_dependency_cost_estimate_rejects_invalid_control_dtype(dtype: str) -> None:
+    with pytest.raises(ValueError, match=rf"latency control dtype '{dtype}'"):
+        latency.DependencyCostEstimate((8192,), 32.0, control_dtype=dtype)
+
+
 def test_dependency_cost_estimate_allows_partial_inconclusive_estimate() -> None:
     estimate = latency.DependencyCostEstimate(
         lengths=(8192, 32768),
@@ -1131,9 +1139,46 @@ def test_dependency_cost_estimate_allows_partial_inconclusive_estimate() -> None
     assert estimate.failure_reason == "growth indistinguishable from noise"
 
 
-def test_estimate_dependency_cost_cancels_loop_bubble_and_extracts_timer_quantum() -> (
-    None
+@pytest.mark.parametrize(
+    ("symbol16", "symbol64", "bad_unroll"),
+    [
+        (None, "idfLatency64", 16),
+        ("idfLatency16", None, 64),
+        ("idfLatency64", "idfLatency16", 16),
+        ("idfLatency16", "idfLatency16", 64),
+        ("expfLatency16", "idfLatency64", 16),
+        ("idLatency16", "idfLatency64", 16),
+    ],
+)
+def test_estimate_dependency_cost_rejects_mismatched_control_symbols(
+    symbol16, symbol64, bad_unroll
 ):
+    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
+    control16 = _make_kernel("idfLatency16")
+    control64 = _make_kernel("idfLatency64")
+    control16.symbol = symbol16
+    control64.symbol = symbol64
+    with pytest.raises(
+        ValueError,
+        match=rf"control_unroll{bad_unroll} must have symbol 'idfLatency{bad_unroll}'",
+    ):
+        latency.estimate_dependency_cost(
+            context, control_unroll16=control16, control_unroll64=control64
+        )
+    assert context.created_buffers == []
+
+
+@pytest.mark.parametrize(
+    ("input_type", "dtype", "identity"),
+    [
+        ("_Float16", "float16", "idf16"),
+        ("float", "float32", "idf"),
+        ("double", "float64", "id"),
+    ],
+)
+def test_estimate_dependency_cost_cancels_loop_bubble_and_extracts_timer_quantum(
+    input_type: str, dtype: str, identity: str
+) -> None:
     clock_hz = 2_000_000_000.0
     quantum_ticks = 32
 
@@ -1150,10 +1195,11 @@ def test_estimate_dependency_cost_cancels_loop_bubble_and_extracts_timer_quantum
         return ticks, clock_hz
 
     context = _FakeContext(on_launch)
+    spec = _latency_spec(input_type)
     estimate = latency.estimate_dependency_cost(
         context,  # type: ignore[arg-type]
-        control_unroll16=_make_kernel("idfLatency16"),  # type: ignore[arg-type]
-        control_unroll64=_make_kernel("idfLatency64"),  # type: ignore[arg-type]
+        control_unroll16=_make_kernel(f"{identity}Latency16", spec),  # type: ignore[arg-type]
+        control_unroll64=_make_kernel(f"{identity}Latency64", spec),  # type: ignore[arg-type]
         warmup_launches=2,
         throttle_config=ThrottleConfig(min_clock_ratio=0.75, initial_delay_s=0.0),
     )
@@ -1163,6 +1209,9 @@ def test_estimate_dependency_cost_cancels_loop_bubble_and_extracts_timer_quantum
     assert estimate.cycles_per_call_u16 == pytest.approx(4.5, rel=1e-3)
     assert estimate.cycles_per_call_u64 == pytest.approx(4.125, rel=1e-3)
     assert estimate.cycles_per_call == pytest.approx(4.0, rel=1e-3)
+
+    assert estimate.device_info == context.device_info
+    assert estimate.control_dtype == dtype
 
 
 @pytest.mark.parametrize(
@@ -1221,6 +1270,8 @@ def test_estimate_dependency_cost_handles_timeout_gracefully(monkeypatch) -> Non
     assert estimate.failure_reason is not None
     assert "timed out" in estimate.failure_reason
     assert estimate.timer_quantum_ns >= 1.0
+    assert estimate.device_info == context.device_info
+    assert estimate.control_dtype == "float32"
 
 
 # ===----------------------------------------------------------------------=== #
@@ -1483,6 +1534,52 @@ def test_latency_measurement_rejects_invalid_stage_alpha(stage_alpha: float) -> 
             stationarity=latency.LatencyStationarityResult(
                 latency.LatencyStationarityStatus.DISABLED, 0
             ),
+        )
+
+
+@pytest.mark.parametrize(
+    ("name", "pass_count", "chain_length"),
+    [
+        ("2x_chain", 3, 128),
+        ("2x_chain", 2, 64),
+        ("plus_1_pass", 2, 64),
+        ("plus_1_pass", 3, 128),
+        ("unknown", 2, 128),
+    ],
+)
+def test_latency_measurement_rejects_incompatible_contrasts(
+    name, pass_count, chain_length
+):
+    bounds = RatioBounds(1.0, 0.99, 1.01)
+    stationarity = latency.LatencyStationarityResult(
+        latency.LatencyStationarityStatus.STATIONARY,
+        16,
+        contrasts=(
+            latency.LatencyContrastResult(
+                name=name,
+                pass_count=pass_count,
+                chain_length=chain_length,
+                bounds=bounds,
+                drift_bounds=bounds,
+            ),
+        ),
+    )
+    with pytest.raises(ValueError, match=rf"stationarity contrast '{name}'"):
+        latency.LatencyMeasurement(
+            domain="core",
+            device_info=_device_info(),
+            calibration=latency.LatencyCalibration(
+                unroll_factor=4,
+                pass_count=2,
+                chain_length=64,
+                batch_size=2,
+                timer_quantum_ns=32.0,
+            ),
+            elapsed_ticks=np.array([640, 768], dtype=np.uint64),
+            batch_observation_counts=(2,),
+            batch_clock_frequencies_hz=(None,),
+            stage_alpha=0.05,
+            stationarity=stationarity,
         )
 
 
@@ -1983,24 +2080,113 @@ def test_public_constructors_reject_positional_fields(
         constructor(*args)
 
 
+@pytest.mark.parametrize(
+    ("symbol4", "symbol8", "error"),
+    [
+        ("myLatencyFunctionLatency4", "myLatencyFunctionLatency8", None),
+        (None, None, None),
+        ("expfLatency4", None, r"missing latency kernel symbols.*\[8\]"),
+        ("expfLatency8", "expfLatency8", "symbol 'expfLatency8'.*unroll factor 4"),
+        ("expfLatency4", "sinfLatency8", "symbols must name the same function"),
+        ("Latency4", "Latency8", "symbol 'Latency4'.*unroll factor 4"),
+    ],
+)
+def test_benchmark_validates_workload_symbols(symbol4, symbol8, error):
+    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
+    metric = _metric_config()
+    metric.chain.unroll_factors = [4, 8]
+    kernels = _make_kernels((4, 8))
+    kernels[4].symbol = symbol4
+    kernels[8].symbol = symbol8
+
+    if error is None:
+        latency.LatencyBenchmark(context, kernels, config=metric)
+    else:
+        with pytest.raises(ValueError, match=error):
+            latency.LatencyBenchmark(context, kernels, config=metric)
+    assert context.created_buffers == []
+
+
+@pytest.mark.parametrize("symbol", ["expfLatency4", None])
+def test_benchmark_rejects_using_same_kernel_for_multiple_factors(symbol):
+    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
+    metric = _metric_config()
+    metric.chain.unroll_factors = [4, 8]
+    kernel = _make_kernel("expfLatency4")
+    kernel.symbol = symbol
+    with pytest.raises(
+        ValueError, match="same latency kernel.*multiple unroll factors"
+    ):
+        latency.LatencyBenchmark(context, {4: kernel, 8: kernel}, config=metric)
+
+
+@pytest.mark.parametrize(
+    ("mismatch", "error"),
+    [
+        ("equal", None),
+        ("device", "dependency cost was estimated for a different device"),
+        ("timer", "dependency cost was estimated for a different device"),
+        ("dtype", "control dtype 'float64'.*workload dtype 'float32'"),
+    ],
+)
+def test_benchmark_checks_active_discount_metadata(mismatch, error):
+    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
+    device = replace(context.device_info)
+    dtype = "f4"
+    if mismatch == "device":
+        device = replace(device, id=device.id + 1)
+    elif mismatch == "timer":
+        device = replace(
+            device, timer_info=replace(device.timer_info, frequency_hz=2_000_000_000)
+        )
+    elif mismatch == "dtype":
+        dtype = "float64"
+
+    estimate = latency.DependencyCostEstimate(
+        (8192,), 32.0, cycles_per_call=4.0, device_info=device, control_dtype=dtype
+    )
+    assert estimate.control_dtype == ("float64" if mismatch == "dtype" else "float32")
+    metric = _metric_config()
+    metric.chain.discount_dependency_cost = True
+    if error is None:
+        latency.LatencyBenchmark(
+            context, _make_kernels(), config=metric, dependency_cost=estimate
+        )
+    else:
+        with pytest.raises(ValueError, match=error):
+            latency.LatencyBenchmark(
+                context, _make_kernels(), config=metric, dependency_cost=estimate
+            )
+
+
 def test_benchmark_uses_private_configuration_snapshot() -> None:
     metric = _metric_config()
-    original_factors = metric.chain.unroll_factors.copy()
+    metric.chain = replace(metric.chain, unroll_factors=[1, 4])
     context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
     benchmark = latency.LatencyBenchmark(
         context,
-        _make_kernels(),
+        _make_kernels((1, 4)),
         config=metric,  # type: ignore[arg-type]
     )
-    metric.chain.unroll_factors.clear()
+    metric.chain.unroll_factors[:] = [1]
+    metric.chain.min_length = metric.chain.max_length
+    metric.batch.min_size = metric.batch.max_size
     metric.collection.max_observations = 1
-    exposed = benchmark.config
-    exposed.chain.unroll_factors[:] = [128]
-    exposed.stationarity_check.enabled = False
+    metric.stationarity_check.enabled = False
 
-    assert benchmark.config.chain.unroll_factors == original_factors
-    assert benchmark.config.collection.max_observations > 1
-    assert benchmark.config.stationarity_check.enabled
+    calibration = latency.LatencyCalibration(
+        unroll_factor=1,
+        pass_count=metric.chain.pass_count,
+        chain_length=64,
+        batch_size=8,
+        timer_quantum_ns=32.0,
+    )
+    collector = benchmark.create_collector(calibration, _input_generator())
+    checker = benchmark.create_stationarity_checker(calibration, _input_generator())
+
+    assert not benchmark.is_fixed_workload
+    assert not collector.is_finished
+    assert not checker.is_finished
 
 
 @pytest.mark.parametrize(
@@ -2303,7 +2489,9 @@ def test_analyze_reports_context_on_nonpositive_discounted_mean() -> None:
     [
         (
             False,
-            latency.DependencyCostEstimate((8192,), 32.0, cycles_per_call=4.0),
+            latency.DependencyCostEstimate(
+                (8192,), 32.0, cycles_per_call=4.0, control_dtype="float64"
+            ),
             "discount disabled",
         ),
         (

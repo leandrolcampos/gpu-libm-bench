@@ -82,7 +82,7 @@ class KernelRunner:
     def input_arguments(self) -> tuple[KernelArgument, ...]:
         return self._input_arguments
 
-    def validate_launch_counts(self, *, pass_count: int, chain_length: int) -> None:
+    def validate_chain_parameters(self, *, pass_count: int, chain_length: int) -> None:
         for name, value in (("pass_count", pass_count), ("chain_length", chain_length)):
             limit = int(np.iinfo(self._dtypes[name]).max)
             if type(value) is not int or not 1 <= value <= limit:
@@ -102,7 +102,7 @@ class KernelRunner:
             return
         check_deadline(deadline, batch.domain, detail="during warmup")
 
-        self.validate_launch_counts(pass_count=pass_count, chain_length=chain_length)
+        self.validate_chain_parameters(pass_count=pass_count, chain_length=chain_length)
         arrays = self._prepare_input_arrays(batch)
         buffers = self._ensure_buffers(batch.size)
         self._copy_inputs(arrays, buffers)
@@ -134,7 +134,7 @@ class KernelRunner:
         require_clock: bool = False,
     ) -> tuple[NDArray[np.uint64], float | None]:
         check_deadline(deadline, batch.domain)
-        self.validate_launch_counts(pass_count=pass_count, chain_length=chain_length)
+        self.validate_chain_parameters(pass_count=pass_count, chain_length=chain_length)
         arrays = self._prepare_input_arrays(batch)
         buffers = self._ensure_buffers(batch.size)
         self._copy_inputs(arrays, buffers)

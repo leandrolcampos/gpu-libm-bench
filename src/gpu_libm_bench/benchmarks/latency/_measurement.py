@@ -41,7 +41,7 @@ from ._observations import (
     validate_observation_metadata,
 )
 from ._runner import KernelRunner
-from ._stationarity import LatencyStationarityResult
+from ._stationarity import LatencyStationarityResult, stationarity_contrasts
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +65,25 @@ class LatencyMeasurement:
         )
         if not isfinite(self.stage_alpha) or not 0.0 < self.stage_alpha < 1.0:
             raise ValueError("stage_alpha must be finite and strictly between 0 and 1")
+
+        if self.stationarity.contrasts:
+            expected = {
+                variant.name: (variant.pass_count, variant.chain_length)
+                for variant in stationarity_contrasts(self.calibration)
+            }
+            for contrast in self.stationarity.contrasts:
+                counts = expected.get(contrast.name)
+                if counts is None:
+                    raise ValueError(
+                        f"unknown latency stationarity contrast {contrast.name!r}"
+                    )
+                if (contrast.pass_count, contrast.chain_length) != counts:
+                    raise ValueError(
+                        f"stationarity contrast {contrast.name!r} must use "
+                        f"pass_count={counts[0]} and chain_length={counts[1]} "
+                        "for this calibration"
+                    )
+
         object.__setattr__(
             self,
             "elapsed_ticks",
@@ -92,7 +111,7 @@ class LatencyCollector:
         config: CollectionConfig,
     ) -> None:
         validate_collection_config(config)
-        runner.validate_launch_counts(
+        runner.validate_chain_parameters(
             pass_count=calibration.pass_count, chain_length=calibration.chain_length
         )
         self._runner = runner

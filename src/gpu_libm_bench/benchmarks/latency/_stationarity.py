@@ -46,7 +46,7 @@ _MAX_ROUNDS = 64
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class _CheckVariant:
+class StationarityVariant:
     name: str
     pass_count: int
     chain_length: int
@@ -113,24 +113,12 @@ class LatencyStationarityChecker:
     ) -> None:
         self._runner = runner
         self._kernel = kernel
-        self._reference = _CheckVariant(
+        self._reference = StationarityVariant(
             name="ref",
             pass_count=calibration.pass_count,
             chain_length=calibration.chain_length,
         )
-        # Check sensitivity to a longer chain and to one extra warmup pass.
-        self._contrasts = (
-            _CheckVariant(
-                name="2x_chain",
-                pass_count=calibration.pass_count,
-                chain_length=2 * calibration.chain_length,
-            ),
-            _CheckVariant(
-                name="plus_1_pass",
-                pass_count=calibration.pass_count + 1,
-                chain_length=calibration.chain_length,
-            ),
-        )
+        self._contrasts = stationarity_contrasts(calibration)
         self._variants = (self._reference, *self._contrasts)
         self._discount = DependencyCostDiscount() if discount is None else discount
         self._relative_tolerance = config.relative_tolerance
@@ -146,7 +134,7 @@ class LatencyStationarityChecker:
         if config.enabled:
             validate_stationarity_config(config)
             for variant in self._variants:
-                runner.validate_launch_counts(
+                runner.validate_chain_parameters(
                     pass_count=variant.pass_count, chain_length=variant.chain_length
                 )
             self._domain = input_generator.domain
@@ -312,3 +300,21 @@ class LatencyStationarityChecker:
             )
         else:
             self._stage_index += 1
+
+
+def stationarity_contrasts(
+    calibration: LatencyCalibration,
+) -> tuple[StationarityVariant, StationarityVariant]:
+    # Check sensitivity to a longer chain and to one extra pass.
+    return (
+        StationarityVariant(
+            name="2x_chain",
+            pass_count=calibration.pass_count,
+            chain_length=2 * calibration.chain_length,
+        ),
+        StationarityVariant(
+            name="plus_1_pass",
+            pass_count=calibration.pass_count + 1,
+            chain_length=calibration.chain_length,
+        ),
+    )
