@@ -62,6 +62,38 @@ def validate_latency_config(config: LatencyConfig) -> None:
     ThrottlePolicy.from_config(config.throttle)
 
 
+def validate_collection_config(collection: CollectionConfig) -> None:
+    if type(collection.min_observations) is not int or collection.min_observations < 2:
+        raise ValueError(
+            "metric.collection.min_observations must be an integer of at least 2"
+        )
+    if type(collection.max_observations) is not int:
+        raise ValueError("metric.collection.max_observations must be an integer")
+    if collection.max_observations < collection.min_observations:
+        raise ValueError(
+            "metric.collection.max_observations must be >= "
+            "metric.collection.min_observations"
+        )
+    _require_open_unit_interval(
+        collection.confidence_level, "metric.collection.confidence_level"
+    )
+    _require_positive(
+        collection.max_relative_error_of_mean,
+        "metric.collection.max_relative_error_of_mean",
+    )
+
+
+def validate_stationarity_config(stationarity_check: StationarityCheckConfig) -> None:
+    _require_open_unit_interval(
+        stationarity_check.confidence_level,
+        "metric.stationarity_check.confidence_level",
+    )
+    _require_positive(
+        stationarity_check.relative_tolerance,
+        "metric.stationarity_check.relative_tolerance",
+    )
+
+
 def _validate_chain_config(chain: LatencyChainConfig) -> None:
     valid_unroll_factors = KernelKind.LATENCY.unroll_factors
     if (
@@ -106,38 +138,6 @@ def _validate_chain_config(chain: LatencyChainConfig) -> None:
     )
     _require_open_unit_interval(
         chain.max_quantization_error, "metric.chain.max_quantization_error"
-    )
-
-
-def validate_collection_config(collection: CollectionConfig) -> None:
-    if type(collection.min_observations) is not int or collection.min_observations < 2:
-        raise ValueError(
-            "metric.collection.min_observations must be an integer of at least 2"
-        )
-    if type(collection.max_observations) is not int:
-        raise ValueError("metric.collection.max_observations must be an integer")
-    if collection.max_observations < collection.min_observations:
-        raise ValueError(
-            "metric.collection.max_observations must be >= "
-            "metric.collection.min_observations"
-        )
-    _require_open_unit_interval(
-        collection.confidence_level, "metric.collection.confidence_level"
-    )
-    _require_positive(
-        collection.max_relative_error_of_mean,
-        "metric.collection.max_relative_error_of_mean",
-    )
-
-
-def validate_stationarity_config(stationarity_check: StationarityCheckConfig) -> None:
-    _require_open_unit_interval(
-        stationarity_check.confidence_level,
-        "metric.stationarity_check.confidence_level",
-    )
-    _require_positive(
-        stationarity_check.relative_tolerance,
-        "metric.stationarity_check.relative_tolerance",
     )
 
 
