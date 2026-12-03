@@ -243,6 +243,7 @@ class LatencyCollector:
             domain=self._domain,
             mean_dependency_cost_discount=observations.mean_dependency_cost_discount,
         )
+        # The stopping interval assumes negligible correlation between tuples.
         return compute_relative_error_of_mean(
             sample_mean=sample_mean,
             sample_stdev=float(np.std(latencies, ddof=1)),

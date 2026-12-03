@@ -117,10 +117,6 @@ class KernelRunner:
         for _ in range(launches):
             check_deadline(deadline, batch.domain, detail="during warmup")
             self._context.launch(kernel, *arguments, config=_SINGLE_THREAD_LAUNCH)
-            # Synchronize each warmup launch before checking the deadline.
-            self._context.copy_to_host(
-                buffers.host_elapsed_ticks, buffers.elapsed_ticks
-            )
         check_deadline(deadline, batch.domain, detail="during warmup")
 
     def measure_batch(

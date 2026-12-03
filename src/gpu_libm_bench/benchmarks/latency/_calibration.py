@@ -324,8 +324,12 @@ def _measure_calibration_probes(
         )
         long_times_ns = timer_info.to_ns(long_ticks)
 
-        # Pair timings by input to get the slope of time = fixed_cost + length * step.
-        # Trim both tails to reduce the influence of timing outliers.
+        # For each input tuple at this unroll factor, subtract its short-chain
+        # time from its long-chain time. In time = fixed_cost + length * step,
+        # the fixed cost cancels. The variable cost is length * step, where
+        # length is the number of calls and step is the time added per call.
+        # Trim both tails to reduce the influence of timing outliers. A calibration
+        # batch with fewer than 10 tuples has no trimming at the default 10% rate.
         mean_chain_step_ns = compute_trimmed_mean(
             (long_times_ns - short_times_ns) / length_delta
         )
@@ -462,6 +466,7 @@ def _estimate_timing_quantiles(
     valid = np.isfinite(slopes) & (slopes > 0.0)
     invalid_count = slopes.size - np.count_nonzero(valid)
     # The lower interpolation rank for Q0.10 must contain a valid slope.
+    # Tolerating the first invalid slope therefore requires at least 11 tuples.
     max_invalid = (slopes.size - 1) // 10
     if invalid_count > max_invalid:
         raise RuntimeError(

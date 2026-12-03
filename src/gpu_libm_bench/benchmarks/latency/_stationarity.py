@@ -252,6 +252,8 @@ class LatencyStationarityChecker:
         drift_alpha = alpha / (2 * len(self._contrasts))
         reference = self._round_means[self._reference.name]
 
+        # The paired t bounds assume independent rounds and an adequate
+        # t approximation for the mean of the paired log-ratios.
         contrasts = tuple(
             LatencyContrastResult(
                 name=variant.name,

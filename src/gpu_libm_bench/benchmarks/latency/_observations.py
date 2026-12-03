@@ -109,7 +109,8 @@ def compute_latencies(
     if discount.cycles_per_call is None or not elapsed_ticks.size:
         return LatencyObservations(latencies)
 
-    # Dependency cost is estimated as constant in cycles/call; convert per batch clock.
+    # Approximate dependency cost as additive in cycles per call and use the
+    # launch-wide clock as the clock of each observation in that batch.
     gpu_clocks_hz = np.asarray(batch_clock_frequencies_hz, dtype=np.float64)
     dependency_costs_ns = np.repeat(
         discount.cycles_per_call * 1e9 / gpu_clocks_hz, batch_observation_counts

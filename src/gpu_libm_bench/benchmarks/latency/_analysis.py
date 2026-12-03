@@ -68,6 +68,8 @@ def analyze(measurement: "LatencyMeasurement") -> LatencyResult:
         mean_dependency_cost_discount=observations.mean_dependency_cost_discount,
     )
     sample_stdev = float(np.std(latencies, ddof=1))
+    # The per-tuple standard error assumes negligible correlation, including
+    # between observations from the same launch.
     standard_error_of_mean = sample_stdev / sqrt(num_observations)
     relative_error_of_mean = compute_relative_error_of_mean(
         sample_mean=sample_mean,

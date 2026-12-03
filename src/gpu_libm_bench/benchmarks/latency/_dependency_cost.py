@@ -142,24 +142,24 @@ def estimate_dependency_cost(
             deadline=deadline,
         )
         observed_ticks.append(short_ticks)
-        cycles_u16, resolution_u16, ticks_u16 = _measure_control_cycles(
+        cycles_u16, resolution_u16 = _measure_control_cycles(
             runner,
             control_unroll16,
             batch,
             lengths,
             timer_hz=timer_hz,
             deadline=deadline,
+            observed_ticks=observed_ticks,
         )
-        observed_ticks.extend(ticks_u16)
-        cycles_u64, resolution_u64, ticks_u64 = _measure_control_cycles(
+        cycles_u64, resolution_u64 = _measure_control_cycles(
             runner,
             control_unroll64,
             batch,
             lengths,
             timer_hz=timer_hz,
             deadline=deadline,
+            observed_ticks=observed_ticks,
         )
-        observed_ticks.extend(ticks_u64)
     except TimeoutError as error:
         estimate = DependencyCostEstimate(
             lengths=lengths,
@@ -227,10 +227,10 @@ def _measure_control_cycles(
     *,
     timer_hz: int,
     deadline: float,
-) -> tuple[NDArray[np.float64], float, list[NDArray[np.uint64]]]:
+    observed_ticks: list[NDArray[np.uint64]],
+) -> tuple[NDArray[np.float64], float]:
     cycles = np.empty((len(lengths), batch.size), dtype=np.float64)
     max_cycles_per_timer_tick = 0.0
-    observed_ticks: list[NDArray[np.uint64]] = []
     for row, length in enumerate(lengths):
         ticks, gpu_clock_hz = runner.measure_batch(
             kernel,
@@ -245,7 +245,7 @@ def _measure_control_cycles(
         cycles_per_tick = gpu_clock_hz / timer_hz
         cycles[row] = ticks * cycles_per_tick
         max_cycles_per_timer_tick = max(max_cycles_per_timer_tick, cycles_per_tick)
-    return cycles, max_cycles_per_timer_tick, observed_ticks
+    return cycles, max_cycles_per_timer_tick
 
 
 def _estimate_timer_quantum_ns(
@@ -254,6 +254,8 @@ def _estimate_timer_quantum_ns(
     positive_ticks = [
         int(tick) for ticks in tick_arrays for tick in ticks if int(tick) > 0
     ]
+    # On a common timer grid the GCD is a multiple of the physical quantum.
+    # A subgrid can overestimate it, and an off-grid reading can reduce it.
     # Fall back to one nominal tick when no positive reading is available.
     tick_gcd = gcd(*positive_ticks) if positive_ticks else 1
     return tick_gcd * 1e9 / timer_hz
@@ -285,7 +287,10 @@ def _estimate_differential_cost(
             failure_reason=reason_u64,
         )
 
-    # Cancel the loop-branch cost (modeled as 1/unroll): (64*c64 - 16*c16) / 48.
+    # Both controls assume the same branch cost per loop and no extra
+    # instruction-cache misses or spills at U=64. Weighting each slope by its
+    # unroll factor cancels the branch term, giving
+    # (64 * slope_u64 - 16 * slope_u16) / 48.
     differential_cycles = (4.0 * slope_u64 - slope_u16) / 3.0
     if not isfinite(differential_cycles) or differential_cycles <= 0.0:
         return DependencyCostEstimate(
