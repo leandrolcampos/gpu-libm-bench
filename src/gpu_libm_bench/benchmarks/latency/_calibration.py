@@ -39,7 +39,7 @@ _LONG_CHAIN_LENGTH_FOR_PROBES = 2048
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LatencyCalibration:
     unroll_factor: int
-    pass_count: int
+    num_passes: int
     chain_length: int
     batch_size: int
     timer_quantum_ns: float
@@ -47,8 +47,8 @@ class LatencyCalibration:
     fixed_cost_ns: float | None = None
 
     def __post_init__(self) -> None:
-        if self.pass_count <= 0:
-            raise ValueError(f"pass_count must be positive (got {self.pass_count!r})")
+        if self.num_passes <= 0:
+            raise ValueError(f"num_passes must be positive (got {self.num_passes!r})")
         validate_chain_length(
             unroll_factor=self.unroll_factor, chain_length=self.chain_length
         )
@@ -98,7 +98,7 @@ def calibrate_workload(
     if is_fixed_workload(config):
         return LatencyCalibration(
             unroll_factor=chain.unroll_factors[0],
-            pass_count=chain.pass_count,
+            num_passes=chain.num_passes,
             chain_length=chain.min_length,
             batch_size=batch_config.min_size,
             timer_quantum_ns=timer_quantum_ns,
@@ -113,7 +113,7 @@ def calibrate_workload(
     runner.warmup(
         kernels[warmup_unroll],
         calibration_batch[:1],
-        pass_count=chain.pass_count,
+        num_passes=chain.num_passes,
         chain_length=warmup_chain_length,
         launches=config.warmup.initial_launches,
         deadline=deadline,
@@ -174,11 +174,11 @@ def calibrate_workload(
     )
     predicted_pass_ns = float(np.median(fixed_costs_ns + chain_length * valid_steps_ns))
     # Estimate the duration of earlier passes using the final pass duration.
-    batch_size = _select_batch_size(chain.pass_count * predicted_pass_ns, config=config)
+    batch_size = _select_batch_size(chain.num_passes * predicted_pass_ns, config=config)
 
     return LatencyCalibration(
         unroll_factor=selected_unroll,
-        pass_count=chain.pass_count,
+        num_passes=chain.num_passes,
         chain_length=chain_length,
         batch_size=batch_size,
         timer_quantum_ns=timer_quantum_ns,
@@ -237,7 +237,7 @@ def _calibrate_batch_size_only(
     ticks, _ = runner.measure_batch(
         kernels[unroll_factor],
         calibration_batch,
-        pass_count=chain.pass_count,
+        num_passes=chain.num_passes,
         chain_length=chain_length,
         deadline=deadline,
     )
@@ -258,11 +258,11 @@ def _calibrate_batch_size_only(
 
     return LatencyCalibration(
         unroll_factor=unroll_factor,
-        pass_count=chain.pass_count,
+        num_passes=chain.num_passes,
         chain_length=chain_length,
         # Estimate the duration of earlier passes using the final pass duration.
         batch_size=_select_batch_size(
-            chain.pass_count * observed_pass_ns, config=config
+            chain.num_passes * observed_pass_ns, config=config
         ),
         timer_quantum_ns=timer_quantum_ns,
     )
@@ -313,7 +313,7 @@ def _measure_calibration_probes(
         short_ticks, short_clock_hz = runner.measure_batch(
             kernels[unroll_factor],
             calibration_batch,
-            pass_count=chain.pass_count,
+            num_passes=chain.num_passes,
             chain_length=short_chain_length,
             deadline=deadline,
         )
@@ -343,7 +343,7 @@ def _measure_calibration_probes(
         long_ticks, long_clock_hz = runner.measure_batch(
             kernels[unroll_factor],
             calibration_batch,
-            pass_count=chain.pass_count,
+            num_passes=chain.num_passes,
             chain_length=long_chain_length,
             deadline=deadline,
         )
@@ -353,8 +353,9 @@ def _measure_calibration_probes(
         # time from its long-chain time. In time = fixed_cost + length * step,
         # the fixed cost cancels. The variable cost is length * step, where
         # length is the number of calls and step is the time added per call.
-        # Trim both tails to reduce the influence of timing outliers. A calibration
-        # batch with fewer than 10 tuples has no trimming at the default 10% rate.
+        # Trimming 10% from each tail reduces the influence of timing outliers.
+        # With this default, a calibration batch of fewer than 10 tuples
+        # keeps every observation.
         mean_chain_step_ns = compute_trimmed_mean(
             (long_times_ns - short_times_ns) / length_delta
         )
@@ -491,17 +492,17 @@ def _estimate_timing_quantiles(
         long_chain_length - short_chain_length
     )
     valid = np.isfinite(slopes) & (slopes > 0.0)
-    invalid_count = slopes.size - np.count_nonzero(valid)
+    num_invalid_slopes = slopes.size - np.count_nonzero(valid)
     # The lower interpolation rank for Q0.10 must contain a valid slope.
     # Tolerating the first invalid slope therefore requires at least 11 tuples.
-    max_invalid = (slopes.size - 1) // 10
-    if invalid_count > max_invalid:
+    max_invalid_slopes = (slopes.size - 1) // 10
+    if num_invalid_slopes > max_invalid_slopes:
         raise RuntimeError(
             f"latency calibration for domain {domain!r} could not estimate a "
-            f"positive, finite time per call for {invalid_count} of {slopes.size} "
+            f"positive, finite time per call for {num_invalid_slopes} of {slopes.size} "
             f"inputs at unroll factor {unroll_factor}, using chains of "
             f"{short_chain_length} and {long_chain_length} calls. "
-            f"At most {max_invalid} invalid estimates are allowed."
+            f"At most {max_invalid_slopes} invalid estimates are allowed."
         )
 
     # Keep invalid estimates below all valid ones so the quantile ranks still

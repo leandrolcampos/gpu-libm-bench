@@ -32,7 +32,7 @@ from .._throttle import ThrottlePolicy
 from ._observations import DependencyCostDiscount
 from ._runner import KernelRunner
 
-_PASS_COUNT = 2
+_NUM_PASSES = 2
 _SHORT_LENGTH = 16
 _LENGTHS = (8192, 32768, 131072)
 _BATCH_SIZE = 5
@@ -113,8 +113,8 @@ def estimate_dependency_cost(
             )
 
     lengths = _LENGTHS
-    runner.validate_chain_parameters(pass_count=_PASS_COUNT, chain_length=_SHORT_LENGTH)
-    runner.validate_chain_parameters(pass_count=_PASS_COUNT, chain_length=max(lengths))
+    runner.validate_chain_parameters(num_passes=_NUM_PASSES, chain_length=_SHORT_LENGTH)
+    runner.validate_chain_parameters(num_passes=_NUM_PASSES, chain_length=max(lengths))
     device_info = context.device_info
     timer_hz = device_info.timer_info.frequency_hz
     deadline = monotonic() + timeout_s
@@ -128,7 +128,7 @@ def estimate_dependency_cost(
         runner.warmup(
             control_unroll16,
             batch[:1],
-            pass_count=_PASS_COUNT,
+            num_passes=_NUM_PASSES,
             chain_length=_SHORT_LENGTH,
             launches=warmup_launches,
             deadline=deadline,
@@ -138,7 +138,7 @@ def estimate_dependency_cost(
         short_ticks, _ = runner.measure_batch(
             control_unroll16,
             batch,
-            pass_count=_PASS_COUNT,
+            num_passes=_NUM_PASSES,
             chain_length=_SHORT_LENGTH,
             deadline=deadline,
         )
@@ -236,7 +236,7 @@ def _measure_control_cycles(
         ticks, clock_hz = runner.measure_batch(
             kernel,
             batch,
-            pass_count=_PASS_COUNT,
+            num_passes=_NUM_PASSES,
             chain_length=length,
             deadline=deadline,
             require_clock=True,

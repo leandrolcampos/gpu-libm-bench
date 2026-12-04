@@ -59,22 +59,22 @@ pytestmark = [pytest.mark.cuda, pytest.mark.execution]
 def test_throughput_preserves_all_arguments_for_scalar_signatures(
     symbol: str, sources: tuple[NDArray[np.generic], ...], cuda_probe_directory
 ) -> None:
-    pass_count, count = 2, 3
+    num_passes, batch_size = 2, 3
     source_bits = tuple(source.view(f"uint{source.itemsize * 8}") for source in sources)
     # Both probes return their last argument.
     return_bits = source_bits[-1]
     checksum = np.zeros(1, dtype=return_bits.dtype)
-    trace = np.zeros(count * pass_count * len(sources), dtype=np.uint64)
-    calls = np.zeros(1, dtype=np.uint64)
+    trace = np.zeros(batch_size * num_passes * len(sources), dtype=np.uint64)
+    num_observed_calls = np.zeros(1, dtype=np.uint64)
 
     spec = KernelSpec(
         (
-            KernelArgument("pass_count", "uint32", False),
+            KernelArgument("num_passes", "uint32", False),
             KernelArgument("mask", "uint32", False),
             KernelArgument("batch_size", "uint64", False),
             KernelArgument("checksums", checksum.dtype.name, True),
             KernelArgument("observed_inputs", "uint64", True),
-            KernelArgument("observed_count", "uint64", True),
+            KernelArgument("num_observed_calls", "uint64", True),
             *(
                 KernelArgument(f"input_{index}", source.dtype.name, True)
                 for index, source in enumerate(sources)
@@ -94,7 +94,7 @@ def test_throughput_preserves_all_arguments_for_scalar_signatures(
         module = context.load_module(DeviceImage(path, target, "tests", (), None))
         kernel = module.get_kernel(symbol, spec=spec)
 
-        outputs = (checksum, trace, calls)
+        outputs = (checksum, trace, num_observed_calls)
         arrays = outputs + sources
         buffers = tuple(
             context.create_buffer(array.size, dtype=array.dtype) for array in arrays
@@ -104,9 +104,9 @@ def test_throughput_preserves_all_arguments_for_scalar_signatures(
 
         context.launch(
             kernel,
-            np.uint32(pass_count),
+            np.uint32(num_passes),
             np.uint32(0),
-            np.uint64(count),
+            np.uint64(batch_size),
             *buffers,
             config=LaunchConfig(),
         )
@@ -115,6 +115,6 @@ def test_throughput_preserves_all_arguments_for_scalar_signatures(
 
     # The first two inputs run together for both passes, then the tail runs twice.
     expected_inputs = np.column_stack(source_bits)[[0, 1, 0, 1, 2, 2]]
-    assert calls[0] == count * pass_count
+    assert num_observed_calls[0] == batch_size * num_passes
     np.testing.assert_array_equal(trace.reshape(expected_inputs.shape), expected_inputs)
     assert checksum[0] == np.bitwise_xor.reduce(return_bits + return_bits)

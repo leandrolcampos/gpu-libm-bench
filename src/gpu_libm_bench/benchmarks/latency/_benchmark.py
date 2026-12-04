@@ -104,7 +104,7 @@ class LatencyBenchmark:
         batch: inputs.InputBatch,
         *,
         unroll_factor: int,
-        pass_count: int,
+        num_passes: int,
         chain_length: int,
         launches: int,
         deadline: float,
@@ -113,7 +113,7 @@ class LatencyBenchmark:
         self._runner.warmup(
             self._kernels[unroll_factor],
             batch,
-            pass_count=pass_count,
+            num_passes=num_passes,
             chain_length=chain_length,
             launches=launches,
             deadline=deadline,

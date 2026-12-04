@@ -39,19 +39,19 @@ using StorageType = gpu_libm_bench::fputil::FPBits<ReturnType>::StorageType;
 extern "C" ReturnType LIBM_FUNCTION_SYMBOL(ArgType);
 
 extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME, Latency16)(
-    uint32_t PassCount, uint32_t ChainLength, uint64_t BatchSize,
+    uint32_t NumPasses, uint32_t ChainLength, uint64_t BatchSize,
     const StorageType *ZeroMask, uint64_t *ElapsedTicks, StorageType *Output,
     const ArgType *X) {
   gpu_libm_bench::measureLatency<LIBM_FUNCTION_SYMBOL, 16>(
-      PassCount, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output, X);
+      NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output, X);
 }
 
 extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME, Latency64)(
-    uint32_t PassCount, uint32_t ChainLength, uint64_t BatchSize,
+    uint32_t NumPasses, uint32_t ChainLength, uint64_t BatchSize,
     const StorageType *ZeroMask, uint64_t *ElapsedTicks, StorageType *Output,
     const ArgType *X) {
   gpu_libm_bench::measureLatency<LIBM_FUNCTION_SYMBOL, 64>(
-      PassCount, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output, X);
+      NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output, X);
 }
 
 } // namespace gpu_libm_bench::libm::LIBM_FUNCTION_NAME

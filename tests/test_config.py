@@ -98,7 +98,7 @@ def test_latency_metric_config_loads_packaged_defaults(
     assert metric.batch.min_size == 1
     assert metric.batch.max_size == 2048
     assert metric.chain.unroll_factors == [1, 2, 4, 8]
-    assert metric.chain.pass_count == 2
+    assert metric.chain.num_passes == 2
     assert metric.chain.min_length == 64
     assert metric.chain.max_length == 16384
     assert metric.chain.discount_dependency_cost is True

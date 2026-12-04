@@ -127,7 +127,7 @@ PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
       .finalize();
 
   py::class_<DeviceBuffer>(Module, "DeviceBuffer")
-      .def_property_readonly("nbytes", &DeviceBuffer::getByteCount);
+      .def_property_readonly("num_bytes", &DeviceBuffer::getNumBytes);
 
   py::class_<DeviceKernel>(Module, "DeviceKernel")
       .def_property_readonly(
@@ -176,15 +176,15 @@ PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
 
       .def(
           "create_buffer",
-          [](const DeviceContext &Context, py::ssize_t ByteCount) {
-            if (ByteCount < 0)
+          [](const DeviceContext &Context, py::ssize_t NumBytes) {
+            if (NumBytes < 0)
               throw py::value_error(
                   "device buffer byte size must be nonnegative");
 
             return unwrap(
-                Context.createBuffer(static_cast<std::size_t>(ByteCount)));
+                Context.createBuffer(static_cast<std::size_t>(NumBytes)));
           },
-          py::arg("byte_count"))
+          py::arg("num_bytes"))
 
       .def(
           "copy_to_device",
@@ -203,13 +203,13 @@ PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
           [](const DeviceContext &Context, py::handle Destination,
              const DeviceBuffer &Source) {
             auto Array = requireArray(Destination, true);
-            auto ByteCount = Source.getByteCount();
+            auto NumBytes = Source.getNumBytes();
 
-            if (ByteCount > static_cast<std::size_t>(Array.nbytes()))
+            if (NumBytes > static_cast<std::size_t>(Array.nbytes()))
               throw py::value_error(
                   "copy exceeds destination host array capacity");
 
-            unwrap(Context.copyToHost(Array.mutable_data(), Source, ByteCount));
+            unwrap(Context.copyToHost(Array.mutable_data(), Source, NumBytes));
           },
           py::arg("destination"), py::arg("source"))
 

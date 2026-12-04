@@ -35,7 +35,7 @@ from gpu_libm_bench.benchmarks._statistics import (
 
 
 @pytest.mark.parametrize(
-    ("min_count", "max_count", "expected"),
+    ("min_size", "max_size", "expected"),
     [
         (2048, 32768, (2048, 4096, 8192, 16384, 32768)),
         (16, 64, (16, 32, 64)),
@@ -44,17 +44,17 @@ from gpu_libm_bench.benchmarks._statistics import (
     ],
 )
 def test_plan_doubling_stages_builds_expected_schedule(
-    min_count: int, max_count: int, expected: tuple[int, ...]
+    min_size: int, max_size: int, expected: tuple[int, ...]
 ) -> None:
-    assert plan_doubling_stages(min_count, max_count) == expected
+    assert plan_doubling_stages(min_size, max_size) == expected
 
 
-@pytest.mark.parametrize(("min_count", "max_count"), [(1, 16), (0, 8), (32, 16)])
+@pytest.mark.parametrize(("min_size", "max_size"), [(1, 16), (0, 8), (32, 16)])
 def test_plan_doubling_stages_rejects_invalid_bounds(
-    min_count: int, max_count: int
+    min_size: int, max_size: int
 ) -> None:
     with pytest.raises(ValueError):
-        plan_doubling_stages(min_count, max_count)
+        plan_doubling_stages(min_size, max_size)
 
 
 @pytest.mark.parametrize(
@@ -85,15 +85,15 @@ def test_spend_stage_alphas_rejects_invalid_arguments(
         spend_stage_alphas(confidence_level, num_stages)
 
 
-def test_compute_trimmed_mean_ignores_tail_outliers_and_preserves_modes() -> None:
+def test_compute_trimmed_mean_trims_both_tails() -> None:
     # 32 observations: 10 at 10.0, 21 at 20.0, 1 preemption outlier at 500.0.
-    # 10% trim drops 3 lowest (10.0) and 3 highest (20.0, 20.0, 500.0).
+    # Trimming 10% from each tail drops 3 lowest and 3 highest observations.
     values = [10.0] * 10 + [20.0] * 21 + [500.0]
     expected = (7 * 10.0 + 19 * 20.0) / 26
 
     assert compute_trimmed_mean(values) == pytest.approx(expected)
     assert compute_trimmed_mean([10.0, 20.0, 30.0]) == pytest.approx(20.0)
-    assert compute_trimmed_mean(values, trim_fraction=0.0) == pytest.approx(
+    assert compute_trimmed_mean(values, trim_fraction_per_tail=0.0) == pytest.approx(
         mean(values)
     )
 
@@ -106,7 +106,7 @@ def test_trimmed_mean_first_trims_at_ten_samples(size, expected) -> None:
 
 
 @pytest.mark.parametrize(
-    ("values", "trim_fraction"),
+    ("values", "trim_fraction_per_tail"),
     [
         ([], 0.1),
         (np.array([[1.0, 2.0]]), 0.1),
@@ -118,10 +118,10 @@ def test_trimmed_mean_first_trims_at_ten_samples(size, expected) -> None:
     ],
 )
 def test_compute_trimmed_mean_rejects_invalid_arguments(
-    values: list[float] | NDArray[np.float64], trim_fraction: float
+    values: list[float] | NDArray[np.float64], trim_fraction_per_tail: float
 ) -> None:
     with pytest.raises(ValueError):
-        compute_trimmed_mean(values, trim_fraction=trim_fraction)
+        compute_trimmed_mean(values, trim_fraction_per_tail=trim_fraction_per_tail)
 
 
 def test_compute_relative_error_of_mean_uses_two_sided_t_half_width() -> None:
@@ -134,7 +134,7 @@ def test_compute_relative_error_of_mean_uses_two_sided_t_half_width() -> None:
 
 
 @pytest.mark.parametrize(
-    ("sample_mean", "sample_stdev", "count", "alpha"),
+    ("sample_mean", "sample_stdev", "num_observations", "alpha"),
     [
         (10.0, 1.0, 1, 0.05),
         (0.0, 1.0, 16, 0.05),
@@ -146,10 +146,12 @@ def test_compute_relative_error_of_mean_uses_two_sided_t_half_width() -> None:
     ],
 )
 def test_compute_relative_error_of_mean_rejects_invalid_inputs(
-    sample_mean: float, sample_stdev: float, count: int, alpha: float
+    sample_mean: float, sample_stdev: float, num_observations: int, alpha: float
 ) -> None:
     with pytest.raises(ValueError):
-        compute_relative_error_of_mean(sample_mean, sample_stdev, count, alpha=alpha)
+        compute_relative_error_of_mean(
+            sample_mean, sample_stdev, num_observations, alpha=alpha
+        )
 
 
 def test_rotate_latin_square_rotates_cyclically_and_validates_inputs() -> None:

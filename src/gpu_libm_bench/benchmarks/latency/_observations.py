@@ -54,8 +54,8 @@ class LatencyObservations:
 def validate_observation_metadata(
     elapsed_ticks: NDArray[np.uint64],
     *,
-    batch_observation_counts: tuple[int, ...],
-    batch_clock_frequencies_hz: tuple[float | None, ...],
+    num_observations_by_batch: tuple[int, ...],
+    clock_hz_by_batch: tuple[float | None, ...],
     discount: DependencyCostDiscount,
 ) -> None:
     if not isinstance(elapsed_ticks, np.ndarray) or elapsed_ticks.dtype != np.dtype(
@@ -66,32 +66,35 @@ def validate_observation_metadata(
         raise ValueError(
             f"elapsed ticks must be one-dimensional (got shape {elapsed_ticks.shape})"
         )
-    if len(batch_clock_frequencies_hz) != len(batch_observation_counts):
+    if len(clock_hz_by_batch) != len(num_observations_by_batch):
         raise ValueError(
             "each batch must have one clock entry "
-            f"(got {len(batch_clock_frequencies_hz)} for "
-            f"{len(batch_observation_counts)} batches)"
+            f"(got {len(clock_hz_by_batch)} for "
+            f"{len(num_observations_by_batch)} batches)"
         )
     if any(
-        isinstance(count, (bool, np.bool_))
-        or not isinstance(count, (int, np.integer))
-        or count <= 0
-        for count in batch_observation_counts
+        isinstance(num_observations_in_batch, (bool, np.bool_))
+        or not isinstance(num_observations_in_batch, (int, np.integer))
+        or num_observations_in_batch <= 0
+        for num_observations_in_batch in num_observations_by_batch
     ):
         raise ValueError("batch observation counts must be positive integers")
-    total_count = sum(int(count) for count in batch_observation_counts)
-    if total_count != elapsed_ticks.size:
+    num_observations = sum(
+        int(num_observations_in_batch)
+        for num_observations_in_batch in num_observations_by_batch
+    )
+    if num_observations != elapsed_ticks.size:
         raise ValueError(
-            f"batch observation counts sum to {total_count}, but elapsed_ticks "
+            f"batch observation counts sum to {num_observations}, but elapsed_ticks "
             f"has size {elapsed_ticks.size}"
         )
-    for clock in batch_clock_frequencies_hz:
-        if clock is None:
+    for clock_hz in clock_hz_by_batch:
+        if clock_hz is None:
             if discount.is_active:
                 raise ValueError(
                     "active dependency discount requires a clock per batch"
                 )
-        elif not isfinite(clock) or clock <= 0.0:
+        elif not isfinite(clock_hz) or clock_hz <= 0.0:
             raise ValueError("batch clock frequencies must be finite and positive")
 
 
@@ -100,8 +103,8 @@ def compute_latencies(
     *,
     timer_info: "TimerInfo",
     chain_length: int,
-    batch_observation_counts: tuple[int, ...],
-    batch_clock_frequencies_hz: tuple[float | None, ...],
+    num_observations_by_batch: tuple[int, ...],
+    clock_hz_by_batch: tuple[float | None, ...],
     discount: DependencyCostDiscount | None = None,
 ) -> LatencyObservations:
     if chain_length <= 0:
@@ -109,8 +112,8 @@ def compute_latencies(
     discount = DependencyCostDiscount() if discount is None else discount
     validate_observation_metadata(
         elapsed_ticks,
-        batch_observation_counts=batch_observation_counts,
-        batch_clock_frequencies_hz=batch_clock_frequencies_hz,
+        num_observations_by_batch=num_observations_by_batch,
+        clock_hz_by_batch=clock_hz_by_batch,
         discount=discount,
     )
 
@@ -122,9 +125,9 @@ def compute_latencies(
 
     # Approximate dependency cost as additive in cycles per call and use the
     # launch-wide clock as the clock of each observation in that batch.
-    batch_clocks_hz = np.asarray(batch_clock_frequencies_hz, dtype=np.float64)
+    clocks_hz = np.asarray(clock_hz_by_batch, dtype=np.float64)
     dependency_costs_ns = np.repeat(
-        discount.cycles_per_call * 1e9 / batch_clocks_hz, batch_observation_counts
+        discount.cycles_per_call * 1e9 / clocks_hz, num_observations_by_batch
     )
     return LatencyObservations(
         latencies=latencies - dependency_costs_ns,

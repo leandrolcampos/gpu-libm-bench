@@ -56,8 +56,8 @@ def analyze(measurement: "LatencyMeasurement") -> LatencyResult:
         measurement.elapsed_ticks,
         timer_info=measurement.device_info.timer_info,
         chain_length=measurement.calibration.chain_length,
-        batch_observation_counts=measurement.batch_observation_counts,
-        batch_clock_frequencies_hz=measurement.batch_clock_frequencies_hz,
+        num_observations_by_batch=measurement.num_observations_by_batch,
+        clock_hz_by_batch=measurement.clock_hz_by_batch,
         discount=measurement.discount,
     )
     latencies = observations.latencies
@@ -74,15 +74,15 @@ def analyze(measurement: "LatencyMeasurement") -> LatencyResult:
     relative_error_of_mean = compute_relative_error_of_mean(
         sample_mean=sample_mean,
         sample_stdev=sample_stdev,
-        count=num_observations,
+        num_observations=num_observations,
         alpha=measurement.stage_alpha,
     )
 
     mean_clock_hz = None
-    if all(clock is not None for clock in measurement.batch_clock_frequencies_hz):
-        clocks = np.asarray(measurement.batch_clock_frequencies_hz, dtype=np.float64)
+    if all(clock_hz is not None for clock_hz in measurement.clock_hz_by_batch):
+        clocks_hz = np.asarray(measurement.clock_hz_by_batch, dtype=np.float64)
         mean_clock_hz = float(
-            np.average(clocks, weights=measurement.batch_observation_counts)
+            np.average(clocks_hz, weights=measurement.num_observations_by_batch)
         )
 
     return LatencyResult(

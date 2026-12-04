@@ -232,7 +232,7 @@ def _measure_domain(
                         benchmarks[library].warmup(
                             warmup_batch,
                             unroll_factor=calibration.unroll_factor,
-                            pass_count=calibration.pass_count,
+                            num_passes=calibration.num_passes,
                             chain_length=calibration.chain_length,
                             launches=warmup_launches,
                             deadline=deadline,

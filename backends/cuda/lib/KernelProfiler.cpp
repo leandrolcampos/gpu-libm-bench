@@ -70,7 +70,7 @@ struct KernelProfiler::ClockFrequencyResources {
 
   CUcontext Context;
   CUfunction RecordClockCounters = nullptr;
-  int SMCount = 0;
+  int MultiprocessorCount = 0;
   ClockCounterReadings *HostReadings = nullptr;
   CUdeviceptr DeviceStartCounters = 0;
   CUdeviceptr DeviceStopCounters = 0;
@@ -295,7 +295,7 @@ Error KernelProfiler::prepareClockFrequency() {
   if (auto Err = check(cuCtxGetDevice(&Device), "cuCtxGetDevice"))
     return Err;
   if (auto Err = check(cuDeviceGetAttribute(
-                           &Resources->SMCount,
+                           &Resources->MultiprocessorCount,
                            CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, Device),
                        "cuDeviceGetAttribute(MULTIPROCESSOR_COUNT)"))
     return Err;
@@ -348,11 +348,11 @@ Error KernelProfiler::recordClockCounters(CUdeviceptr Destination) {
   CUdeviceptr Recorded = Destination + offsetof(ClockCounters, Recorded);
   void *Arguments[] = {&SteadyCounter, &CycleCounter, &Recorded};
 
-  return check(
-      cuLaunchKernel(CachedClockFrequency->RecordClockCounters,
-                     static_cast<unsigned int>(CachedClockFrequency->SMCount),
-                     1, 1, 1, 1, 1, 0, Stream, Arguments, nullptr),
-      "cuLaunchKernel(recordClockCounters)");
+  return check(cuLaunchKernel(CachedClockFrequency->RecordClockCounters,
+                              static_cast<unsigned int>(
+                                  CachedClockFrequency->MultiprocessorCount),
+                              1, 1, 1, 1, 1, 0, Stream, Arguments, nullptr),
+               "cuLaunchKernel(recordClockCounters)");
 }
 
 Error KernelProfiler::unblock() {

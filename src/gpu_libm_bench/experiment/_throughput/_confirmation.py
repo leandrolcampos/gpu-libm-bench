@@ -91,7 +91,7 @@ def confirm_winner(
         eligible,
         device_info,
         kernels,
-        include_larger_block=metric.pass_count > 1,
+        include_larger_block=metric.num_passes > 1,
         batch_volume_growth_ratio=confirmation.batch_volume_growth_ratio,
         max_waves_per_grid=confirmation.max_waves_per_grid,
     )

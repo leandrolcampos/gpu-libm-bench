@@ -50,8 +50,8 @@ class LatencyMeasurement:
     device_info: DeviceInfo
     calibration: LatencyCalibration
     elapsed_ticks: NDArray[np.uint64]
-    batch_observation_counts: tuple[int, ...]
-    batch_clock_frequencies_hz: tuple[float | None, ...]
+    num_observations_by_batch: tuple[int, ...]
+    clock_hz_by_batch: tuple[float | None, ...]
     stage_alpha: float
     stationarity: LatencyStationarityResult
     discount: DependencyCostDiscount = field(default_factory=DependencyCostDiscount)
@@ -59,8 +59,8 @@ class LatencyMeasurement:
     def __post_init__(self) -> None:
         validate_observation_metadata(
             self.elapsed_ticks,
-            batch_observation_counts=self.batch_observation_counts,
-            batch_clock_frequencies_hz=self.batch_clock_frequencies_hz,
+            num_observations_by_batch=self.num_observations_by_batch,
+            clock_hz_by_batch=self.clock_hz_by_batch,
             discount=self.discount,
         )
         if not isfinite(self.stage_alpha) or not 0.0 < self.stage_alpha < 1.0:
@@ -68,19 +68,23 @@ class LatencyMeasurement:
 
         if self.stationarity.contrasts:
             expected = {
-                variant.name: (variant.pass_count, variant.chain_length)
+                variant.name: (variant.num_passes, variant.chain_length)
                 for variant in stationarity_contrasts(self.calibration)
             }
             for contrast in self.stationarity.contrasts:
-                counts = expected.get(contrast.name)
-                if counts is None:
+                expected_chain_parameters = expected.get(contrast.name)
+                if expected_chain_parameters is None:
                     raise ValueError(
                         f"unknown latency stationarity contrast {contrast.name!r}"
                     )
-                if (contrast.pass_count, contrast.chain_length) != counts:
+                if (
+                    contrast.num_passes,
+                    contrast.chain_length,
+                ) != expected_chain_parameters:
                     raise ValueError(
                         f"stationarity contrast {contrast.name!r} must use "
-                        f"pass_count={counts[0]} and chain_length={counts[1]} "
+                        f"num_passes={expected_chain_parameters[0]} and "
+                        f"chain_length={expected_chain_parameters[1]} "
                         "for this calibration"
                     )
 
@@ -96,7 +100,7 @@ class LatencyMeasurement:
 
     @property
     def num_batches(self) -> int:
-        return len(self.batch_observation_counts)
+        return len(self.num_observations_by_batch)
 
 
 class LatencyCollector:
@@ -112,7 +116,7 @@ class LatencyCollector:
     ) -> None:
         validate_collection_config(config)
         runner.validate_chain_parameters(
-            pass_count=calibration.pass_count, chain_length=calibration.chain_length
+            num_passes=calibration.num_passes, chain_length=calibration.chain_length
         )
         self._runner = runner
         self._kernel = kernel
@@ -132,7 +136,7 @@ class LatencyCollector:
         self._terminal_error: Exception | None = None
 
         self._ticks_by_batch: list[NDArray[np.uint64]] = []
-        self._clocks_by_batch: list[float | None] = []
+        self._clock_hz_by_batch: list[float | None] = []
         self._total_measured = 0
 
     @property
@@ -162,7 +166,7 @@ class LatencyCollector:
                 ticks, clock_hz = self._runner.measure_batch(
                     self._kernel,
                     self._pending_batch,
-                    pass_count=self._calibration.pass_count,
+                    num_passes=self._calibration.num_passes,
                     chain_length=self._calibration.chain_length,
                     deadline=deadline,
                     require_clock=self._discount.is_active,
@@ -187,14 +191,14 @@ class LatencyCollector:
         if not self._finished:
             raise RuntimeError("latency collection has not finished")
 
-        elapsed_ticks, counts = self._stage_prefix()
+        elapsed_ticks, num_observations_by_batch = self._stage_prefix()
         return LatencyMeasurement(
             domain=self._domain,
             device_info=self._runner.device_info,
             calibration=self._calibration,
             elapsed_ticks=elapsed_ticks,
-            batch_observation_counts=counts,
-            batch_clock_frequencies_hz=tuple(self._clocks_by_batch),
+            num_observations_by_batch=num_observations_by_batch,
+            clock_hz_by_batch=tuple(self._clock_hz_by_batch),
             stage_alpha=self._alphas[self._stage_index],
             stationarity=stationarity,
             discount=self._discount,
@@ -202,7 +206,7 @@ class LatencyCollector:
 
     def _record_batch(self, ticks: NDArray[np.uint64], clock_hz: float | None) -> None:
         self._ticks_by_batch.append(ticks)
-        self._clocks_by_batch.append(clock_hz)
+        self._clock_hz_by_batch.append(clock_hz)
         self._total_measured += ticks.size
 
         # A single fixed-size launch can cross more than one stopping stage.
@@ -227,13 +231,13 @@ class LatencyCollector:
         return np.concatenate(batches), tuple(batch.size for batch in batches)
 
     def _compute_relative_error_of_mean(self) -> float:
-        elapsed_ticks, counts = self._stage_prefix()
+        elapsed_ticks, num_observations_by_batch = self._stage_prefix()
         observations = compute_latencies(
             elapsed_ticks,
             timer_info=self._runner.device_info.timer_info,
             chain_length=self._calibration.chain_length,
-            batch_observation_counts=counts,
-            batch_clock_frequencies_hz=tuple(self._clocks_by_batch),
+            num_observations_by_batch=num_observations_by_batch,
+            clock_hz_by_batch=tuple(self._clock_hz_by_batch),
             discount=self._discount,
         )
         latencies = observations.latencies
@@ -247,6 +251,6 @@ class LatencyCollector:
         return compute_relative_error_of_mean(
             sample_mean=sample_mean,
             sample_stdev=float(np.std(latencies, ddof=1)),
-            count=latencies.size,
+            num_observations=latencies.size,
             alpha=self._alphas[self._stage_index],
         )

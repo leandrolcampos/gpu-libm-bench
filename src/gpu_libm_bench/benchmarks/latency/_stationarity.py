@@ -48,7 +48,7 @@ _MAX_ROUNDS = 64
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StationarityVariant:
     name: str
-    pass_count: int
+    num_passes: int
     chain_length: int
 
 
@@ -62,7 +62,7 @@ class LatencyStationarityStatus(StrEnum):
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LatencyContrastResult:
     name: str
-    pass_count: int
+    num_passes: int
     chain_length: int
     bounds: RatioBounds
     drift_bounds: RatioBounds
@@ -115,7 +115,7 @@ class LatencyStationarityChecker:
         self._kernel = kernel
         self._reference = StationarityVariant(
             name="ref",
-            pass_count=calibration.pass_count,
+            num_passes=calibration.num_passes,
             chain_length=calibration.chain_length,
         )
         self._contrasts = stationarity_contrasts(calibration)
@@ -135,7 +135,7 @@ class LatencyStationarityChecker:
             validate_stationarity_config(config)
             for variant in self._variants:
                 runner.validate_chain_parameters(
-                    pass_count=variant.pass_count, chain_length=variant.chain_length
+                    num_passes=variant.num_passes, chain_length=variant.chain_length
                 )
             self._domain = input_generator.domain
             self._batches = input_generator.batches(_BATCH_SIZE)
@@ -186,7 +186,7 @@ class LatencyStationarityChecker:
                     ticks, clock_hz = self._runner.measure_batch(
                         self._kernel,
                         self._pending_batch,
-                        pass_count=variant.pass_count,
+                        num_passes=variant.num_passes,
                         chain_length=variant.chain_length,
                         deadline=deadline,
                         require_clock=self._discount.is_active,
@@ -234,8 +234,8 @@ class LatencyStationarityChecker:
             ticks,
             timer_info=self._runner.device_info.timer_info,
             chain_length=chain_length,
-            batch_observation_counts=(ticks.size,),
-            batch_clock_frequencies_hz=(clock_hz,),
+            num_observations_by_batch=(ticks.size,),
+            clock_hz_by_batch=(clock_hz,),
             discount=self._discount,
         )
         return float(np.mean(observations.latencies))
@@ -258,7 +258,7 @@ class LatencyStationarityChecker:
         contrasts = tuple(
             LatencyContrastResult(
                 name=variant.name,
-                pass_count=variant.pass_count,
+                num_passes=variant.num_passes,
                 chain_length=variant.chain_length,
                 bounds=compute_paired_ratio_bounds(
                     reference=reference,
@@ -312,12 +312,12 @@ def stationarity_contrasts(
     return (
         StationarityVariant(
             name="2x_chain",
-            pass_count=calibration.pass_count,
+            num_passes=calibration.num_passes,
             chain_length=2 * calibration.chain_length,
         ),
         StationarityVariant(
             name="plus_1_pass",
-            pass_count=calibration.pass_count + 1,
+            num_passes=calibration.num_passes + 1,
             chain_length=calibration.chain_length,
         ),
     )

@@ -91,9 +91,9 @@ def search() -> ThroughputSearchConfig:
 # Measurement and analysis
 
 
-@pytest.mark.parametrize("pass_count", (0, 2**32))
-def test_benchmark_rejects_pass_count_outside_positive_uint32_range(
-    throughput_device: tuple[Mock, DeviceKernel, KernelRequest], pass_count: int
+@pytest.mark.parametrize("num_passes", (0, 2**32))
+def test_benchmark_rejects_num_passes_outside_positive_uint32_range(
+    throughput_device: tuple[Mock, DeviceKernel, KernelRequest], num_passes: int
 ) -> None:
     context, kernel, request = throughput_device
     launch = throughput.try_plan_throughput_launch(
@@ -105,9 +105,9 @@ def test_benchmark_rejects_pass_count_outside_positive_uint32_range(
         blocks_in_grid=1,
     )
     assert launch is not None
-    with pytest.raises(ValueError, match="pass_count must"):
+    with pytest.raises(ValueError, match="num_passes must"):
         throughput.ThroughputBenchmark(
-            context, kernel, launch, sample_size=2, pass_count=pass_count, warmup_runs=0
+            context, kernel, launch, sample_size=2, num_passes=num_passes, warmup_runs=0
         )
 
 
@@ -115,7 +115,7 @@ def test_measure_retries_throttled_batches_and_analyze_uses_accepted_gpu_time(
     throughput_device: tuple[Mock, DeviceKernel, KernelRequest],
 ) -> None:
     context, kernel, request = throughput_device
-    pass_count = 64
+    num_passes = 64
     launch = throughput.try_plan_throughput_launch(
         context.device_info,
         kernel,
@@ -130,7 +130,7 @@ def test_measure_retries_throttled_batches_and_analyze_uses_accepted_gpu_time(
         kernel,
         launch,
         sample_size=2,
-        pass_count=pass_count,
+        num_passes=num_passes,
         warmup_runs=1,
         min_clock_ratio=0.75,
     )
@@ -158,15 +158,15 @@ def test_measure_retries_throttled_batches_and_analyze_uses_accepted_gpu_time(
         KernelMetric.CLOCK_FREQUENCY,
     }
     assert context.launch_and_profile.call_args.args[1:3] == (
-        np.uint32(pass_count),
+        np.uint32(num_passes),
         np.uint32(0),
     )
 
     result = throughput.analyze(measurement)
     assert result is not None
-    assert result.aggregate == pytest.approx(2048 * pass_count / (4 * 1e6))
-    assert result.min == pytest.approx(1024 * pass_count / (3 * 1e6))
-    assert result.max == pytest.approx(1024 * pass_count / 1e6)
+    assert result.aggregate == pytest.approx(2048 * num_passes / (4 * 1e6))
+    assert result.min == pytest.approx(1024 * num_passes / (3 * 1e6))
+    assert result.max == pytest.approx(1024 * num_passes / 1e6)
     assert result.stdev == pytest.approx((result.max - result.min) / np.sqrt(2))
 
 
@@ -200,7 +200,7 @@ def test_measure_keeps_partial_sample_and_analyze_rejects_it_on_timeout(
     measurement = benchmark.measure("core", (batch, batch))
 
     assert measurement.timed_out
-    assert measurement.accepted_count == 1
+    assert measurement.num_observations == 1
     assert measurement.attempts[-1].discard_reason == "timeout"
     assert context.launch_and_profile.call_args.kwargs["metrics"] == {
         KernelMetric.DURATION
@@ -279,7 +279,7 @@ def test_try_increase_throughput_batch_caps_growth_at_input_and_checksum_budget(
     )
     assert larger_batch is not None and larger_batch.batch_size > largest.batch_size
     assert larger_batch.config == largest.config
-    assert (larger_batch.batch_size + larger_batch.thread_count) * 4 == 512 << 20
+    assert (larger_batch.batch_size + larger_batch.num_threads) * 4 == 512 << 20
 
 
 # Search planning

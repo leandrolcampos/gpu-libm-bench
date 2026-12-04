@@ -33,7 +33,7 @@ namespace {
 // One thread per probe may access this state. Probes in the same module must
 // run serially because they share it.
 uint64_t *Trace;
-uint32_t CallCount;
+uint32_t NumCalls;
 
 } // namespace
 
@@ -47,7 +47,7 @@ template <typename InputType> static uint64_t asUInt(InputType Input) {
 template <typename FloatType, typename... OtherInputTypes>
 static FloatType observeInputs(FloatType FirstInput,
                                OtherInputTypes... OtherInputs) {
-  const uint64_t Call = CallCount++;
+  const uint64_t Call = NumCalls++;
   uint64_t *Entry = Trace + Call * (1 + sizeof...(OtherInputs));
   *Entry++ = asUInt(FirstInput);
   ((*Entry++ = asUInt(OtherInputs)), ...);
@@ -56,50 +56,50 @@ static FloatType observeInputs(FloatType FirstInput,
 }
 
 template <typename StorageType, typename FloatType, typename... OtherInputTypes>
-static void probeInputs(uint32_t PassCount, uint32_t ChainLength,
+static void probeInputs(uint32_t NumPasses, uint32_t ChainLength,
                         uint64_t BatchSize, const StorageType *ZeroMask,
                         uint64_t *ElapsedTicks, StorageType *Output,
-                        uint64_t *ObservedInputs, uint32_t *ObservedCount,
+                        uint64_t *ObservedInputs, uint32_t *NumObservedCalls,
                         const FloatType *FirstInput,
                         const OtherInputTypes *...OtherInputs) {
   if (gpu::globalThreadId() != 0)
     return;
 
   Trace = ObservedInputs;
-  CallCount = 0;
+  NumCalls = 0;
 
   measureLatency<observeInputs<FloatType, OtherInputTypes...>, 4>(
-      PassCount, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
+      NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
       FirstInput, OtherInputs...);
 
-  ObservedCount[0] = CallCount;
+  NumObservedCalls[0] = NumCalls;
 }
 
 extern "C" __gpu_kernel void
-latencyProbe(uint32_t PassCount, uint32_t ChainLength, uint64_t BatchSize,
+latencyProbe(uint32_t NumPasses, uint32_t ChainLength, uint64_t BatchSize,
              const uint32_t *ZeroMask, uint64_t *ElapsedTicks, uint32_t *Output,
-             uint64_t *ObservedInputs, uint32_t *ObservedCount,
+             uint64_t *ObservedInputs, uint32_t *NumObservedCalls,
              const float *X) {
-  probeInputs(PassCount, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
-              ObservedInputs, ObservedCount, X);
+  probeInputs(NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
+              ObservedInputs, NumObservedCalls, X);
 }
 
 extern "C" __gpu_kernel void
-halfBinaryLatencyProbe(uint32_t PassCount, uint32_t ChainLength,
+halfBinaryLatencyProbe(uint32_t NumPasses, uint32_t ChainLength,
                        uint64_t BatchSize, const uint16_t *ZeroMask,
                        uint64_t *ElapsedTicks, uint16_t *Output,
-                       uint64_t *ObservedInputs, uint32_t *ObservedCount,
+                       uint64_t *ObservedInputs, uint32_t *NumObservedCalls,
                        const _Float16 *X, const _Float16 *Y) {
-  probeInputs(PassCount, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
-              ObservedInputs, ObservedCount, X, Y);
+  probeInputs(NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
+              ObservedInputs, NumObservedCalls, X, Y);
 }
 
 extern "C" __gpu_kernel void
-doubleIntLatencyProbe(uint32_t PassCount, uint32_t ChainLength,
+doubleIntLatencyProbe(uint32_t NumPasses, uint32_t ChainLength,
                       uint64_t BatchSize, const uint64_t *ZeroMask,
                       uint64_t *ElapsedTicks, uint64_t *Output,
-                      uint64_t *ObservedInputs, uint32_t *ObservedCount,
+                      uint64_t *ObservedInputs, uint32_t *NumObservedCalls,
                       const double *X, const int *Exponent) {
-  probeInputs(PassCount, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
-              ObservedInputs, ObservedCount, X, Exponent);
+  probeInputs(NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
+              ObservedInputs, NumObservedCalls, X, Exponent);
 }

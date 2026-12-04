@@ -48,63 +48,63 @@ extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME,
 }
 
 extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME, Latency1)(
-    uint32_t PassCount, uint32_t ChainLength, uint64_t BatchSize,
+    uint32_t NumPasses, uint32_t ChainLength, uint64_t BatchSize,
     const StorageType *ZeroMask, uint64_t *ElapsedTicks, StorageType *Output,
     const ArgType *X) {
   gpu_libm_bench::measureLatency<LIBM_FUNCTION_SYMBOL, 1>(
-      PassCount, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output, X);
+      NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output, X);
 }
 
 extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME, Latency2)(
-    uint32_t PassCount, uint32_t ChainLength, uint64_t BatchSize,
+    uint32_t NumPasses, uint32_t ChainLength, uint64_t BatchSize,
     const StorageType *ZeroMask, uint64_t *ElapsedTicks, StorageType *Output,
     const ArgType *X) {
   gpu_libm_bench::measureLatency<LIBM_FUNCTION_SYMBOL, 2>(
-      PassCount, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output, X);
+      NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output, X);
 }
 
 extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME, Latency4)(
-    uint32_t PassCount, uint32_t ChainLength, uint64_t BatchSize,
+    uint32_t NumPasses, uint32_t ChainLength, uint64_t BatchSize,
     const StorageType *ZeroMask, uint64_t *ElapsedTicks, StorageType *Output,
     const ArgType *X) {
   gpu_libm_bench::measureLatency<LIBM_FUNCTION_SYMBOL, 4>(
-      PassCount, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output, X);
+      NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output, X);
 }
 
 extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME, Latency8)(
-    uint32_t PassCount, uint32_t ChainLength, uint64_t BatchSize,
+    uint32_t NumPasses, uint32_t ChainLength, uint64_t BatchSize,
     const StorageType *ZeroMask, uint64_t *ElapsedTicks, StorageType *Output,
     const ArgType *X) {
   gpu_libm_bench::measureLatency<LIBM_FUNCTION_SYMBOL, 8>(
-      PassCount, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output, X);
+      NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output, X);
 }
 
 extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME, Throughput1)(
-    uint32_t PassCount, uint32_t ZeroMask, uint64_t BatchSize,
+    uint32_t NumPasses, uint32_t ZeroMask, uint64_t BatchSize,
     StorageType *Checksums, const ArgType *X) {
   gpu_libm_bench::measureThroughput<LIBM_FUNCTION_SYMBOL, 1>(
-      PassCount, ZeroMask, BatchSize, Checksums, X);
+      NumPasses, ZeroMask, BatchSize, Checksums, X);
 }
 
 extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME, Throughput2)(
-    uint32_t PassCount, uint32_t ZeroMask, uint64_t BatchSize,
+    uint32_t NumPasses, uint32_t ZeroMask, uint64_t BatchSize,
     StorageType *Checksums, const ArgType *X) {
   gpu_libm_bench::measureThroughput<LIBM_FUNCTION_SYMBOL, 2>(
-      PassCount, ZeroMask, BatchSize, Checksums, X);
+      NumPasses, ZeroMask, BatchSize, Checksums, X);
 }
 
 extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME, Throughput4)(
-    uint32_t PassCount, uint32_t ZeroMask, uint64_t BatchSize,
+    uint32_t NumPasses, uint32_t ZeroMask, uint64_t BatchSize,
     StorageType *Checksums, const ArgType *X) {
   gpu_libm_bench::measureThroughput<LIBM_FUNCTION_SYMBOL, 4>(
-      PassCount, ZeroMask, BatchSize, Checksums, X);
+      NumPasses, ZeroMask, BatchSize, Checksums, X);
 }
 
 extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME, Throughput8)(
-    uint32_t PassCount, uint32_t ZeroMask, uint64_t BatchSize,
+    uint32_t NumPasses, uint32_t ZeroMask, uint64_t BatchSize,
     StorageType *Checksums, const ArgType *X) {
   gpu_libm_bench::measureThroughput<LIBM_FUNCTION_SYMBOL, 8>(
-      PassCount, ZeroMask, BatchSize, Checksums, X);
+      NumPasses, ZeroMask, BatchSize, Checksums, X);
 }
 
 } // namespace gpu_libm_bench::libm::LIBM_FUNCTION_NAME

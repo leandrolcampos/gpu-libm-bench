@@ -44,7 +44,7 @@ from gpu_libm_bench.types import Scalar
 from ._throttle import ThrottlePolicy
 
 _THROUGHPUT_PREFIX_ARGUMENTS = (
-    ("pass_count", False, "uint32"),
+    ("num_passes", False, "uint32"),
     ("mask", False, "uint32"),
     ("batch_size", False, "uint64"),
     ("checksums", True, None),
@@ -60,7 +60,7 @@ class ThroughputPlannedLaunch:
     batch_size: int
 
     @property
-    def thread_count(self) -> int:
+    def num_threads(self) -> int:
         return prod(self.config.grid_dim) * prod(self.config.block_dim)
 
 
@@ -82,7 +82,7 @@ class ThroughputMeasurement:
     domain: str
     attempts: tuple[ThroughputAttempt, ...]
     device_info: DeviceInfo
-    pass_count: int
+    num_passes: int
     launch: ThroughputPlannedLaunch
     sample_size: int
     warmup_runs: int
@@ -91,15 +91,15 @@ class ThroughputMeasurement:
 
     @property
     def evaluations_per_launch(self) -> int:
-        return self.launch.batch_size * self.pass_count
+        return self.launch.batch_size * self.num_passes
 
     @property
-    def accepted_count(self) -> int:
+    def num_observations(self) -> int:
         return sum(attempt.discard_reason is None for attempt in self.attempts)
 
     @property
     def complete(self) -> bool:
-        return not self.timed_out and self.accepted_count == self.sample_size
+        return not self.timed_out and self.num_observations == self.sample_size
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,7 +127,7 @@ class ThroughputBenchmark:
         *,
         sample_size: int,
         timeout_s: float | None = None,
-        pass_count: int = 1,
+        num_passes: int = 1,
         warmup_runs: int,
         min_clock_ratio: float = 0.0,
         initial_delay_s: float = 0.0,
@@ -163,10 +163,10 @@ class ThroughputBenchmark:
         if timeout_s is not None and (not isfinite(timeout_s) or timeout_s <= 0):
             raise ValueError("timeout_s must be finite and positive")
 
-        pass_count = _normalize_integer(pass_count, "pass_count", minimum=1)
-        max_pass_count = np.iinfo(throughput_dtypes["pass_count"]).max
-        if pass_count > max_pass_count:
-            raise ValueError(f"pass_count must be at most {max_pass_count}")
+        num_passes = _normalize_integer(num_passes, "num_passes", minimum=1)
+        max_passes = np.iinfo(throughput_dtypes["num_passes"]).max
+        if num_passes > max_passes:
+            raise ValueError(f"num_passes must be at most {max_passes}")
 
         warmup_runs = _normalize_integer(warmup_runs, "warmup_runs", minimum=0)
         if not isfinite(min_clock_ratio) or min_clock_ratio < 0:
@@ -182,7 +182,7 @@ class ThroughputBenchmark:
 
         self._sample_size = sample_size
         self._timeout_s = timeout_s
-        self._pass_count = throughput_dtypes["pass_count"].type(pass_count)
+        self._num_passes = throughput_dtypes["num_passes"].type(num_passes)
         self._warmup_runs = warmup_runs
         self._min_clock_ratio = min_clock_ratio
         self._initial_delay_s = initial_delay_s
@@ -205,7 +205,7 @@ class ThroughputBenchmark:
         buffers = self._create_buffers()
         throughput_dtypes = self._throughput_dtypes
         arguments: tuple[DeviceBuffer[Any] | Scalar, ...] = (
-            self._pass_count,
+            self._num_passes,
             throughput_dtypes["mask"].type(0),
             throughput_dtypes["batch_size"].type(launch.batch_size),
             buffers.checksums,
@@ -238,7 +238,7 @@ class ThroughputBenchmark:
             domain=domain,
             attempts=tuple(attempts),
             device_info=device_info,
-            pass_count=int(self._pass_count),
+            num_passes=int(self._num_passes),
             launch=launch,
             sample_size=self._sample_size,
             warmup_runs=self._warmup_runs,
@@ -351,7 +351,7 @@ class ThroughputBenchmark:
                 for argument in self._input_arguments
             ),
             checksums=self._context.create_buffer(
-                self._launch.thread_count, dtype=self._throughput_dtypes["checksums"]
+                self._launch.num_threads, dtype=self._throughput_dtypes["checksums"]
             ),
         )
 
@@ -481,11 +481,11 @@ class _LaunchPlanner:
                         device_info.launch_limits.max_grid_dim[0],
                         batch_size // (threads_per_block * self.unroll_factor),
                     )
-                    thread_count = blocks_in_grid * threads_per_block
+                    num_threads = blocks_in_grid * threads_per_block
 
                     if blocks_in_grid == 0:
                         reason = "too few input tuples for a full group per thread"
-                    elif not buffer_budget.fits(batch_size, thread_count):
+                    elif not buffer_budget.fits(batch_size, num_threads):
                         reason = (
                             "input and checksum buffers exceed "
                             f"{buffer_budget.limit_bytes} bytes"
@@ -587,7 +587,9 @@ class _LaunchBufferBudget:
         prefix_length = len(_THROUGHPUT_PREFIX_ARGUMENTS)
         input_arguments = spec.arguments[prefix_length:]
         if not input_arguments:
-            raise ValueError("expected count, checksum, and input arguments")
+            raise ValueError(
+                "throughput kernel must declare at least one input argument"
+            )
         checksums = spec.arguments[prefix_length - 1]
 
         limit_bytes = 128 << 20
@@ -604,10 +606,10 @@ class _LaunchBufferBudget:
             limit_bytes,
         )
 
-    def fits(self, batch_size: int, thread_count: int) -> bool:
+    def fits(self, batch_size: int, num_threads: int) -> bool:
         buffer_bytes = (
             batch_size * self.input_bytes_per_tuple
-            + thread_count * self.checksum_bytes_per_thread
+            + num_threads * self.checksum_bytes_per_thread
         )
         return buffer_bytes <= self.limit_bytes
 
@@ -628,15 +630,15 @@ def try_plan_throughput_launch(
         limits.max_threads_per_block,
         limits.max_block_dim[0],
     )
-    thread_count = threads_per_block * blocks_in_grid
+    num_threads = threads_per_block * blocks_in_grid
 
     if (
         not 1 <= batch_size <= np.iinfo(np.uint64).max
         or not 1 <= threads_per_block <= max_threads_per_block
         or not 1 <= blocks_in_grid <= limits.max_grid_dim[0]
-        or thread_count * _get_unroll_factor(request) > batch_size
+        or num_threads * _get_unroll_factor(request) > batch_size
         or not _LaunchBufferBudget.from_device(kernel.spec, device_info).fits(
-            batch_size, thread_count
+            batch_size, num_threads
         )
     ):
         return None
@@ -670,7 +672,7 @@ def try_increase_throughput_batch(
 
     budget = _LaunchBufferBudget.from_device(kernel.spec, device_info)
     max_batch_size = (
-        budget.limit_bytes - launch.thread_count * budget.checksum_bytes_per_thread
+        budget.limit_bytes - launch.num_threads * budget.checksum_bytes_per_thread
     ) // budget.input_bytes_per_tuple
     available_growth = max_batch_size - launch.batch_size
     if available_growth <= 0:

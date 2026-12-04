@@ -127,7 +127,7 @@ def test_latency_spec_uses_float_storage_for_mask_and_output(
     assert (
         KernelSpec.from_config(function, kind=KernelKind.LATENCY).arguments
         == (
-            KernelArgument("pass_count", "uint32", False),
+            KernelArgument("num_passes", "uint32", False),
             KernelArgument("chain_length", "uint32", False),
             KernelArgument("batch_size", "uint64", False),
             KernelArgument("mask", storage_dtype, True),
@@ -148,7 +148,7 @@ def test_throughput_spec_uses_return_type_for_checksum_storage() -> None:
     )
     function = FunctionConfig("example", signature, domains={})
     assert KernelSpec.from_config(function, kind=KernelKind.THROUGHPUT).arguments == (
-        KernelArgument("pass_count", "uint32", False),
+        KernelArgument("num_passes", "uint32", False),
         KernelArgument("mask", "uint32", False),
         KernelArgument("batch_size", "uint64", False),
         KernelArgument("checksums", "uint64", True),

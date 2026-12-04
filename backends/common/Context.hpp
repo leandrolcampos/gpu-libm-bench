@@ -85,11 +85,11 @@ public:
   Error release();
   bool isReleased() const noexcept { return !DeviceState; }
 
-  Expected<DeviceBuffer> createBuffer(std::size_t ByteCount) const;
+  Expected<DeviceBuffer> createBuffer(std::size_t NumBytes) const;
   Error copyToDevice(DeviceBuffer &Destination, const void *Source,
-                     std::size_t ByteCount) const;
+                     std::size_t NumBytes) const;
   Error copyToHost(void *Destination, const DeviceBuffer &Source,
-                   std::size_t ByteCount) const;
+                   std::size_t NumBytes) const;
 
   Expected<DeviceModule> loadModule(const std::string &Path) const;
 

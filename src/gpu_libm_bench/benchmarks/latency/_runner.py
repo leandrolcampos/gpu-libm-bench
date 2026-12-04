@@ -44,7 +44,7 @@ _SINGLE_THREAD_LAUNCH = LaunchConfig(
 _CHAIN_PARAMETER_DTYPE = np.dtype(np.uint32)
 CHAIN_PARAMETER_MAX = int(np.iinfo(_CHAIN_PARAMETER_DTYPE).max)
 _LATENCY_ARGUMENTS = (
-    ("pass_count", False, _CHAIN_PARAMETER_DTYPE.name),
+    ("num_passes", False, _CHAIN_PARAMETER_DTYPE.name),
     ("chain_length", False, _CHAIN_PARAMETER_DTYPE.name),
     ("batch_size", False, "uint64"),
     ("mask", True, None),
@@ -93,8 +93,8 @@ class KernelRunner:
     def input_arguments(self) -> tuple[KernelArgument, ...]:
         return self._input_arguments
 
-    def validate_chain_parameters(self, *, pass_count: int, chain_length: int) -> None:
-        for name, value in (("pass_count", pass_count), ("chain_length", chain_length)):
+    def validate_chain_parameters(self, *, num_passes: int, chain_length: int) -> None:
+        for name, value in (("num_passes", num_passes), ("chain_length", chain_length)):
             if type(value) is not int or not 1 <= value <= CHAIN_PARAMETER_MAX:
                 raise ValueError(
                     f"{name} must be an integer in [1, {CHAIN_PARAMETER_MAX}] "
@@ -106,7 +106,7 @@ class KernelRunner:
         kernel: DeviceKernel,
         batch: inputs.InputBatch,
         *,
-        pass_count: int,
+        num_passes: int,
         chain_length: int,
         launches: int,
         deadline: float,
@@ -115,13 +115,13 @@ class KernelRunner:
             return
         check_deadline(deadline, batch.domain, detail="during warmup")
 
-        self.validate_chain_parameters(pass_count=pass_count, chain_length=chain_length)
+        self.validate_chain_parameters(num_passes=num_passes, chain_length=chain_length)
         arrays = self._prepare_input_arrays(batch)
         buffers = self._ensure_buffers(batch.size)
         self._copy_inputs(arrays, buffers)
 
         arguments = self._kernel_arguments(
-            pass_count=pass_count,
+            num_passes=num_passes,
             chain_length=chain_length,
             batch_size=batch.size,
             buffers=buffers,
@@ -137,19 +137,19 @@ class KernelRunner:
         kernel: DeviceKernel,
         batch: inputs.InputBatch,
         *,
-        pass_count: int,
+        num_passes: int,
         chain_length: int,
         deadline: float,
         require_clock: bool = False,
     ) -> tuple[NDArray[np.uint64], float | None]:
         check_deadline(deadline, batch.domain)
-        self.validate_chain_parameters(pass_count=pass_count, chain_length=chain_length)
+        self.validate_chain_parameters(num_passes=num_passes, chain_length=chain_length)
         arrays = self._prepare_input_arrays(batch)
         buffers = self._ensure_buffers(batch.size)
         self._copy_inputs(arrays, buffers)
 
         arguments = self._kernel_arguments(
-            pass_count=pass_count,
+            num_passes=num_passes,
             chain_length=chain_length,
             batch_size=batch.size,
             buffers=buffers,
@@ -262,13 +262,13 @@ class KernelRunner:
     def _kernel_arguments(
         self,
         *,
-        pass_count: int,
+        num_passes: int,
         chain_length: int,
         batch_size: int,
         buffers: _LatencyBuffers,
     ) -> tuple[DeviceBuffer[Any] | Scalar, ...]:
         return (
-            np.uint32(pass_count),
+            np.uint32(num_passes),
             np.uint32(chain_length),
             np.uint64(batch_size),
             buffers.mask,

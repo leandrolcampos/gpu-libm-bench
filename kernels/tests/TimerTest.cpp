@@ -26,12 +26,13 @@
 
 using namespace gpu_libm_bench;
 
-extern "C" __gpu_kernel void timerReadings(uint64_t *Readings, uint32_t Count) {
+extern "C" __gpu_kernel void timerReadings(uint64_t *Readings,
+                                           uint32_t NumReadingPairs) {
   if (gpu::globalThreadId() != 0)
     return;
 
 #pragma clang loop unroll(disable)
-  for (uint32_t Index = 0; Index < Count; ++Index) {
+  for (uint32_t Index = 0; Index < NumReadingPairs; ++Index) {
     uint64_t Start = gpu::readSteadyCounter();
     uint64_t Stop = gpu::readSteadyCounter();
 
