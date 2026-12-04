@@ -107,7 +107,7 @@ class InputGenerator(ABC):
         return next(self.batches(batch_size, num_batches=1))
 
     @abstractmethod
-    def spawn(self, count: int) -> tuple["InputGenerator", ...]: ...
+    def spawn(self, num_generators: int) -> tuple["InputGenerator", ...]: ...
 
 
 class RandomGenerator(InputGenerator):
@@ -166,11 +166,11 @@ class RandomGenerator(InputGenerator):
             num_batches = _normalize_positive_integer(num_batches, "num_batches")
         return self._generate_batches(batch_size, num_batches)
 
-    def spawn(self, count: int) -> tuple["RandomGenerator", ...]:
-        count = _normalize_positive_integer(count, "count")
+    def spawn(self, num_generators: int) -> tuple["RandomGenerator", ...]:
+        num_generators = _normalize_positive_integer(num_generators, "num_generators")
         return tuple(
             RandomGenerator(self._distributions, domain=self._domain, rng=child_rng)
-            for child_rng in deepcopy(self._rng).spawn(count)
+            for child_rng in deepcopy(self._rng).spawn(num_generators)
         )
 
     def _generate_batches(

@@ -32,7 +32,7 @@ namespace {
 // One thread per probe may access this state. Probes in the same module must
 // run serially because they share it.
 uint64_t *Trace;
-uint64_t CallCount;
+uint64_t NumCalls;
 uint64_t TraceCapacity;
 
 } // namespace
@@ -46,7 +46,7 @@ template <typename InputType> static uint64_t asUInt(InputType Input) {
 
 template <typename... InputTypes>
 static void observeInputs(InputTypes... Inputs) {
-  const uint64_t Call = CallCount++;
+  const uint64_t Call = NumCalls++;
   if (Call >= TraceCapacity)
     return;
 
@@ -67,32 +67,32 @@ static double observeMixedInputs(long X, unsigned int Y, int Z, double W) {
 template <auto Function, typename StorageType, typename... InputTypes>
 static void probeInputs(uint32_t PassCount, uint32_t ZeroMask,
                         uint64_t BatchSize, StorageType *Checksum,
-                        uint64_t *ObservedInputs, uint64_t *ObservedCount,
+                        uint64_t *ObservedInputs, uint64_t *NumObservedCalls,
                         const InputTypes *...Inputs) {
   Trace = ObservedInputs;
-  CallCount = 0;
+  NumCalls = 0;
   TraceCapacity = BatchSize * PassCount;
 
   measureThroughput<Function, 2>(PassCount, ZeroMask, BatchSize, Checksum,
                                  Inputs...);
 
-  ObservedCount[0] = CallCount;
+  NumObservedCalls[0] = NumCalls;
 }
 
 extern "C" __gpu_kernel void
 halfBinaryThroughputProbe(uint32_t PassCount, uint32_t ZeroMask,
                           uint64_t BatchSize, uint16_t *Checksum,
-                          uint64_t *ObservedInputs, uint64_t *ObservedCount,
+                          uint64_t *ObservedInputs, uint64_t *NumObservedCalls,
                           const _Float16 *X, const _Float16 *Y) {
   probeInputs<observeHalfInputs>(PassCount, ZeroMask, BatchSize, Checksum,
-                                 ObservedInputs, ObservedCount, X, Y);
+                                 ObservedInputs, NumObservedCalls, X, Y);
 }
 
 extern "C" __gpu_kernel void
 mixedThroughputProbe(uint32_t PassCount, uint32_t ZeroMask, uint64_t BatchSize,
                      uint64_t *Checksum, uint64_t *ObservedInputs,
-                     uint64_t *ObservedCount, const long *X,
+                     uint64_t *NumObservedCalls, const long *X,
                      const unsigned int *Y, const int *Z, const double *W) {
   probeInputs<observeMixedInputs>(PassCount, ZeroMask, BatchSize, Checksum,
-                                  ObservedInputs, ObservedCount, X, Y, Z, W);
+                                  ObservedInputs, NumObservedCalls, X, Y, Z, W);
 }

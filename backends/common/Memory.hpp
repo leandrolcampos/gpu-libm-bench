@@ -44,20 +44,20 @@ public:
   DeviceBuffer(DeviceBuffer &&Other) noexcept;
   DeviceBuffer &operator=(DeviceBuffer &&) = delete;
 
-  std::size_t getByteCount() const noexcept { return ByteCount; }
+  std::size_t getNumBytes() const noexcept { return NumBytes; }
 
 private:
   friend class DeviceContext;
 
   static Expected<DeviceBuffer>
   create(std::shared_ptr<detail::DeviceStateTy> DeviceState,
-         std::size_t ByteCount);
+         std::size_t NumBytes);
   DeviceBuffer(std::shared_ptr<detail::DeviceStateTy> DeviceState,
-               std::size_t ByteCount);
+               std::size_t NumBytes);
 
   std::shared_ptr<detail::DeviceStateTy> DeviceState;
   std::uint64_t Pointer;
-  std::size_t ByteCount;
+  std::size_t NumBytes;
 };
 
 } // namespace gpu_libm_bench::GPU_LIBM_BENCH_BACKEND

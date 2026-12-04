@@ -109,11 +109,11 @@ Expected<int> getDeviceCount() {
   if (auto Err = check(Result, "cuInit"))
     return Err;
 
-  int Count = 0;
-  if (auto Err = check(cuDeviceGetCount(&Count), "cuDeviceGetCount"))
+  int NumDevices = 0;
+  if (auto Err = check(cuDeviceGetCount(&NumDevices), "cuDeviceGetCount"))
     return Err;
 
-  return Count;
+  return NumDevices;
 }
 
 static Expected<Dim3>
@@ -137,14 +137,14 @@ Expected<DeviceInfoTy> getDeviceInfo(int DeviceID) {
   if (DeviceID < 0)
     return Error{ErrorKind::InvalidArgument, "device ID must be nonnegative"};
 
-  auto Count = getDeviceCount();
-  if (!Count)
-    return std::move(Count).error();
-  if (DeviceID >= *Count)
+  auto NumDevices = getDeviceCount();
+  if (!NumDevices)
+    return std::move(NumDevices).error();
+  if (DeviceID >= *NumDevices)
     return Error{ErrorKind::InvalidArgument,
                  "device ID " + std::to_string(DeviceID) +
                      " is out of range; available device count is " +
-                     std::to_string(*Count)};
+                     std::to_string(*NumDevices)};
 
   CUdevice Device;
   if (auto Err = check(cuDeviceGet(&Device, DeviceID), "cuDeviceGet"))
@@ -252,22 +252,21 @@ Expected<DeviceInfoTy> getDeviceInfo(int DeviceID) {
 // Resources and memory transfers
 //===----------------------------------------------------------------------===//
 
-Expected<DeviceBuffer>
-DeviceContext::createBuffer(std::size_t ByteCount) const {
+Expected<DeviceBuffer> DeviceContext::createBuffer(std::size_t NumBytes) const {
   if (auto Err = ensureActive())
     return Err;
 
-  return DeviceBuffer::create(DeviceState, ByteCount);
+  return DeviceBuffer::create(DeviceState, NumBytes);
 }
 
 Error DeviceContext::copyToDevice(DeviceBuffer &Destination, const void *Source,
-                                  std::size_t ByteCount) const {
+                                  std::size_t NumBytes) const {
   if (auto Err = validateBuffer(Destination))
     return Err;
-  if (ByteCount > Destination.getByteCount())
+  if (NumBytes > Destination.getNumBytes())
     return Error{ErrorKind::InvalidArgument,
                  "copy exceeds destination device buffer capacity"};
-  if (!ByteCount)
+  if (!NumBytes)
     return Error::success();
   if (!Source)
     return Error{ErrorKind::InvalidArgument, "copy source is null"};
@@ -276,7 +275,7 @@ Error DeviceContext::copyToDevice(DeviceBuffer &Destination, const void *Source,
   if (!Guard)
     return std::move(Guard).error();
 
-  if (auto Err = check(cuMemcpyHtoDAsync(Destination.Pointer, Source, ByteCount,
+  if (auto Err = check(cuMemcpyHtoDAsync(Destination.Pointer, Source, NumBytes,
                                          static_cast<CUstream>(Stream)),
                        "cuMemcpyHtoDAsync"))
     return Err;
@@ -286,13 +285,13 @@ Error DeviceContext::copyToDevice(DeviceBuffer &Destination, const void *Source,
 }
 
 Error DeviceContext::copyToHost(void *Destination, const DeviceBuffer &Source,
-                                std::size_t ByteCount) const {
+                                std::size_t NumBytes) const {
   if (auto Err = validateBuffer(Source))
     return Err;
-  if (ByteCount > Source.getByteCount())
+  if (NumBytes > Source.getNumBytes())
     return Error{ErrorKind::InvalidArgument,
                  "copy exceeds source device buffer capacity"};
-  if (!ByteCount)
+  if (!NumBytes)
     return Error::success();
   if (!Destination)
     return Error{ErrorKind::InvalidArgument, "copy destination is null"};
@@ -301,7 +300,7 @@ Error DeviceContext::copyToHost(void *Destination, const DeviceBuffer &Source,
   if (!Guard)
     return std::move(Guard).error();
 
-  if (auto Err = check(cuMemcpyDtoHAsync(Destination, Source.Pointer, ByteCount,
+  if (auto Err = check(cuMemcpyDtoHAsync(Destination, Source.Pointer, NumBytes,
                                          static_cast<CUstream>(Stream)),
                        "cuMemcpyDtoHAsync"))
     return Err;

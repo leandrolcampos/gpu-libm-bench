@@ -353,8 +353,9 @@ def _measure_calibration_probes(
         # time from its long-chain time. In time = fixed_cost + length * step,
         # the fixed cost cancels. The variable cost is length * step, where
         # length is the number of calls and step is the time added per call.
-        # Trim both tails to reduce the influence of timing outliers. A calibration
-        # batch with fewer than 10 tuples has no trimming at the default 10% rate.
+        # Trimming 10% from each tail reduces the influence of timing outliers.
+        # With this default, a calibration batch of fewer than 10 tuples
+        # keeps every observation.
         mean_chain_step_ns = compute_trimmed_mean(
             (long_times_ns - short_times_ns) / length_delta
         )
@@ -491,17 +492,17 @@ def _estimate_timing_quantiles(
         long_chain_length - short_chain_length
     )
     valid = np.isfinite(slopes) & (slopes > 0.0)
-    invalid_count = slopes.size - np.count_nonzero(valid)
+    num_invalid_slopes = slopes.size - np.count_nonzero(valid)
     # The lower interpolation rank for Q0.10 must contain a valid slope.
     # Tolerating the first invalid slope therefore requires at least 11 tuples.
-    max_invalid = (slopes.size - 1) // 10
-    if invalid_count > max_invalid:
+    max_invalid_slopes = (slopes.size - 1) // 10
+    if num_invalid_slopes > max_invalid_slopes:
         raise RuntimeError(
             f"latency calibration for domain {domain!r} could not estimate a "
-            f"positive, finite time per call for {invalid_count} of {slopes.size} "
+            f"positive, finite time per call for {num_invalid_slopes} of {slopes.size} "
             f"inputs at unroll factor {unroll_factor}, using chains of "
             f"{short_chain_length} and {long_chain_length} calls. "
-            f"At most {max_invalid} invalid estimates are allowed."
+            f"At most {max_invalid_slopes} invalid estimates are allowed."
         )
 
     # Keep invalid estimates below all valid ones so the quantile ranks still

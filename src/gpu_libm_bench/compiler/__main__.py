@@ -319,12 +319,12 @@ def _get_device_info(
         return None
 
     try:
-        count = DeviceContext.device_count(backend=backend.name)
+        num_devices = DeviceContext.device_count(backend=backend.name)
     except BackendModuleNotFoundError:
         build_backend(backend.name, backend_sdk=backend_sdk)
-        count = DeviceContext.device_count(backend=backend.name)
+        num_devices = DeviceContext.device_count(backend=backend.name)
 
-    if count == 0:
+    if num_devices == 0:
         raise TargetUnavailableError(
             f"cannot infer an architecture for {backend.name}: "
             "no devices found; set backend.architecture"

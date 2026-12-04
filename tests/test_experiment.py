@@ -114,8 +114,8 @@ def experiment_result(config: ExperimentConfig) -> ExperimentResult:
             timer_quantum_ns=32.0,
         ),
         elapsed_ticks=np.full(8, 64, dtype=np.uint64),
-        batch_observation_counts=(8,),
-        batch_clock_frequencies_hz=(2e9,),
+        num_observations_by_batch=(8,),
+        clock_hz_by_batch=(2e9,),
         stage_alpha=0.05,
         stationarity=latency.LatencyStationarityResult(
             latency.LatencyStationarityStatus.DISABLED, 0
@@ -981,10 +981,10 @@ def test_run_measures_each_library_with_the_same_domain_inputs(
         expected_tost = stationarity_gen.batch(16 * 8).inputs["x"]
         expected_warmup = calibration_gen.batch(1).inputs["x"]
         for library_result, benchmark in zip(result.results, benchmarks, strict=True):
-            count = library_result[domain].num_observations
-            assert count == 128
+            num_observations = library_result[domain].num_observations
+            assert num_observations == 128
             np.testing.assert_array_equal(
-                _collected_inputs(benchmark, domain)[:count], expected_inputs
+                _collected_inputs(benchmark, domain)[:num_observations], expected_inputs
             )
             stationarity_batches = [
                 batch.inputs["x"]
@@ -1351,7 +1351,7 @@ def test_throughput_selects_a_complete_search_winner_and_confirms_its_rate(
             == result.search_winner.measurement.launch
         )
         assert result.reported_result.aggregate == pytest.approx(101.0)
-        assert result.reported_result.measurement.accepted_count == 2 * repetitions
+        assert result.reported_result.measurement.num_observations == 2 * repetitions
         if custom_confirmation:
             batch_contrast, grid_contrast, *_ = confirmation.contrasts
             assert batch_contrast.launch is not None
@@ -1386,7 +1386,7 @@ def test_throughput_selects_a_complete_search_winner_and_confirms_its_rate(
 
         output = captured.get()
         assert "Aggregate" in output
-        assert "Launches" in output
+        assert "Accepted launches" in output
         assert "2 × 3" in output
         assert "Candidates" in output
         assert "Local stability" not in output

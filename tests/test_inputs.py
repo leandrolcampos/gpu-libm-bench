@@ -238,10 +238,10 @@ def test_batch_iterators_are_lazy_and_independent() -> None:
 
 
 @pytest.mark.parametrize(
-    ("count", "error"), [(0, ValueError), (True, TypeError), (1.5, TypeError)]
+    ("num_generators", "error"), [(0, ValueError), (True, TypeError), (1.5, TypeError)]
 )
-def test_spawn_rejects_invalid_count(
-    count: int | float, error: type[Exception]
+def test_spawn_rejects_invalid_num_generators(
+    num_generators: int | float, error: type[Exception]
 ) -> None:
     generator = inputs.InputGenerator.from_config(
         GENERATOR_CONFIG,
@@ -250,8 +250,8 @@ def test_spawn_rejects_invalid_count(
         rng=np.random.default_rng(42),
     )
 
-    with pytest.raises(error, match="count"):
-        generator.spawn(count)  # type: ignore[arg-type]
+    with pytest.raises(error, match="num_generators"):
+        generator.spawn(num_generators)  # type: ignore[arg-type]
 
 
 def test_spawn_is_pure_idempotent_and_produces_independent_streams() -> None:

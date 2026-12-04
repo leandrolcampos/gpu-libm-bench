@@ -24,13 +24,13 @@
 namespace gpu_libm_bench::cuda {
 
 DeviceBuffer::DeviceBuffer(std::shared_ptr<detail::DeviceStateTy> DeviceState,
-                           std::size_t ByteCount)
-    : DeviceState(std::move(DeviceState)), Pointer(0), ByteCount(ByteCount) {}
+                           std::size_t NumBytes)
+    : DeviceState(std::move(DeviceState)), Pointer(0), NumBytes(NumBytes) {}
 
 DeviceBuffer::DeviceBuffer(DeviceBuffer &&Other) noexcept
     : DeviceState(std::move(Other.DeviceState)),
       Pointer(std::exchange(Other.Pointer, 0)),
-      ByteCount(std::exchange(Other.ByteCount, 0)) {}
+      NumBytes(std::exchange(Other.NumBytes, 0)) {}
 
 DeviceBuffer::~DeviceBuffer() noexcept {
   if (!Pointer)
@@ -47,16 +47,16 @@ DeviceBuffer::~DeviceBuffer() noexcept {
 
 Expected<DeviceBuffer>
 DeviceBuffer::create(std::shared_ptr<detail::DeviceStateTy> DeviceState,
-                     std::size_t ByteCount) {
-  DeviceBuffer Buffer(std::move(DeviceState), ByteCount);
+                     std::size_t NumBytes) {
+  DeviceBuffer Buffer(std::move(DeviceState), NumBytes);
   auto Guard =
       detail::CurrentContextGuard::create(Buffer.DeviceState->getContext());
   if (!Guard)
     return std::move(Guard).error();
 
   CUdeviceptr Pointer = 0;
-  if (ByteCount) {
-    if (auto Err = check(cuMemAlloc(&Pointer, ByteCount), "cuMemAlloc"))
+  if (NumBytes) {
+    if (auto Err = check(cuMemAlloc(&Pointer, NumBytes), "cuMemAlloc"))
       return Err;
   }
 

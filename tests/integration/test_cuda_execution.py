@@ -284,9 +284,9 @@ def test_launch_observes_the_latest_host_copy(
 def test_evaluation_writes_only_the_requested_output_range(
     context: DeviceContext, image: DeviceImage, spec: KernelSpec, config: LaunchConfig
 ) -> None:
-    count = prod(config.grid_dim) * prod(config.block_dim) - 7
-    source = np.linspace(-2, 2, count, dtype=np.float32)
-    destination = np.full(count + 11, np.nan, dtype=np.float32)
+    batch_size = prod(config.grid_dim) * prod(config.block_dim) - 7
+    source = np.linspace(-2, 2, batch_size, dtype=np.float32)
+    destination = np.full(batch_size + 11, np.nan, dtype=np.float32)
 
     x = context.create_buffer(source.size, dtype=source.dtype)
     y = context.create_buffer(destination.size, dtype=destination.dtype)
@@ -294,11 +294,11 @@ def test_evaluation_writes_only_the_requested_output_range(
     context.copy_to_device(y, destination)
 
     kernel = load_kernel(context, image, spec)
-    context.launch(kernel, np.uint64(count), y, x, config=config)
+    context.launch(kernel, np.uint64(batch_size), y, x, config=config)
     context.copy_to_host(destination, y)
 
-    np.testing.assert_allclose(destination[:count], np.exp(source), rtol=4e-7)
-    assert np.isnan(destination[count:]).all()
+    np.testing.assert_allclose(destination[:batch_size], np.exp(source), rtol=4e-7)
+    assert np.isnan(destination[batch_size:]).all()
 
 
 @pytest.mark.parametrize("unroll_factor", (1, 2, 4, 8))
@@ -307,8 +307,8 @@ def test_expf_throughput_checksums_include_all_passes_and_tail_inputs(
 ) -> None:
     config = LaunchConfig(grid_dim=(2, 2, 1), block_dim=(8, 2, 1))
     stride = prod(config.grid_dim) * prod(config.block_dim)
-    counts = (stride - 3, (2 * unroll_factor + 1) * stride + 5)
-    source = np.linspace(-3, 5, counts[-1], dtype=np.float32)
+    batch_sizes = (stride - 3, (2 * unroll_factor + 1) * stride + 5)
+    source = np.linspace(-3, 5, batch_sizes[-1], dtype=np.float32)
     values = np.empty_like(source)
     checksums = np.empty(stride, dtype=np.uint32)
     x = context.create_buffer(source.size, dtype=source.dtype)
@@ -337,19 +337,19 @@ def test_expf_throughput_checksums_include_all_passes_and_tail_inputs(
     bits = values.view(np.uint32)
     for pass_count in (1, 64):
         repeated_bits = bits * np.uint32(pass_count)
-        for count in counts:
+        for batch_size in batch_sizes:
             context.launch(
                 kernel,
                 np.uint32(pass_count),
                 np.uint32(0),
-                np.uint64(count),
+                np.uint64(batch_size),
                 output,
                 x,
                 config=config,
             )
             context.copy_to_host(checksums, output)
             expected = [
-                np.bitwise_xor.reduce(repeated_bits[thread:count:stride])
+                np.bitwise_xor.reduce(repeated_bits[thread:batch_size:stride])
                 for thread in range(stride)
             ]
             np.testing.assert_array_equal(checksums, expected)
@@ -431,8 +431,8 @@ def test_native_execution_accepts_keyword_arguments(
     native = context._native
     source = np.array([-1, 0, 1], dtype=np.float32)
     destination = np.empty_like(source)
-    x = native.create_buffer(byte_count=source.nbytes)
-    y = native.create_buffer(byte_count=destination.nbytes)
+    x = native.create_buffer(num_bytes=source.nbytes)
+    y = native.create_buffer(num_bytes=destination.nbytes)
 
     native.copy_to_device(destination=x, source=source)
 

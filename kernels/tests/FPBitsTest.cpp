@@ -24,8 +24,8 @@
 
 using namespace gpu_libm_bench;
 
-template <typename FloatType, typename UIntType, unsigned Count>
-constexpr bool checkFPBits(const UIntType (&Patterns)[Count]) {
+template <typename FloatType, typename UIntType, unsigned NumPatterns>
+constexpr bool checkFPBits(const UIntType (&Patterns)[NumPatterns]) {
   using FPBits = fputil::FPBits<FloatType>;
 
   static_assert(__is_same(typename FPBits::StorageType, UIntType));

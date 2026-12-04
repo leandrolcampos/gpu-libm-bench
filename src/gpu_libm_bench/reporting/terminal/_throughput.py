@@ -36,7 +36,7 @@ def build_report(experiment: ExperimentResult) -> Group:
             _format_row(
                 library.image_build_info.image.library,
                 library[domain],
-                candidate_count=len(library.plan.candidates),
+                num_candidates=len(library.plan.candidates),
             )
             for library in libraries
         )
@@ -49,7 +49,7 @@ def build_report(experiment: ExperimentResult) -> Group:
             "StDev",
             "Min",
             "Max",
-            "Launches",
+            "Accepted launches",
             "Candidates",
         ),
         rows,
@@ -58,7 +58,7 @@ def build_report(experiment: ExperimentResult) -> Group:
 
 
 def _format_row(
-    library: str, result: ThroughputDomainResult, *, candidate_count: int
+    library: str, result: ThroughputDomainResult, *, num_candidates: int
 ) -> tuple[str, ...]:
     completed = sum(measurement.complete for measurement in result.search_measurements)
     confirmation = result.confirmation
@@ -70,11 +70,11 @@ def _format_row(
             format_number(reported.stdev),
             format_number(reported.min),
             format_number(reported.max),
-            f"{measurements[0].accepted_count} × {len(measurements)}",
+            f"{measurements[0].num_observations} × {len(measurements)}",
         )
     else:
         statistics = ("N/A",) * 5
-    return library, *statistics, f"{completed}/{candidate_count}"
+    return library, *statistics, f"{completed}/{num_candidates}"
 
 
 def build_details(
@@ -172,8 +172,8 @@ def _domain_details(
         for attempt in measurement.attempts
         if attempt.discard_reason is not None
     )
-    discard_counts = ", ".join(
-        f"{reason}: {count}" for reason, count in discards.items()
+    discard_summary = ", ".join(
+        f"{reason}: {num_discards}" for reason, num_discards in discards.items()
     )
     clock = (
         f"{measurement.min_clock_frequency_hz:,.0f} Hz"
@@ -193,7 +193,7 @@ def _domain_details(
             f"Static shared memory per block: {kernel.static_shared_memory_bytes} B\n"
             f"Local memory per thread: {kernel.local_memory_bytes_per_thread} B\n"
             f"Clock threshold: {clock}\n"
-            f"Discarded attempts: {discard_counts or '0'}"
+            f"Discarded attempts: {discard_summary or '0'}"
         )
     )
     return details

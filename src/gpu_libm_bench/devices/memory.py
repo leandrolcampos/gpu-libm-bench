@@ -41,11 +41,11 @@ class DeviceBuffer(Generic[T]):  # noqa: UP046 -- Keep the scalar type invariant
 
     @property
     def size(self) -> int:
-        return self.nbytes // self.dtype.itemsize
+        return self.num_bytes // self.dtype.itemsize
 
     @property
-    def nbytes(self) -> int:
-        return self._native.nbytes
+    def num_bytes(self) -> int:
+        return self._native.num_bytes
 
 
 def _buffer_dtype(dtype: DTypeLike) -> np.dtype[Scalar]:

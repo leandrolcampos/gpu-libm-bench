@@ -234,8 +234,8 @@ class LatencyStationarityChecker:
             ticks,
             timer_info=self._runner.device_info.timer_info,
             chain_length=chain_length,
-            batch_observation_counts=(ticks.size,),
-            batch_clock_frequencies_hz=(clock_hz,),
+            num_observations_by_batch=(ticks.size,),
+            clock_hz_by_batch=(clock_hz,),
             discount=self._discount,
         )
         return float(np.mean(observations.latencies))

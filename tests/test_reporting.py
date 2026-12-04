@@ -143,8 +143,8 @@ def experiment() -> ExperimentResult:
                 timer_quantum_ns=32.0,
             ),
             elapsed_ticks=np.full(2, 987654321, dtype=np.uint64),
-            batch_observation_counts=(2,),
-            batch_clock_frequencies_hz=(2e9,),
+            num_observations_by_batch=(2,),
+            clock_hz_by_batch=(2e9,),
             stage_alpha=0.05,
             stationarity=LatencyStationarityResult(
                 LatencyStationarityStatus.DISABLED, 0

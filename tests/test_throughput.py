@@ -200,7 +200,7 @@ def test_measure_keeps_partial_sample_and_analyze_rejects_it_on_timeout(
     measurement = benchmark.measure("core", (batch, batch))
 
     assert measurement.timed_out
-    assert measurement.accepted_count == 1
+    assert measurement.num_observations == 1
     assert measurement.attempts[-1].discard_reason == "timeout"
     assert context.launch_and_profile.call_args.kwargs["metrics"] == {
         KernelMetric.DURATION
@@ -279,7 +279,7 @@ def test_try_increase_throughput_batch_caps_growth_at_input_and_checksum_budget(
     )
     assert larger_batch is not None and larger_batch.batch_size > largest.batch_size
     assert larger_batch.config == largest.config
-    assert (larger_batch.batch_size + larger_batch.thread_count) * 4 == 512 << 20
+    assert (larger_batch.batch_size + larger_batch.num_threads) * 4 == 512 << 20
 
 
 # Search planning

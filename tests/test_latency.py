@@ -261,7 +261,7 @@ def test_dependency_cost_discount_rejects_invalid_values(
 
 
 @pytest.mark.parametrize(
-    ("ticks", "counts", "clocks", "discount", "message"),
+    ("ticks", "num_observations_by_batch", "clock_hz_by_batch", "discount", "message"),
     [
         ([[100]], (1,), (2e9,), DependencyCostDiscount(), "one-dimensional"),
         ([100], (1,), (2e9, 2e9), DependencyCostDiscount(), "one clock entry"),
@@ -282,7 +282,7 @@ def test_dependency_cost_discount_rejects_invalid_values(
     ],
 )
 def test_measurement_and_converter_reject_invalid_metadata(
-    ticks, counts, clocks, discount, message
+    ticks, num_observations_by_batch, clock_hz_by_batch, discount, message
 ) -> None:
     device = _device_info()
     elapsed_ticks = np.array(ticks, dtype=np.uint64)
@@ -298,8 +298,8 @@ def test_measurement_and_converter_reject_invalid_metadata(
                 timer_quantum_ns=32.0,
             ),
             elapsed_ticks=elapsed_ticks,
-            batch_observation_counts=counts,
-            batch_clock_frequencies_hz=clocks,
+            num_observations_by_batch=num_observations_by_batch,
+            clock_hz_by_batch=clock_hz_by_batch,
             stage_alpha=0.05,
             stationarity=latency.LatencyStationarityResult(
                 latency.LatencyStationarityStatus.DISABLED, 0
@@ -311,8 +311,8 @@ def test_measurement_and_converter_reject_invalid_metadata(
             elapsed_ticks,
             timer_info=device.timer_info,
             chain_length=64,
-            batch_observation_counts=counts,
-            batch_clock_frequencies_hz=clocks,
+            num_observations_by_batch=num_observations_by_batch,
+            clock_hz_by_batch=clock_hz_by_batch,
             discount=discount,
         )
 
@@ -334,8 +334,8 @@ def test_latency_measurement_keeps_immutable_tick_snapshot(read_only) -> None:
             timer_quantum_ns=32.0,
         ),
         elapsed_ticks=source,
-        batch_observation_counts=(2,),
-        batch_clock_frequencies_hz=(None,),
+        num_observations_by_batch=(2,),
+        clock_hz_by_batch=(None,),
         stage_alpha=0.05,
         stationarity=latency.LatencyStationarityResult(
             latency.LatencyStationarityStatus.DISABLED, 0
@@ -356,8 +356,8 @@ def test_compute_latencies_rejects_zero_chain_length() -> None:
             np.array([100, 100], dtype=np.uint64),
             timer_info=_device_info().timer_info,
             chain_length=0,
-            batch_observation_counts=(2,),
-            batch_clock_frequencies_hz=(None,),
+            num_observations_by_batch=(2,),
+            clock_hz_by_batch=(None,),
         )
 
 
@@ -366,8 +366,8 @@ def test_compute_latencies_defaults_to_raw_latencies() -> None:
         np.array([640, 768], dtype=np.uint64),
         timer_info=_device_info().timer_info,
         chain_length=64,
-        batch_observation_counts=(2,),
-        batch_clock_frequencies_hz=(None,),
+        num_observations_by_batch=(2,),
+        clock_hz_by_batch=(None,),
     )
 
     np.testing.assert_array_equal(observations.latencies, [10.0, 12.0])
@@ -943,16 +943,16 @@ def test_calibrate_workload_probe_long_length_is_order_independent(
 
 
 @pytest.mark.parametrize(
-    ("batch_size", "invalid_count", "expected_step"),
+    ("batch_size", "num_invalid_slopes", "expected_step"),
     [(1, 0, 1.0), (10, 1, None), (11, 1, 6.0), (32, 3, 16.5), (32, 4, None)],
 )
 def test_calibrate_workload_preserves_slope_ranks(
-    batch_size: int, invalid_count: int, expected_step: float | None
+    batch_size: int, num_invalid_slopes: int, expected_step: float | None
 ) -> None:
     def on_launch(_name, _pass_count, chain_length, launch_size, _inputs, _profile):
         ticks = np.arange(1, launch_size + 1, dtype=np.uint64) * chain_length
         if chain_length > 64:
-            ticks[:invalid_count] = 64
+            ticks[:num_invalid_slopes] = 64
         return ticks, 2e9
 
     metric = _metric_config()
@@ -968,7 +968,7 @@ def test_calibrate_workload_preserves_slope_ranks(
     if expected_step is None:
         with pytest.raises(
             RuntimeError,
-            match=rf"{invalid_count} of {batch_size} inputs.*"
+            match=rf"{num_invalid_slopes} of {batch_size} inputs.*"
             rf"At most {(batch_size - 1) // 10} invalid estimates",
         ):
             benchmark.calibrate_workload(
@@ -1003,7 +1003,7 @@ def test_calibrate_workload_rejects_empty_batch_before_launch() -> None:
 
 
 @pytest.mark.parametrize("warmup", [False, True])
-def test_runner_validates_launch_counts_before_allocating(warmup: bool) -> None:
+def test_runner_validates_chain_parameters_before_allocating(warmup: bool) -> None:
     context = _FakeContext(lambda *_: (np.array([100], dtype=np.uint64), 2e9))
     spec = _latency_spec()
     runner = latency._runner.KernelRunner(context, spec)  # type: ignore[arg-type]
@@ -1525,13 +1525,13 @@ def test_stationarity_checker_detects_drift_and_uses_latin_square_order() -> Non
 def test_stationarity_continues_when_a_contrast_is_near_the_margin(
     log_ratio_mean: float,
 ) -> None:
-    launch_count = 0
+    num_launches = 0
     spread = 0.0045 * sqrt(15)
 
     def on_launch(_name, _pass_count, chain_length, batch_size, _inputs, _profile):
-        nonlocal launch_count
-        round_index = launch_count // 3
-        launch_count += 1
+        nonlocal num_launches
+        round_index = num_launches // 3
+        num_launches += 1
         log_ratio = log_ratio_mean + (-spread if round_index < 8 else spread)
         ratio = exp(log_ratio) if chain_length == 128 else 1.0
         ticks = round(chain_length * 1_000_000 * ratio)
@@ -1555,7 +1555,7 @@ def test_stationarity_continues_when_a_contrast_is_near_the_margin(
 
     for _ in range(16):
         checker.measure_next_round(deadline=monotonic() + 60.0)
-    assert launch_count == 48
+    assert num_launches == 48
     assert not checker.is_finished
 
 
@@ -1703,8 +1703,8 @@ def test_latency_measurement_rejects_invalid_stage_alpha(stage_alpha: float) -> 
                 timer_quantum_ns=32.0,
             ),
             elapsed_ticks=np.array([640, 768], dtype=np.uint64),
-            batch_observation_counts=(2,),
-            batch_clock_frequencies_hz=(None,),
+            num_observations_by_batch=(2,),
+            clock_hz_by_batch=(None,),
             stage_alpha=stage_alpha,
             stationarity=latency.LatencyStationarityResult(
                 latency.LatencyStationarityStatus.DISABLED, 0
@@ -1751,8 +1751,8 @@ def test_latency_measurement_rejects_incompatible_contrasts(
                 timer_quantum_ns=32.0,
             ),
             elapsed_ticks=np.array([640, 768], dtype=np.uint64),
-            batch_observation_counts=(2,),
-            batch_clock_frequencies_hz=(None,),
+            num_observations_by_batch=(2,),
+            clock_hz_by_batch=(None,),
             stage_alpha=0.05,
             stationarity=stationarity,
         )
@@ -2013,7 +2013,7 @@ def test_latency_stream_retries_same_batch_after_measurement_timeout(phase):
         assert case.is_finished
         measurement = read_result()
         assert measurement.num_observations == 16
-        assert measurement.batch_observation_counts == (8, 8)
+        assert measurement.num_observations_by_batch == (8, 8)
         assert [batch is first for batch, *_ in attempts] == [True, True, False]
         assert attempts[-1][0] is second
         assert [deadline for *_, deadline in attempts] == [1.0, 2.0, 3.0]
@@ -2055,14 +2055,14 @@ def test_latency_stream_remains_failed_after_stage_evaluation_error(phase, monke
     with pytest.raises(TimeoutError, match="evaluation failed"):
         advance(deadline=1.0)
     assert runner.measure_batch.call_count == (6 if phase == "check" else 1)
-    count_after_failure = runner.measure_batch.call_count
+    num_calls_after_failure = runner.measure_batch.call_count
 
     assert not case.is_finished
     for action in (lambda: advance(deadline=2.0), read_result):
         with pytest.raises(RuntimeError, match="failed") as failure:
             action()
         assert failure.value.__cause__ is failed_evaluation
-    assert runner.measure_batch.call_count == count_after_failure
+    assert runner.measure_batch.call_count == num_calls_after_failure
 
 
 @pytest.mark.parametrize(
@@ -2188,7 +2188,7 @@ def test_collector_can_stop_at_second_stage_within_one_launch() -> None:
 
     assert [batch_size for _, _, _, batch_size in context.launches] == [20]
     assert measurement.num_observations == 8
-    assert measurement.batch_observation_counts == (8,)
+    assert measurement.num_observations_by_batch == (8,)
     np.testing.assert_array_equal(measurement.elapsed_ticks, [512, 768] * 4)
 
 
@@ -2583,8 +2583,8 @@ def test_analyze_applies_dependency_cost_discount_and_computes_statistics() -> N
         device_info=device,
         calibration=calibration,
         elapsed_ticks=np.array([1000, 1100, 1200, 1300], dtype=np.uint64),
-        batch_observation_counts=(3, 1),
-        batch_clock_frequencies_hz=(2e9, 4e9),
+        num_observations_by_batch=(3, 1),
+        clock_hz_by_batch=(2e9, 4e9),
         stage_alpha=0.025,
         stationarity=latency.LatencyStationarityResult(
             status=latency.LatencyStationarityStatus.DISABLED,
@@ -2619,8 +2619,8 @@ def test_analyze_rejects_a_single_observation() -> None:
             timer_quantum_ns=32.0,
         ),
         elapsed_ticks=np.array([640], dtype=np.uint64),
-        batch_observation_counts=(1,),
-        batch_clock_frequencies_hz=(None,),
+        num_observations_by_batch=(1,),
+        clock_hz_by_batch=(None,),
         stage_alpha=0.05,
         stationarity=latency.LatencyStationarityResult(
             status=latency.LatencyStationarityStatus.DISABLED, num_rounds=0
@@ -2643,8 +2643,8 @@ def test_analyze_reports_context_on_nonpositive_discounted_mean() -> None:
             timer_quantum_ns=32.0,
         ),
         elapsed_ticks=np.array([128, 128], dtype=np.uint64),
-        batch_observation_counts=(2,),
-        batch_clock_frequencies_hz=(2e9,),
+        num_observations_by_batch=(2,),
+        clock_hz_by_batch=(2e9,),
         stage_alpha=0.05,
         stationarity=latency.LatencyStationarityResult(
             status=latency.LatencyStationarityStatus.DISABLED, num_rounds=0

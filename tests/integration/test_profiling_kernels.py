@@ -98,9 +98,11 @@ def test_clock_counters_recorded_on_processor_id_zero(
 ) -> None:
     driver = ctypes.CDLL("libcuda.so.1")
     device = ctypes.c_int()
-    processor_count = ctypes.c_int()
+    multiprocessor_count = ctypes.c_int()
     assert driver.cuDeviceGet(ctypes.byref(device), context.device_id) == 0
-    assert driver.cuDeviceGetAttribute(ctypes.byref(processor_count), 16, device) == 0
+    assert (
+        driver.cuDeviceGetAttribute(ctypes.byref(multiprocessor_count), 16, device) == 0
+    )
 
     steady = np.zeros(1, dtype=np.uint64)
     cycles = np.zeros(1, dtype=np.uint64)
@@ -122,7 +124,9 @@ def test_clock_counters_recorded_on_processor_id_zero(
     )
 
     context.launch(
-        kernel, *buffers, config=LaunchConfig(grid_dim=(processor_count.value, 1, 1))
+        kernel,
+        *buffers,
+        config=LaunchConfig(grid_dim=(multiprocessor_count.value, 1, 1)),
     )
     for buffer, array in zip(buffers, arrays, strict=True):
         context.copy_to_host(array, buffer)

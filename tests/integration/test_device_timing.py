@@ -60,19 +60,19 @@ def timer_module(context: DeviceContext, cuda_probe_directory) -> DeviceModule:
 def test_timer_readings_advance_without_going_backwards(
     context: DeviceContext, timer_module: DeviceModule
 ) -> None:
-    count = 4096
-    readings = np.empty(2 * count, dtype=np.uint64)
+    num_reading_pairs = 4096
+    readings = np.empty(2 * num_reading_pairs, dtype=np.uint64)
     buffer = context.create_buffer(readings.size, dtype=readings.dtype)
 
     spec = KernelSpec(
         (
             KernelArgument("readings", "uint64", True),
-            KernelArgument("count", "uint32", False),
+            KernelArgument("num_reading_pairs", "uint32", False),
         )
     )
     kernel = timer_module.get_kernel("timerReadings", spec=spec)
 
-    context.launch(kernel, buffer, np.uint32(count), config=LaunchConfig())
+    context.launch(kernel, buffer, np.uint32(num_reading_pairs), config=LaunchConfig())
     context.copy_to_host(readings, buffer)
 
     assert (readings[1:] >= readings[:-1]).all()

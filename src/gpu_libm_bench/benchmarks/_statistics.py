@@ -33,18 +33,18 @@ class RatioBounds:
     upper_bound: float
 
 
-def plan_doubling_stages(min_count: int, max_count: int) -> tuple[int, ...]:
-    if min_count < 2:
-        raise ValueError("min_count must be at least 2")
-    if max_count < min_count:
-        raise ValueError("max_count must be greater than or equal to min_count")
+def plan_doubling_stages(min_size: int, max_size: int) -> tuple[int, ...]:
+    if min_size < 2:
+        raise ValueError("min_size must be at least 2")
+    if max_size < min_size:
+        raise ValueError("max_size must be greater than or equal to min_size")
 
     stages = []
-    size = min_count
-    while size < max_count:
+    size = min_size
+    while size < max_size:
         stages.append(size)
         size *= 2
-    stages.append(max_count)
+    stages.append(max_size)
     return tuple(stages)
 
 
@@ -66,32 +66,34 @@ def spend_stage_alphas(confidence_level: float, num_stages: int) -> tuple[float,
 def compute_trimmed_mean(
     values: Sequence[float] | NDArray[np.float64],
     *,
-    trim_fraction: float = 0.1,
+    trim_fraction_per_tail: float = 0.1,
 ) -> float:
-    if not isfinite(trim_fraction) or not (0.0 <= trim_fraction < 0.5):
-        raise ValueError("trim_fraction must be in [0, 0.5)")
+    if not isfinite(trim_fraction_per_tail) or not (
+        0.0 <= trim_fraction_per_tail < 0.5
+    ):
+        raise ValueError("trim_fraction_per_tail must be in [0, 0.5)")
     array = np.asarray(values, dtype=np.float64)
     if array.ndim != 1 or array.size == 0:
         raise ValueError("values must be a nonempty one-dimensional sequence")
     if not np.all(np.isfinite(array)):
         raise ValueError("values must be finite")
 
-    trim_count = int(array.size * trim_fraction)
-    if trim_count == 0:
+    num_trimmed_per_tail = int(array.size * trim_fraction_per_tail)
+    if num_trimmed_per_tail == 0:
         return float(np.mean(array))
     ordered = np.sort(array)
-    return float(np.mean(ordered[trim_count:-trim_count]))
+    return float(np.mean(ordered[num_trimmed_per_tail:-num_trimmed_per_tail]))
 
 
 def compute_relative_error_of_mean(
     sample_mean: float,
     sample_stdev: float,
-    count: int,
+    num_observations: int,
     *,
     alpha: float,
 ) -> float:
-    if count < 2:
-        raise ValueError("count must be at least 2")
+    if num_observations < 2:
+        raise ValueError("num_observations must be at least 2")
     if not isfinite(sample_mean) or sample_mean <= 0.0:
         raise ValueError("sample_mean must be finite and positive")
     if not isfinite(sample_stdev) or sample_stdev < 0.0:
@@ -103,8 +105,8 @@ def compute_relative_error_of_mean(
         return 0.0
 
     # Relative half-width of the t interval, treating observations as independent.
-    quantile = _compute_student_t_quantile(1.0 - alpha / 2.0, count - 1)
-    return quantile * sample_stdev / (sample_mean * sqrt(count))
+    quantile = _compute_student_t_quantile(1.0 - alpha / 2.0, num_observations - 1)
+    return quantile * sample_stdev / (sample_mean * sqrt(num_observations))
 
 
 def rotate_latin_square[T](items: Sequence[T], round_index: int) -> tuple[T, ...]:

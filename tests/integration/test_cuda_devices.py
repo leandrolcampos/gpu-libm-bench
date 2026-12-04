@@ -24,11 +24,11 @@ pytestmark = pytest.mark.cuda
 
 
 def test_query_visible_devices() -> None:
-    count = DeviceContext.device_count()
-    if count == 0:
+    num_devices = DeviceContext.device_count()
+    if num_devices == 0:
         pytest.skip("No NVIDIA devices are visible to the CUDA driver.")
 
-    for device_id in range(count):
+    for device_id in range(num_devices):
         device_info = DeviceContext.get_device_info(device_id)
 
         assert device_info.backend == "cuda"
@@ -65,6 +65,6 @@ def test_negative_device_id_is_rejected() -> None:
 
 
 def test_out_of_range_device_id_is_rejected() -> None:
-    count = DeviceContext.device_count()
+    num_devices = DeviceContext.device_count()
     with pytest.raises(ValueError, match="out of range"):
-        DeviceContext.get_device_info(count)
+        DeviceContext.get_device_info(num_devices)

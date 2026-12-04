@@ -288,7 +288,7 @@ def test_all_calls_preserve_input_bits_across_passes(
         parameters[:-1]
         + (
             KernelArgument("observed_inputs", "uint64", True),
-            KernelArgument("observed_count", "uint32", True),
+            KernelArgument("num_observed_calls", "uint32", True),
         )
         + parameters[-1:]
     )
@@ -299,12 +299,12 @@ def test_all_calls_preserve_input_bits_across_passes(
     elapsed = context.create_buffer(1, dtype=np.uint64)
     output = context.create_buffer(1, dtype=np.uint32)
 
-    count = chain_length * pass_count
-    observed = context.create_buffer(count + 1, dtype=np.uint64)
-    calls = context.create_buffer(1, dtype=np.uint32)
+    num_expected_calls = chain_length * pass_count
+    observed = context.create_buffer(num_expected_calls + 1, dtype=np.uint64)
+    num_observed_calls_buffer = context.create_buffer(1, dtype=np.uint32)
 
-    trace = np.empty(count + 1, dtype=np.uint64)
-    call_count = np.empty(1, dtype=np.uint32)
+    trace = np.empty(num_expected_calls + 1, dtype=np.uint64)
+    num_observed_calls = np.empty(1, dtype=np.uint32)
     result = np.empty(1, dtype=np.uint32)
 
     context.copy_to_device(mask, np.zeros(1, dtype=np.uint32))
@@ -323,7 +323,7 @@ def test_all_calls_preserve_input_bits_across_passes(
         source = np.array([pattern], dtype=np.uint32).view(np.float32)
         context.copy_to_device(x, source)
         context.copy_to_device(
-            observed, np.full(count + 1, 0xDEADBEEF, dtype=np.uint64)
+            observed, np.full(num_expected_calls + 1, 0xDEADBEEF, dtype=np.uint64)
         )
 
         context.launch(
@@ -335,18 +335,18 @@ def test_all_calls_preserve_input_bits_across_passes(
             elapsed,
             output,
             observed,
-            calls,
+            num_observed_calls_buffer,
             x,
             config=LaunchConfig(),
         )
 
         context.copy_to_host(trace, observed)
-        context.copy_to_host(call_count, calls)
+        context.copy_to_host(num_observed_calls, num_observed_calls_buffer)
         context.copy_to_host(result, output)
 
-        assert call_count[0] == count
-        assert (trace[:count] == pattern).all()
-        assert trace[count] == 0xDEADBEEF
+        assert num_observed_calls[0] == num_expected_calls
+        assert (trace[:num_expected_calls] == pattern).all()
+        assert trace[num_expected_calls] == 0xDEADBEEF
         assert result[0] == pattern
 
 
@@ -385,7 +385,7 @@ def test_latency_preserves_all_arguments_for_scalar_signatures(
     inputs: tuple[Scalar, ...],
 ) -> None:
     pass_count, chain_length = 2, 7
-    count = chain_length * pass_count
+    num_expected_calls = chain_length * pass_count
     sources = tuple(np.array([value]) for value in inputs)
     storage_dtype = np.dtype(f"uint{sources[0].dtype.itemsize * 8}")
 
@@ -397,9 +397,9 @@ def test_latency_preserves_all_arguments_for_scalar_signatures(
     mask = context.create_buffer(1, dtype=storage_dtype)
     elapsed = context.create_buffer(1, dtype=np.uint64)
     output = context.create_buffer(1, dtype=storage_dtype)
-    trace = np.full(count * len(inputs) + 1, 0xDEADBEEF, dtype=np.uint64)
+    trace = np.full(num_expected_calls * len(inputs) + 1, 0xDEADBEEF, dtype=np.uint64)
     observed = context.create_buffer(trace.size, dtype=trace.dtype)
-    calls = context.create_buffer(1, dtype=np.uint32)
+    num_observed_calls_buffer = context.create_buffer(1, dtype=np.uint32)
 
     context.copy_to_device(mask, np.zeros(1, dtype=storage_dtype))
     context.copy_to_device(observed, trace)
@@ -411,7 +411,7 @@ def test_latency_preserves_all_arguments_for_scalar_signatures(
         parameters[: -len(inputs)]
         + (
             KernelArgument("observed_inputs", "uint64", True),
-            KernelArgument("observed_count", "uint32", True),
+            KernelArgument("num_observed_calls", "uint32", True),
         )
         + parameters[-len(inputs) :]
     )
@@ -426,16 +426,16 @@ def test_latency_preserves_all_arguments_for_scalar_signatures(
         elapsed,
         output,
         observed,
-        calls,
+        num_observed_calls_buffer,
         *buffers,
         config=LaunchConfig(),
     )
 
-    call_count = np.empty(1, dtype=np.uint32)
+    num_observed_calls = np.empty(1, dtype=np.uint32)
     result = np.empty(1, dtype=storage_dtype)
 
     context.copy_to_host(trace, observed)
-    context.copy_to_host(call_count, calls)
+    context.copy_to_host(num_observed_calls, num_observed_calls_buffer)
     context.copy_to_host(result, output)
 
     expected_inputs = np.array(
@@ -443,7 +443,9 @@ def test_latency_preserves_all_arguments_for_scalar_signatures(
         dtype=np.uint64,
     )
 
-    assert call_count[0] == count
-    np.testing.assert_array_equal(trace[:-1], np.tile(expected_inputs, count))
+    assert num_observed_calls[0] == num_expected_calls
+    np.testing.assert_array_equal(
+        trace[:-1], np.tile(expected_inputs, num_expected_calls)
+    )
     assert trace[-1] == 0xDEADBEEF
     np.testing.assert_array_equal(result, sources[0].view(storage_dtype))
