@@ -148,12 +148,12 @@ def _case_details(result: LatencyResult) -> Text:
     standard_error = format_number(result.standard_error_of_mean)
     relative_error = format_number(100 * result.relative_error_of_mean)
     batches = "batch" if measurement.num_batches == 1 else "batches"
-    passes = "pass" if calibration.pass_count == 1 else "passes"
+    passes = "pass" if calibration.num_passes == 1 else "passes"
     lines = [
         f"Precision of mean: standard error {standard_error} ns/call, "
         f"relative error ±{relative_error}%",
         f"Calibration: unroll factor {calibration.unroll_factor}, "
-        f"chain length {calibration.chain_length}, {calibration.pass_count} {passes}, "
+        f"chain length {calibration.chain_length}, {calibration.num_passes} {passes}, "
         f"batch size {calibration.batch_size} ({measurement.num_batches} {batches})",
     ]
     estimates = []
@@ -193,8 +193,8 @@ def _stationarity_lines(stationarity: LatencyStationarityResult) -> list[str]:
         if contrast.name == "2x_chain":
             label = f"2x chain (length {contrast.chain_length})"
         elif contrast.name == "plus_1_pass":
-            passes = "pass" if contrast.pass_count == 1 else "passes"
-            label = f"+1 pass ({contrast.pass_count} {passes})"
+            passes = "pass" if contrast.num_passes == 1 else "passes"
+            label = f"+1 pass ({contrast.num_passes} {passes})"
         else:
             label = contrast.name.replace("_", " ")
         lower = format_number(contrast.bounds.lower_bound)

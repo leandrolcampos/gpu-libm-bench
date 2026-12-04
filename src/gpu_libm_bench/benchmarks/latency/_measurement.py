@@ -68,7 +68,7 @@ class LatencyMeasurement:
 
         if self.stationarity.contrasts:
             expected = {
-                variant.name: (variant.pass_count, variant.chain_length)
+                variant.name: (variant.num_passes, variant.chain_length)
                 for variant in stationarity_contrasts(self.calibration)
             }
             for contrast in self.stationarity.contrasts:
@@ -78,12 +78,12 @@ class LatencyMeasurement:
                         f"unknown latency stationarity contrast {contrast.name!r}"
                     )
                 if (
-                    contrast.pass_count,
+                    contrast.num_passes,
                     contrast.chain_length,
                 ) != expected_chain_parameters:
                     raise ValueError(
                         f"stationarity contrast {contrast.name!r} must use "
-                        f"pass_count={expected_chain_parameters[0]} and "
+                        f"num_passes={expected_chain_parameters[0]} and "
                         f"chain_length={expected_chain_parameters[1]} "
                         "for this calibration"
                     )
@@ -116,7 +116,7 @@ class LatencyCollector:
     ) -> None:
         validate_collection_config(config)
         runner.validate_chain_parameters(
-            pass_count=calibration.pass_count, chain_length=calibration.chain_length
+            num_passes=calibration.num_passes, chain_length=calibration.chain_length
         )
         self._runner = runner
         self._kernel = kernel
@@ -166,7 +166,7 @@ class LatencyCollector:
                 ticks, clock_hz = self._runner.measure_batch(
                     self._kernel,
                     self._pending_batch,
-                    pass_count=self._calibration.pass_count,
+                    num_passes=self._calibration.num_passes,
                     chain_length=self._calibration.chain_length,
                     deadline=deadline,
                     require_clock=self._discount.is_active,

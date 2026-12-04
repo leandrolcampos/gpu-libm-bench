@@ -180,7 +180,7 @@ def _measure_domain(
             launch,
             sample_size=metric.sample.size,
             timeout_s=metric.sample.timeout_s,
-            pass_count=metric.pass_count,
+            num_passes=metric.num_passes,
             warmup_runs=metric.warmup_runs,
             min_clock_ratio=metric.throttle.min_clock_ratio,
             initial_delay_s=metric.throttle.initial_delay_s,

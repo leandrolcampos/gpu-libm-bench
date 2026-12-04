@@ -56,7 +56,7 @@ static FloatType observeInputs(FloatType FirstInput,
 }
 
 template <typename StorageType, typename FloatType, typename... OtherInputTypes>
-static void probeInputs(uint32_t PassCount, uint32_t ChainLength,
+static void probeInputs(uint32_t NumPasses, uint32_t ChainLength,
                         uint64_t BatchSize, const StorageType *ZeroMask,
                         uint64_t *ElapsedTicks, StorageType *Output,
                         uint64_t *ObservedInputs, uint32_t *NumObservedCalls,
@@ -69,37 +69,37 @@ static void probeInputs(uint32_t PassCount, uint32_t ChainLength,
   NumCalls = 0;
 
   measureLatency<observeInputs<FloatType, OtherInputTypes...>, 4>(
-      PassCount, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
+      NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
       FirstInput, OtherInputs...);
 
   NumObservedCalls[0] = NumCalls;
 }
 
 extern "C" __gpu_kernel void
-latencyProbe(uint32_t PassCount, uint32_t ChainLength, uint64_t BatchSize,
+latencyProbe(uint32_t NumPasses, uint32_t ChainLength, uint64_t BatchSize,
              const uint32_t *ZeroMask, uint64_t *ElapsedTicks, uint32_t *Output,
              uint64_t *ObservedInputs, uint32_t *NumObservedCalls,
              const float *X) {
-  probeInputs(PassCount, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
+  probeInputs(NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
               ObservedInputs, NumObservedCalls, X);
 }
 
 extern "C" __gpu_kernel void
-halfBinaryLatencyProbe(uint32_t PassCount, uint32_t ChainLength,
+halfBinaryLatencyProbe(uint32_t NumPasses, uint32_t ChainLength,
                        uint64_t BatchSize, const uint16_t *ZeroMask,
                        uint64_t *ElapsedTicks, uint16_t *Output,
                        uint64_t *ObservedInputs, uint32_t *NumObservedCalls,
                        const _Float16 *X, const _Float16 *Y) {
-  probeInputs(PassCount, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
+  probeInputs(NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
               ObservedInputs, NumObservedCalls, X, Y);
 }
 
 extern "C" __gpu_kernel void
-doubleIntLatencyProbe(uint32_t PassCount, uint32_t ChainLength,
+doubleIntLatencyProbe(uint32_t NumPasses, uint32_t ChainLength,
                       uint64_t BatchSize, const uint64_t *ZeroMask,
                       uint64_t *ElapsedTicks, uint64_t *Output,
                       uint64_t *ObservedInputs, uint32_t *NumObservedCalls,
                       const double *X, const int *Exponent) {
-  probeInputs(PassCount, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
+  probeInputs(NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
               ObservedInputs, NumObservedCalls, X, Exponent);
 }

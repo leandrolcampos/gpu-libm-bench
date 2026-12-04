@@ -25,7 +25,7 @@ sample:
   size: 16
   timeout_s: 60.0
 
-pass_count: 64
+num_passes: 64
 warmup_runs: 10
 
 throttle:

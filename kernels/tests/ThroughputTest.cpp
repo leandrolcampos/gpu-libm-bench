@@ -65,34 +65,34 @@ static double observeMixedInputs(long X, unsigned int Y, int Z, double W) {
 }
 
 template <auto Function, typename StorageType, typename... InputTypes>
-static void probeInputs(uint32_t PassCount, uint32_t ZeroMask,
+static void probeInputs(uint32_t NumPasses, uint32_t ZeroMask,
                         uint64_t BatchSize, StorageType *Checksum,
                         uint64_t *ObservedInputs, uint64_t *NumObservedCalls,
                         const InputTypes *...Inputs) {
   Trace = ObservedInputs;
   NumCalls = 0;
-  TraceCapacity = BatchSize * PassCount;
+  TraceCapacity = BatchSize * NumPasses;
 
-  measureThroughput<Function, 2>(PassCount, ZeroMask, BatchSize, Checksum,
+  measureThroughput<Function, 2>(NumPasses, ZeroMask, BatchSize, Checksum,
                                  Inputs...);
 
   NumObservedCalls[0] = NumCalls;
 }
 
 extern "C" __gpu_kernel void
-halfBinaryThroughputProbe(uint32_t PassCount, uint32_t ZeroMask,
+halfBinaryThroughputProbe(uint32_t NumPasses, uint32_t ZeroMask,
                           uint64_t BatchSize, uint16_t *Checksum,
                           uint64_t *ObservedInputs, uint64_t *NumObservedCalls,
                           const _Float16 *X, const _Float16 *Y) {
-  probeInputs<observeHalfInputs>(PassCount, ZeroMask, BatchSize, Checksum,
+  probeInputs<observeHalfInputs>(NumPasses, ZeroMask, BatchSize, Checksum,
                                  ObservedInputs, NumObservedCalls, X, Y);
 }
 
 extern "C" __gpu_kernel void
-mixedThroughputProbe(uint32_t PassCount, uint32_t ZeroMask, uint64_t BatchSize,
+mixedThroughputProbe(uint32_t NumPasses, uint32_t ZeroMask, uint64_t BatchSize,
                      uint64_t *Checksum, uint64_t *ObservedInputs,
                      uint64_t *NumObservedCalls, const long *X,
                      const unsigned int *Y, const int *Z, const double *W) {
-  probeInputs<observeMixedInputs>(PassCount, ZeroMask, BatchSize, Checksum,
+  probeInputs<observeMixedInputs>(NumPasses, ZeroMask, BatchSize, Checksum,
                                   ObservedInputs, NumObservedCalls, X, Y, Z, W);
 }

@@ -39,7 +39,7 @@ _LONG_CHAIN_LENGTH_FOR_PROBES = 2048
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LatencyCalibration:
     unroll_factor: int
-    pass_count: int
+    num_passes: int
     chain_length: int
     batch_size: int
     timer_quantum_ns: float
@@ -47,8 +47,8 @@ class LatencyCalibration:
     fixed_cost_ns: float | None = None
 
     def __post_init__(self) -> None:
-        if self.pass_count <= 0:
-            raise ValueError(f"pass_count must be positive (got {self.pass_count!r})")
+        if self.num_passes <= 0:
+            raise ValueError(f"num_passes must be positive (got {self.num_passes!r})")
         validate_chain_length(
             unroll_factor=self.unroll_factor, chain_length=self.chain_length
         )
@@ -98,7 +98,7 @@ def calibrate_workload(
     if is_fixed_workload(config):
         return LatencyCalibration(
             unroll_factor=chain.unroll_factors[0],
-            pass_count=chain.pass_count,
+            num_passes=chain.num_passes,
             chain_length=chain.min_length,
             batch_size=batch_config.min_size,
             timer_quantum_ns=timer_quantum_ns,
@@ -113,7 +113,7 @@ def calibrate_workload(
     runner.warmup(
         kernels[warmup_unroll],
         calibration_batch[:1],
-        pass_count=chain.pass_count,
+        num_passes=chain.num_passes,
         chain_length=warmup_chain_length,
         launches=config.warmup.initial_launches,
         deadline=deadline,
@@ -174,11 +174,11 @@ def calibrate_workload(
     )
     predicted_pass_ns = float(np.median(fixed_costs_ns + chain_length * valid_steps_ns))
     # Estimate the duration of earlier passes using the final pass duration.
-    batch_size = _select_batch_size(chain.pass_count * predicted_pass_ns, config=config)
+    batch_size = _select_batch_size(chain.num_passes * predicted_pass_ns, config=config)
 
     return LatencyCalibration(
         unroll_factor=selected_unroll,
-        pass_count=chain.pass_count,
+        num_passes=chain.num_passes,
         chain_length=chain_length,
         batch_size=batch_size,
         timer_quantum_ns=timer_quantum_ns,
@@ -237,7 +237,7 @@ def _calibrate_batch_size_only(
     ticks, _ = runner.measure_batch(
         kernels[unroll_factor],
         calibration_batch,
-        pass_count=chain.pass_count,
+        num_passes=chain.num_passes,
         chain_length=chain_length,
         deadline=deadline,
     )
@@ -258,11 +258,11 @@ def _calibrate_batch_size_only(
 
     return LatencyCalibration(
         unroll_factor=unroll_factor,
-        pass_count=chain.pass_count,
+        num_passes=chain.num_passes,
         chain_length=chain_length,
         # Estimate the duration of earlier passes using the final pass duration.
         batch_size=_select_batch_size(
-            chain.pass_count * observed_pass_ns, config=config
+            chain.num_passes * observed_pass_ns, config=config
         ),
         timer_quantum_ns=timer_quantum_ns,
     )
@@ -313,7 +313,7 @@ def _measure_calibration_probes(
         short_ticks, short_clock_hz = runner.measure_batch(
             kernels[unroll_factor],
             calibration_batch,
-            pass_count=chain.pass_count,
+            num_passes=chain.num_passes,
             chain_length=short_chain_length,
             deadline=deadline,
         )
@@ -343,7 +343,7 @@ def _measure_calibration_probes(
         long_ticks, long_clock_hz = runner.measure_batch(
             kernels[unroll_factor],
             calibration_batch,
-            pass_count=chain.pass_count,
+            num_passes=chain.num_passes,
             chain_length=long_chain_length,
             deadline=deadline,
         )

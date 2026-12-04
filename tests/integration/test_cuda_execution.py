@@ -335,12 +335,12 @@ def test_expf_throughput_checksums_include_all_passes_and_tail_inputs(
         request.symbol, spec=KernelSpec.from_config(function, kind=kind)
     )
     bits = values.view(np.uint32)
-    for pass_count in (1, 64):
-        repeated_bits = bits * np.uint32(pass_count)
+    for num_passes in (1, 64):
+        repeated_bits = bits * np.uint32(num_passes)
         for batch_size in batch_sizes:
             context.launch(
                 kernel,
-                np.uint32(pass_count),
+                np.uint32(num_passes),
                 np.uint32(0),
                 np.uint64(batch_size),
                 output,

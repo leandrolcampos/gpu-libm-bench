@@ -115,7 +115,7 @@ def _methodology(metric: ThroughputConfig) -> Text:
     gain_threshold_percent = confirmation.relative_gain_threshold * 100
     batch_growth_percent = confirmation.batch_volume_growth_ratio * 100
     contrasts = "larger batch, larger grid, higher unroll factor"
-    if metric.pass_count > 1:
+    if metric.num_passes > 1:
         contrasts += ", larger block"
     return Text(
         "Method: independent calls (input loads and output checksums included)\n"
@@ -124,7 +124,7 @@ def _methodology(metric: ThroughputConfig) -> Text:
         f"Launches: {metric.sample.size} accepted launches per repetition "
         "(sample.size) "
         f"× {confirmation.repetitions} repetitions (confirmation.repetitions).\n"
-        f"Passes: {metric.pass_count}\n"
+        f"Passes: {metric.num_passes}\n"
         f"Warmup runs: {metric.warmup_runs}\n"
         "Selection: highest rate among complete samples in the search\n"
         f"Search candidate budget: {search.max_candidates}\n"

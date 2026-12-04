@@ -108,7 +108,7 @@ def experiment_result(config: ExperimentConfig) -> ExperimentResult:
         device_info=device_info,
         calibration=latency.LatencyCalibration(
             unroll_factor=4,
-            pass_count=2,
+            num_passes=2,
             chain_length=64,
             batch_size=8,
             timer_quantum_ns=32.0,
@@ -204,7 +204,7 @@ def execution(
             events.append(("calibrate", library, calibration_batch.domain))
             return latency.LatencyCalibration(
                 unroll_factor=config.chain.unroll_factors[0],
-                pass_count=config.chain.pass_count,
+                num_passes=config.chain.num_passes,
                 chain_length=config.chain.min_length,
                 batch_size=config.batch.min_size
                 if fixed
@@ -217,7 +217,7 @@ def execution(
             runner = Mock(device_info=context.device_info)
 
             def measure_batch(
-                kernel, batch, *, pass_count, chain_length, deadline, require_clock
+                kernel, batch, *, num_passes, chain_length, deadline, require_clock
             ):
                 events.append((phase, library, batch.domain))
                 value.measurement_deadlines.append(deadline)
@@ -1221,7 +1221,7 @@ def test_throughput_selects_a_complete_search_winner_and_confirms_its_rate(
                 "backend=cuda",
                 "run.domains=[core]",
                 "metric.sample.size=2",
-                "metric.pass_count=1",
+                "metric.num_passes=1",
                 "metric.search.max_candidates=4",
                 "metric.search.batch_volume_to_l2_ratios=[0.75,3.0]",
                 "metric.search.warps_per_block=[8]",
@@ -1264,7 +1264,7 @@ def test_throughput_selects_a_complete_search_winner_and_confirms_its_rate(
     reference_batch_size = 9 << 10
 
     def benchmark(
-        context, kernel, launch, *, sample_size, pass_count, warmup_runs, **kwargs
+        context, kernel, launch, *, sample_size, num_passes, warmup_runs, **kwargs
     ):
         def measure(domain, batches):
             observed = measured_inputs[launch.request.library]
@@ -1304,7 +1304,7 @@ def test_throughput_selects_a_complete_search_winner_and_confirms_its_rate(
                     for index in range(1 if timed_out else sample_size)
                 ),
                 device_info=context.device_info,
-                pass_count=pass_count,
+                num_passes=num_passes,
                 launch=launch,
                 sample_size=sample_size,
                 warmup_runs=warmup_runs,

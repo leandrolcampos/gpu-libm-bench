@@ -122,7 +122,7 @@ inline uint64_t endTiming(StorageType &State,
 
 template <auto Function, unsigned UnrollFactor, typename StorageType,
           typename... InputTypes>
-void measureChain(uint32_t PassCount, uint32_t ChainLength,
+void measureChain(uint32_t NumPasses, uint32_t ChainLength,
                   StorageType ZeroMask, uint64_t *ElapsedTicks,
                   StorageType *Output, InputTypes... Inputs) {
   static_assert(UnrollFactor > 0, "unroll factor must be positive");
@@ -149,7 +149,7 @@ void measureChain(uint32_t PassCount, uint32_t ChainLength,
   uint64_t Stop = 0;
 
 #pragma clang loop unroll(disable)
-  for (uint32_t Pass = 0; Pass < PassCount; ++Pass) {
+  for (uint32_t Pass = 0; Pass < NumPasses; ++Pass) {
     Start = beginTiming(State, ZeroMask);
 
 #pragma clang loop unroll_count(UnrollFactor)
@@ -173,7 +173,7 @@ void measureChain(uint32_t PassCount, uint32_t ChainLength,
 // it indirect to encourage a single load before the timed loop.
 template <auto Function, unsigned UnrollFactor, typename StorageType,
           typename... InputTypes>
-void measureLatency(uint32_t PassCount, uint32_t ChainLength,
+void measureLatency(uint32_t NumPasses, uint32_t ChainLength,
                     uint64_t BatchSize, const StorageType *ZeroMask,
                     uint64_t *ElapsedTicks, StorageType *Output,
                     const InputTypes *...Inputs) {
@@ -188,7 +188,7 @@ void measureLatency(uint32_t PassCount, uint32_t ChainLength,
 #pragma clang loop unroll(disable)
   for (uint64_t Index = 0; Index < BatchSize; ++Index) {
     detail::latency::measureChain<Function, UnrollFactor>(
-        PassCount, ChainLength, Mask, ElapsedTicks + Index, Output + Index,
+        NumPasses, ChainLength, Mask, ElapsedTicks + Index, Output + Index,
         Inputs[Index]...);
   }
 }

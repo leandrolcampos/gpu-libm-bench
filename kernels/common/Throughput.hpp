@@ -67,7 +67,7 @@ template <typename T> T makeDependent(T Value, uint32_t Mask) {
 
 template <auto Function, unsigned Size, typename StorageType,
           typename... InputTypes>
-void evaluateGroup(uint32_t PassCount, uint32_t ZeroMask,
+void evaluateGroup(uint32_t NumPasses, uint32_t ZeroMask,
                    StorageType (&Checksums)[Size],
                    const InputGroup<InputTypes, Size> &...Inputs) {
   using FPBits = fputil::FPBits<decltype(Function(Inputs[0]...))>;
@@ -81,7 +81,7 @@ void evaluateGroup(uint32_t PassCount, uint32_t ZeroMask,
   StorageType Sums[Size] = {};
 
 #pragma clang loop unroll(disable)
-  for (uint32_t Pass = 0; Pass < PassCount; ++Pass) {
+  for (uint32_t Pass = 0; Pass < NumPasses; ++Pass) {
     // The runtime zero mask preserves the input and keeps the evaluations
     // inside the loop after device linking and assembly.
     const uint32_t PassMask = Pass & ZeroMask;
@@ -101,7 +101,7 @@ void evaluateGroup(uint32_t PassCount, uint32_t ZeroMask,
 
 template <auto Function, unsigned UnrollFactor, typename StorageType,
           typename... InputTypes>
-void measureThroughput(uint32_t PassCount, uint32_t ZeroMask,
+void measureThroughput(uint32_t NumPasses, uint32_t ZeroMask,
                        uint64_t BatchSize, StorageType *Checksums,
                        const InputTypes *...Inputs) {
   static_assert(UnrollFactor > 0, "unroll factor must be positive");
@@ -119,7 +119,7 @@ void measureThroughput(uint32_t PassCount, uint32_t ZeroMask,
   for (; Index < BatchSize && BatchSize - Index > (UnrollFactor - 1) * Stride;
        Index += UnrollFactor * Stride)
     detail::throughput::evaluateGroup<Function>(
-        PassCount, ZeroMask, Accumulators,
+        NumPasses, ZeroMask, Accumulators,
         detail::throughput::InputGroup<InputTypes, UnrollFactor>(Inputs + Index,
                                                                  Stride)...);
 
@@ -132,7 +132,7 @@ void measureThroughput(uint32_t PassCount, uint32_t ZeroMask,
 #pragma clang loop unroll(disable)
   for (; Index < BatchSize; Index += Stride)
     detail::throughput::evaluateGroup<Function>(
-        PassCount, ZeroMask, Checksum,
+        NumPasses, ZeroMask, Checksum,
         detail::throughput::InputGroup<InputTypes, 1>(Inputs + Index,
                                                       Stride)...);
 

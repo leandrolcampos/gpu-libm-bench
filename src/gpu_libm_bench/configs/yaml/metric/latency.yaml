@@ -30,7 +30,7 @@ batch:
 
 chain:
   unroll_factors: [1, 2, 4, 8]
-  pass_count: 2
+  num_passes: 2
   min_length: 64
   max_length: 16384
   min_pass_duration_us: 32.0

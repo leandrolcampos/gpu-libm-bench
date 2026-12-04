@@ -124,7 +124,7 @@ class LatencyBatchConfig:
 @dataclass
 class LatencyChainConfig:
     unroll_factors: list[int]
-    pass_count: int
+    num_passes: int
     min_length: int
     max_length: int
     min_pass_duration_us: float
@@ -166,7 +166,7 @@ class ThroughputConfirmationConfig:
 @dataclass
 class ThroughputConfig(MetricConfig):
     sample: SampleConfig
-    pass_count: int
+    num_passes: int
     warmup_runs: int
     throttle: ThrottleConfig
     search: ThroughputSearchConfig

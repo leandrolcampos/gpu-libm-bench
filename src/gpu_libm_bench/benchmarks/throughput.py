@@ -44,7 +44,7 @@ from gpu_libm_bench.types import Scalar
 from ._throttle import ThrottlePolicy
 
 _THROUGHPUT_PREFIX_ARGUMENTS = (
-    ("pass_count", False, "uint32"),
+    ("num_passes", False, "uint32"),
     ("mask", False, "uint32"),
     ("batch_size", False, "uint64"),
     ("checksums", True, None),
@@ -82,7 +82,7 @@ class ThroughputMeasurement:
     domain: str
     attempts: tuple[ThroughputAttempt, ...]
     device_info: DeviceInfo
-    pass_count: int
+    num_passes: int
     launch: ThroughputPlannedLaunch
     sample_size: int
     warmup_runs: int
@@ -91,7 +91,7 @@ class ThroughputMeasurement:
 
     @property
     def evaluations_per_launch(self) -> int:
-        return self.launch.batch_size * self.pass_count
+        return self.launch.batch_size * self.num_passes
 
     @property
     def num_observations(self) -> int:
@@ -127,7 +127,7 @@ class ThroughputBenchmark:
         *,
         sample_size: int,
         timeout_s: float | None = None,
-        pass_count: int = 1,
+        num_passes: int = 1,
         warmup_runs: int,
         min_clock_ratio: float = 0.0,
         initial_delay_s: float = 0.0,
@@ -163,10 +163,10 @@ class ThroughputBenchmark:
         if timeout_s is not None and (not isfinite(timeout_s) or timeout_s <= 0):
             raise ValueError("timeout_s must be finite and positive")
 
-        pass_count = _normalize_integer(pass_count, "pass_count", minimum=1)
-        max_pass_count = np.iinfo(throughput_dtypes["pass_count"]).max
-        if pass_count > max_pass_count:
-            raise ValueError(f"pass_count must be at most {max_pass_count}")
+        num_passes = _normalize_integer(num_passes, "num_passes", minimum=1)
+        max_passes = np.iinfo(throughput_dtypes["num_passes"]).max
+        if num_passes > max_passes:
+            raise ValueError(f"num_passes must be at most {max_passes}")
 
         warmup_runs = _normalize_integer(warmup_runs, "warmup_runs", minimum=0)
         if not isfinite(min_clock_ratio) or min_clock_ratio < 0:
@@ -182,7 +182,7 @@ class ThroughputBenchmark:
 
         self._sample_size = sample_size
         self._timeout_s = timeout_s
-        self._pass_count = throughput_dtypes["pass_count"].type(pass_count)
+        self._num_passes = throughput_dtypes["num_passes"].type(num_passes)
         self._warmup_runs = warmup_runs
         self._min_clock_ratio = min_clock_ratio
         self._initial_delay_s = initial_delay_s
@@ -205,7 +205,7 @@ class ThroughputBenchmark:
         buffers = self._create_buffers()
         throughput_dtypes = self._throughput_dtypes
         arguments: tuple[DeviceBuffer[Any] | Scalar, ...] = (
-            self._pass_count,
+            self._num_passes,
             throughput_dtypes["mask"].type(0),
             throughput_dtypes["batch_size"].type(launch.batch_size),
             buffers.checksums,
@@ -238,7 +238,7 @@ class ThroughputBenchmark:
             domain=domain,
             attempts=tuple(attempts),
             device_info=device_info,
-            pass_count=int(self._pass_count),
+            num_passes=int(self._num_passes),
             launch=launch,
             sample_size=self._sample_size,
             warmup_runs=self._warmup_runs,

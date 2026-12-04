@@ -117,7 +117,7 @@ def _latency_spec(signature: "SignatureConfig") -> KernelSpec:
 
     return KernelSpec(
         (
-            KernelArgument("pass_count", "uint32", False),
+            KernelArgument("num_passes", "uint32", False),
             KernelArgument("chain_length", "uint32", False),
             KernelArgument("batch_size", "uint64", False),
             KernelArgument("mask", storage_dtype, True),
@@ -137,7 +137,7 @@ def _throughput_spec(signature: "SignatureConfig") -> KernelSpec:
 
     return KernelSpec(
         (
-            KernelArgument("pass_count", "uint32", False),
+            KernelArgument("num_passes", "uint32", False),
             KernelArgument("mask", "uint32", False),
             KernelArgument("batch_size", "uint64", False),
             KernelArgument("checksums", _FLOAT_STORAGE_DTYPES[output_dtype], True),

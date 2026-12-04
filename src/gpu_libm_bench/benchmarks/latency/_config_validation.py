@@ -128,10 +128,10 @@ def _validate_chain_config(
             "metric.chain.unroll_factors must contain one or more distinct integers "
             f"from {valid_unroll_factors} (got {chain.unroll_factors!r})"
         )
-    if type(chain.pass_count) is not int or chain.pass_count < 1:
+    if type(chain.num_passes) is not int or chain.num_passes < 1:
         raise ValueError(
-            "metric.chain.pass_count must be an integer of at least 1 "
-            f"(got {chain.pass_count!r})"
+            "metric.chain.num_passes must be an integer of at least 1 "
+            f"(got {chain.num_passes!r})"
         )
     if type(chain.min_length) is not int or chain.min_length < 1:
         raise ValueError(
@@ -149,9 +149,9 @@ def _validate_chain_config(
         )
     pass_limit = CHAIN_PARAMETER_MAX - int(check_stationarity)
     length_limit = CHAIN_PARAMETER_MAX // (2 if check_stationarity else 1)
-    if chain.pass_count > pass_limit:
+    if chain.num_passes > pass_limit:
         message = (
-            f"metric.chain.pass_count is {chain.pass_count} and must be at most "
+            f"metric.chain.num_passes is {chain.num_passes} and must be at most "
             f"{pass_limit}"
         )
         if check_stationarity:

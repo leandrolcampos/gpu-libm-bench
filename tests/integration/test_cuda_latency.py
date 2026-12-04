@@ -151,11 +151,11 @@ def test_production_latency_ticks_do_not_accumulate_across_passes(
     context.copy_to_device(x, np.array([1.25], dtype=np.float32))
     context.copy_to_device(mask, np.zeros(1, dtype=np.uint32))
 
-    def measure_ticks(pass_count: int) -> int:
+    def measure_ticks(num_passes: int) -> int:
         context.copy_to_device(elapsed, zero_ticks)
         context.launch(
             kernel,
-            np.uint32(pass_count),
+            np.uint32(num_passes),
             np.uint32(32768),
             np.uint64(1),
             mask,
@@ -173,10 +173,10 @@ def test_production_latency_ticks_do_not_accumulate_across_passes(
 
     samples: dict[int, list[int]] = {1: [], 8: []}
     for pair in range(7):
-        for pass_count in (1, 8) if pair % 2 == 0 else (8, 1):
-            ticks = measure_ticks(pass_count)
-            assert ticks > 0, f"expected positive ticks with {pass_count} passes"
-            samples[pass_count].append(ticks)
+        for num_passes in (1, 8) if pair % 2 == 0 else (8, 1):
+            ticks = measure_ticks(num_passes)
+            assert ticks > 0, f"expected positive ticks with {num_passes} passes"
+            samples[num_passes].append(ticks)
 
     one_pass = median(samples[1])
     eight_passes = median(samples[8])
@@ -281,7 +281,7 @@ def test_all_calls_preserve_input_bits_across_passes(
     function: FunctionConfig,
     chain_length: int,
 ) -> None:
-    pass_count = 2
+    num_passes = 2
 
     parameters = KernelSpec.from_config(function, kind=KernelKind.LATENCY).arguments
     spec = KernelSpec(
@@ -299,7 +299,7 @@ def test_all_calls_preserve_input_bits_across_passes(
     elapsed = context.create_buffer(1, dtype=np.uint64)
     output = context.create_buffer(1, dtype=np.uint32)
 
-    num_expected_calls = chain_length * pass_count
+    num_expected_calls = chain_length * num_passes
     observed = context.create_buffer(num_expected_calls + 1, dtype=np.uint64)
     num_observed_calls_buffer = context.create_buffer(1, dtype=np.uint32)
 
@@ -328,7 +328,7 @@ def test_all_calls_preserve_input_bits_across_passes(
 
         context.launch(
             kernel,
-            np.uint32(pass_count),
+            np.uint32(num_passes),
             np.uint32(chain_length),
             np.uint64(1),
             mask,
@@ -384,8 +384,8 @@ def test_latency_preserves_all_arguments_for_scalar_signatures(
     signature: SignatureConfig,
     inputs: tuple[Scalar, ...],
 ) -> None:
-    pass_count, chain_length = 2, 7
-    num_expected_calls = chain_length * pass_count
+    num_passes, chain_length = 2, 7
+    num_expected_calls = chain_length * num_passes
     sources = tuple(np.array([value]) for value in inputs)
     storage_dtype = np.dtype(f"uint{sources[0].dtype.itemsize * 8}")
 
@@ -419,7 +419,7 @@ def test_latency_preserves_all_arguments_for_scalar_signatures(
 
     context.launch(
         kernel,
-        np.uint32(pass_count),
+        np.uint32(num_passes),
         np.uint32(chain_length),
         np.uint64(1),
         mask,
