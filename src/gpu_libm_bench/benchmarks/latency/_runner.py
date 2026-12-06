@@ -36,7 +36,8 @@ from gpu_libm_bench.devices import (
 from gpu_libm_bench.kernels import KernelArgument, KernelSpec
 from gpu_libm_bench.types import Scalar
 
-from .._throttle import ThrottlePolicy
+from .._batch_stream import prepare_input_arrays
+from .._throttle import ThrottlePolicy, format_discard_summary
 
 _SINGLE_THREAD_LAUNCH = LaunchConfig(
     grid_dim=(1, 1, 1), block_dim=(1, 1, 1), shared_memory_bytes=0
@@ -116,7 +117,9 @@ class KernelRunner:
         check_deadline(deadline, batch.domain, detail="during warmup")
 
         self.validate_chain_parameters(num_passes=num_passes, chain_length=chain_length)
-        arrays = self._prepare_input_arrays(batch)
+        arrays = prepare_input_arrays(
+            batch, input_specs=self._input_arguments, metric_name="latency"
+        )
         buffers = self._ensure_buffers(batch.size)
         self._copy_inputs(arrays, buffers)
 
@@ -144,7 +147,9 @@ class KernelRunner:
     ) -> tuple[NDArray[np.uint64], float | None]:
         check_deadline(deadline, batch.domain)
         self.validate_chain_parameters(num_passes=num_passes, chain_length=chain_length)
-        arrays = self._prepare_input_arrays(batch)
+        arrays = prepare_input_arrays(
+            batch, input_specs=self._input_arguments, metric_name="latency"
+        )
         buffers = self._ensure_buffers(batch.size)
         self._copy_inputs(arrays, buffers)
 
@@ -188,7 +193,7 @@ class KernelRunner:
                 # Detach from the reused host buffer before returning.
                 return buffers.host_elapsed_ticks[: batch.size].copy(), clock_hz
 
-            discard_summary = _format_discard_summary(
+            discard_summary = format_discard_summary(
                 throttled_discards=throttled_discards,
                 unavailable_discards=unavailable_discards,
                 min_clock_hz=min_clock_hz,
@@ -200,33 +205,6 @@ class KernelRunner:
 
             if delay_s > 0.0:
                 sleep(min(delay_s, remaining_s))
-
-    def _prepare_input_arrays(
-        self, batch: inputs.InputBatch
-    ) -> tuple[NDArray[Scalar], ...]:
-        expected_names = {argument.name for argument in self._input_arguments}
-        actual_names = batch.inputs.keys()
-        if actual_names != expected_names:
-            raise ValueError(
-                f"latency inputs for domain {batch.domain!r} must match the kernel "
-                f"input names (missing {sorted(expected_names - actual_names)}, "
-                f"unexpected {sorted(actual_names - expected_names)})"
-            )
-        if batch.size == 0:
-            raise ValueError(
-                f"latency inputs must be nonempty for domain {batch.domain!r}"
-            )
-
-        arrays: list[NDArray[Scalar]] = []
-        for argument in self._input_arguments:
-            source = batch.inputs[argument.name]
-            if source.dtype != np.dtype(argument.dtype):
-                raise ValueError(
-                    f"latency input {argument.name!r} must have dtype {argument.dtype}"
-                )
-            arrays.append(np.ascontiguousarray(source))
-
-        return tuple(arrays)
 
     def _ensure_buffers(self, required_size: int) -> _LatencyBuffers:
         if self._buffers is not None and self._buffers.capacity >= required_size:
@@ -342,22 +320,3 @@ def _parse_latency_spec(
             )
 
     return dtypes, input_arguments
-
-
-def _format_discard_summary(
-    *, throttled_discards: int, unavailable_discards: int, min_clock_hz: float
-) -> str | None:
-    parts = []
-    if throttled_discards:
-        launches = "launch" if throttled_discards == 1 else "launches"
-        parts.append(
-            f"discarded {throttled_discards} {launches} with GPU clock "
-            f"below {min_clock_hz / 1e9:g} GHz"
-        )
-    if unavailable_discards:
-        launches = "launch" if unavailable_discards == 1 else "launches"
-        parts.append(
-            f"discarded {unavailable_discards} {launches} because the GPU clock "
-            "was unavailable"
-        )
-    return ", ".join(parts) if parts else None
