@@ -25,7 +25,13 @@
 #include <pybind11/stl.h>
 #include <pybind11/stl/filesystem.h>
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <exception>
+#include <limits>
+#include <string>
+#include <vector>
 
 #ifndef GPU_LIBM_BENCH_PYTHON_MODULE
 #error "GPU_LIBM_BENCH_PYTHON_MODULE must be defined"
@@ -81,6 +87,98 @@ static py::array requireArray(py::handle Object, bool Writable) {
   return Array;
 }
 
+static py::int_ parseIndex(py::handle Value, const std::string &ErrorMessage,
+                           py::handle NumPyBool) {
+  if (PyBool_Check(Value.ptr()) || py::isinstance(Value, NumPyBool))
+    throw py::type_error(ErrorMessage);
+
+  PyObject *Indexed = PyNumber_Index(Value.ptr());
+  if (!Indexed) {
+    if (PyErr_ExceptionMatches(PyExc_TypeError)) {
+      PyErr_Clear();
+      throw py::type_error(ErrorMessage);
+    }
+    throw py::error_already_set();
+  }
+
+  return py::reinterpret_steal<py::int_>(Indexed);
+}
+
+static Dim3 parseDim3(py::handle Value, const char *Name,
+                      py::handle NumPyBool) {
+  std::string TypeMessage = std::string(Name) + " dimensions must be integers";
+  if (py::isinstance<py::str>(Value) || py::isinstance<py::bytes>(Value))
+    throw py::type_error(TypeMessage);
+
+  PyObject *RawIterator = PyObject_GetIter(Value.ptr());
+  if (!RawIterator) {
+    if (PyErr_ExceptionMatches(PyExc_TypeError)) {
+      PyErr_Clear();
+      throw py::type_error(TypeMessage);
+    }
+    throw py::error_already_set();
+  }
+  auto Iterator = py::reinterpret_steal<py::object>(RawIterator);
+
+  std::vector<py::object> RawDimensions;
+  RawDimensions.reserve(3);
+  while (PyObject *Item = PyIter_Next(Iterator.ptr())) {
+    auto Guard = py::reinterpret_steal<py::object>(Item);
+    if (RawDimensions.size() == 3)
+      throw py::value_error(std::string(Name) +
+                            " must have exactly three dimensions");
+    RawDimensions.push_back(std::move(Guard));
+  }
+  if (PyErr_Occurred())
+    throw py::error_already_set();
+
+  if (RawDimensions.size() != 3)
+    throw py::value_error(std::string(Name) +
+                          " must have exactly three dimensions");
+
+  std::array<std::uint32_t, 3> Parsed{};
+  for (std::size_t Axis = 0; Axis < 3; ++Axis) {
+    auto Dimension = parseIndex(RawDimensions[Axis], TypeMessage, NumPyBool);
+    int Overflow = 0;
+    long long Signed = PyLong_AsLongLongAndOverflow(Dimension.ptr(), &Overflow);
+    if (Signed == -1 && PyErr_Occurred())
+      throw py::error_already_set();
+    if (Overflow < 0 || (Overflow == 0 && Signed <= 0))
+      throw py::value_error(std::string(Name) + " dimensions must be positive");
+    if (Overflow > 0 || Signed > std::numeric_limits<std::uint32_t>::max())
+      throw py::value_error(std::string(Name) +
+                            " dimensions must fit in uint32");
+
+    Parsed[Axis] = static_cast<std::uint32_t>(Signed);
+  }
+
+  return Dim3{Parsed[0], Parsed[1], Parsed[2]};
+}
+
+static std::size_t parseDynamicSharedMemoryBytes(py::handle Value,
+                                                 const py::object &NumPyBool) {
+  auto Parsed = parseIndex(
+      Value, "dynamic_shared_memory_bytes must be an integer", NumPyBool);
+  int Overflow = 0;
+  long long Signed = PyLong_AsLongLongAndOverflow(Parsed.ptr(), &Overflow);
+  if (Signed == -1 && PyErr_Occurred())
+    throw py::error_already_set();
+  if (Overflow < 0 || (Overflow == 0 && Signed < 0))
+    throw py::value_error("dynamic_shared_memory_bytes must be nonnegative");
+
+  std::size_t Bytes = PyLong_AsSize_t(Parsed.ptr());
+  if (Bytes == static_cast<std::size_t>(-1) && PyErr_Occurred()) {
+    if (PyErr_ExceptionMatches(PyExc_OverflowError)) {
+      PyErr_Clear();
+      throw py::value_error(
+          "dynamic_shared_memory_bytes exceeds native size_t limit");
+    }
+    throw py::error_already_set();
+  }
+
+  return Bytes;
+}
+
 namespace {
 
 struct LaunchArguments {
@@ -88,17 +186,20 @@ struct LaunchArguments {
   LaunchConfig Config;
   std::vector<py::array> ScalarStorages;
 
-  LaunchArguments(const py::tuple &Values,
-                  const std::array<std::uint32_t, 3> &GridDim,
-                  const std::array<std::uint32_t, 3> &BlockDim,
-                  std::size_t SharedMemoryBytes)
-      : Config{{GridDim[0], GridDim[1], GridDim[2]},
-               {BlockDim[0], BlockDim[1], BlockDim[2]},
-               SharedMemoryBytes} {
+  LaunchArguments(const py::tuple &Values, py::handle GridDim,
+                  py::handle BlockDim, py::handle DynamicSharedMemoryBytes) {
+    auto NumPy = py::module_::import("numpy");
+    auto NumPyBool = NumPy.attr("bool_");
+    auto NumPyScalar = NumPy.attr("generic");
+
+    Config = LaunchConfig{
+        parseDim3(GridDim, "grid_dim", NumPyBool),
+        parseDim3(BlockDim, "block_dim", NumPyBool),
+        parseDynamicSharedMemoryBytes(DynamicSharedMemoryBytes, NumPyBool),
+    };
+
     KernelArguments.reserve(Values.size());
     ScalarStorages.reserve(Values.size());
-
-    auto NumPyScalar = py::module_::import("numpy").attr("generic");
 
     for (py::handle Value : Values) {
       if (py::isinstance<DeviceBuffer>(Value)) {
@@ -226,32 +327,28 @@ PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
       .def(
           "launch",
           [](const DeviceContext &Context, const DeviceKernel &Kernel,
-             const py::tuple &KernelArguments,
-             const std::array<std::uint32_t, 3> &GridDim,
-             const std::array<std::uint32_t, 3> &BlockDim,
-             std::size_t SharedMemoryBytes) {
+             const py::tuple &KernelArguments, py::handle GridDim,
+             py::handle BlockDim, py::handle DynamicSharedMemoryBytes) {
             LaunchArguments Arguments(KernelArguments, GridDim, BlockDim,
-                                      SharedMemoryBytes);
+                                      DynamicSharedMemoryBytes);
             unwrap(Context.launch(Kernel, Arguments.KernelArguments,
                                   Arguments.Config));
           },
           py::arg("kernel"), py::arg("kernel_arguments"), py::arg("grid_dim"),
-          py::arg("block_dim"), py::arg("shared_memory_bytes"))
+          py::arg("block_dim"), py::arg("dynamic_shared_memory_bytes"))
 
       .def(
           "profile",
           [](const DeviceContext &Context, const DeviceKernel &Kernel,
-             const py::tuple &KernelArguments,
-             const std::array<std::uint32_t, 3> &GridDim,
-             const std::array<std::uint32_t, 3> &BlockDim,
-             std::size_t SharedMemoryBytes, std::set<KernelMetric> Metrics,
+             const py::tuple &KernelArguments, py::handle GridDim,
+             py::handle BlockDim, py::handle DynamicSharedMemoryBytes,
+             const std::set<KernelMetric> &Metrics,
              const py::function &ImageResolver) {
             LaunchArguments Arguments(KernelArguments, GridDim, BlockDim,
-                                      SharedMemoryBytes);
+                                      DynamicSharedMemoryBytes);
             std::exception_ptr CallbackException;
             auto ProfileResult = Context.profile(
-                Kernel, Arguments.KernelArguments, Arguments.Config,
-                std::move(Metrics),
+                Kernel, Arguments.KernelArguments, Arguments.Config, Metrics,
                 [&ImageResolver,
                  &CallbackException]() -> Expected<std::filesystem::path> {
                   try {
@@ -274,7 +371,7 @@ PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
             return Result;
           },
           py::arg("kernel"), py::arg("kernel_arguments"), py::arg("grid_dim"),
-          py::arg("block_dim"), py::arg("shared_memory_bytes"),
+          py::arg("block_dim"), py::arg("dynamic_shared_memory_bytes"),
           py::arg("metrics"), py::kw_only(),
           py::arg("profiling_image_resolver"));
 

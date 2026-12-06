@@ -139,10 +139,13 @@ class KernelRunner:
                 f"launch_config block size ({threads_per_block}) exceeds device "
                 f"max_threads_per_block ({limits.max_threads_per_block})"
             )
-        if launch_config.shared_memory_bytes > limits.max_shared_memory_bytes_per_block:
+        if (
+            launch_config.dynamic_shared_memory_bytes
+            > limits.max_shared_memory_bytes_per_block
+        ):
             raise ValueError(
-                f"launch_config.shared_memory_bytes "
-                f"({launch_config.shared_memory_bytes}) exceeds device limit "
+                f"launch_config.dynamic_shared_memory_bytes "
+                f"({launch_config.dynamic_shared_memory_bytes}) exceeds device limit "
                 f"({limits.max_shared_memory_bytes_per_block})"
             )
 

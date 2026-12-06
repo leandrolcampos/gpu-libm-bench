@@ -23,7 +23,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 
 namespace gpu_libm_bench {
 
@@ -36,12 +35,11 @@ struct Dim3 {
 struct LaunchConfig {
   Dim3 GridDim;
   Dim3 BlockDim;
-  std::size_t SharedMemoryBytes = 0;
+  std::size_t DynamicSharedMemoryBytes = 0;
 
   bool isValid() const {
     return GridDim.X && GridDim.Y && GridDim.Z && BlockDim.X && BlockDim.Y &&
-           BlockDim.Z &&
-           SharedMemoryBytes <= std::numeric_limits<unsigned int>::max();
+           BlockDim.Z;
   }
 };
 

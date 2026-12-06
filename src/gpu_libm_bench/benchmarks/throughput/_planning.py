@@ -70,7 +70,7 @@ class ThroughputLaunchPlan:
         return LaunchConfig(
             grid_dim=(self.grid_size, 1, 1),
             block_dim=(self.block_size, 1, 1),
-            shared_memory_bytes=0,
+            dynamic_shared_memory_bytes=0,
         )
 
 

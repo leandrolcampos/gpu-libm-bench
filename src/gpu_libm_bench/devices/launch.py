@@ -17,39 +17,64 @@
 """GPU kernel launch configurations."""
 
 from dataclasses import dataclass
+from itertools import islice
 from operator import index
 
+import numpy as np
 
-@dataclass(frozen=True, slots=True)
+_UINT32_MAX = (1 << 32) - 1
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class LaunchConfig:
     grid_dim: tuple[int, int, int] = (1, 1, 1)
     block_dim: tuple[int, int, int] = (1, 1, 1)
-    shared_memory_bytes: int = 0
+    dynamic_shared_memory_bytes: int = 0
 
     def __post_init__(self) -> None:
         for name, dimensions in (
             ("grid_dim", self.grid_dim),
             ("block_dim", self.block_dim),
         ):
+            if isinstance(dimensions, (str, bytes)):
+                raise TypeError(f"{name} dimensions must be integers")
             try:
-                normalized = tuple(index(dimension) for dimension in dimensions)
+                raw = tuple(islice(dimensions, 4))
             except TypeError as error:
                 raise TypeError(f"{name} dimensions must be integers") from error
 
-            if len(normalized) != 3:
+            if len(raw) != 3:
                 raise ValueError(f"{name} must have exactly three dimensions")
+
+            normalized = tuple(
+                _normalize_integer(dimension, f"{name} dimensions must be integers")
+                for dimension in raw
+            )
 
             if any(dimension <= 0 for dimension in normalized):
                 raise ValueError(f"{name} dimensions must be positive")
 
+            if any(dimension > _UINT32_MAX for dimension in normalized):
+                raise ValueError(f"{name} dimensions must fit in uint32")
+
             object.__setattr__(self, name, normalized)
 
-        try:
-            shared_memory_bytes = index(self.shared_memory_bytes)
-        except TypeError as error:
-            raise TypeError("shared_memory_bytes must be an integer") from error
+        dynamic_shared_memory_bytes = _normalize_integer(
+            self.dynamic_shared_memory_bytes,
+            "dynamic_shared_memory_bytes must be an integer",
+        )
+        if dynamic_shared_memory_bytes < 0:
+            raise ValueError("dynamic_shared_memory_bytes must be nonnegative")
 
-        if shared_memory_bytes < 0:
-            raise ValueError("shared_memory_bytes must be nonnegative")
+        object.__setattr__(
+            self, "dynamic_shared_memory_bytes", dynamic_shared_memory_bytes
+        )
 
-        object.__setattr__(self, "shared_memory_bytes", shared_memory_bytes)
+
+def _normalize_integer(value: object, message: str) -> int:
+    if isinstance(value, (bool, np.bool_)):
+        raise TypeError(message)
+    try:
+        return index(value)  # type: ignore[arg-type]
+    except TypeError as error:
+        raise TypeError(message) from error

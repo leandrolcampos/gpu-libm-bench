@@ -21,6 +21,7 @@ import os
 from collections.abc import Iterator
 from dataclasses import replace
 from functools import partial
+from itertools import repeat
 from math import prod
 from pathlib import Path
 from unittest.mock import Mock
@@ -498,8 +499,34 @@ def test_native_launch_and_profile_reject_invalid_arguments(
     with pytest.raises(TypeError, match="Python objects"):
         operation(kernel, (object_scalar,), (1, 1, 1), (1, 1, 1), 0, **options)
 
-    with pytest.raises(ValueError, match="configuration"):
-        operation(kernel, kernel_arguments, (0, 1, 1), (1, 1, 1), 0, **options)
+    def four_then_fail() -> Iterator[int]:
+        yield from (1, 1, 1, 1)
+        raise RuntimeError("iterator should not be read past the fourth item")
+
+    for grid_dim, block_dim, dynamic_shared_memory_bytes, error, message in (
+        ((1, 1), (1, 1, 1), 0, ValueError, "three dimensions"),
+        (four_then_fail(), (1, 1, 1), 0, ValueError, "three dimensions"),
+        ((1, 1, 1), repeat(1), 0, ValueError, "three dimensions"),
+        ((0, 1, 1), (1, 1, 1), 0, ValueError, "must be positive"),
+        ((-1, 1, 1), (1, 1, 1), 0, ValueError, "must be positive"),
+        ((1 << 32, 1, 1), (1, 1, 1), 0, ValueError, "fit in uint32"),
+        ((True, 1, 1), (1, 1, 1), 0, TypeError, "must be integers"),
+        ((1, 1, 1), (1, np.bool_(True), 1), 0, TypeError, "must be integers"),
+        ((1, 1, 1), (1, 1, 1), -1, ValueError, "must be nonnegative"),
+        ((1, 1, 1), (1, 1, 1), False, TypeError, "must be an integer"),
+        ((1, 1, 1), (1, 1, 1), np.bool_(False), TypeError, "must be an integer"),
+        ((1, 1, 1), (1, 1, 1), 1 << 32, ValueError, "CUDA launch limit"),
+        ((1, 1, 1), (1, 1, 1), 1 << 64, ValueError, "native size_t limit"),
+    ):
+        with pytest.raises(error, match=message):
+            operation(
+                kernel,
+                kernel_arguments,
+                grid_dim,
+                block_dim,
+                dynamic_shared_memory_bytes,
+                **options,
+            )
 
     if operation_name != "launch":
         with pytest.raises(ValueError, match="at least one metric"):
@@ -515,6 +542,50 @@ def test_native_launch_and_profile_reject_invalid_arguments(
     image_resolver.assert_not_called()
     native.copy_to_host(destination, buffer)
     np.testing.assert_array_equal(destination, source)
+
+
+def test_native_launch_accepts_uint32_upper_bound_and_index_protocol(
+    context: DeviceContext, image: DeviceImage, spec: KernelSpec
+) -> None:
+    class IndexValue:
+        def __init__(self, value: int) -> None:
+            self._value = value
+
+        def __index__(self) -> int:
+            return self._value
+
+    native = context._native
+    kernel = load_kernel(context, image, spec)._native
+    buffer = native.create_buffer(4)
+    kernel_arguments = (np.uint64(1), buffer, buffer)
+    source = np.zeros(1, dtype=np.float32)
+    destination = np.empty_like(source)
+    native.copy_to_device(buffer, source)
+
+    upper = (1 << 32) - 1
+    for grid_dim, block_dim, dynamic_shared_memory_bytes in (
+        ((IndexValue(upper), 1, 1), (1, 1, 1), 0),
+        ((1, 1, 1), (1, IndexValue(upper), 1), 0),
+        ((1, 1, 1), (1, 1, 1), IndexValue(upper)),
+    ):
+        with pytest.raises(RuntimeError, match="cuLaunchKernel"):
+            native.launch(
+                kernel,
+                kernel_arguments,
+                grid_dim,
+                block_dim,
+                dynamic_shared_memory_bytes,
+            )
+
+    native.launch(
+        kernel,
+        kernel_arguments,
+        (IndexValue(1), 1, 1),
+        (IndexValue(1), 1, 1),
+        IndexValue(0),
+    )
+    native.copy_to_host(destination, buffer)
+    np.testing.assert_allclose(destination, np.exp(source), rtol=4e-7)
 
 
 def test_native_execution_accepts_keyword_arguments(
@@ -536,7 +607,7 @@ def test_native_execution_accepts_keyword_arguments(
         "kernel_arguments": (np.uint64(source.size), y, x),
         "grid_dim": (1, 1, 1),
         "block_dim": (32, 1, 1),
-        "shared_memory_bytes": 0,
+        "dynamic_shared_memory_bytes": 0,
     }
 
     native.launch(**launch_arguments)

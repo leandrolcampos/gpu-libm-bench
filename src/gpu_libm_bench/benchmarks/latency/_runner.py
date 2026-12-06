@@ -40,7 +40,7 @@ from .._batch_stream import prepare_input_arrays
 from .._throttle import ThrottlePolicy, format_discard_summary
 
 _SINGLE_THREAD_LAUNCH = LaunchConfig(
-    grid_dim=(1, 1, 1), block_dim=(1, 1, 1), shared_memory_bytes=0
+    grid_dim=(1, 1, 1), block_dim=(1, 1, 1), dynamic_shared_memory_bytes=0
 )
 _CHAIN_PARAMETER_DTYPE = np.dtype(np.uint32)
 CHAIN_PARAMETER_MAX = int(np.iinfo(_CHAIN_PARAMETER_DTYPE).max)

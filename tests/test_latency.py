@@ -186,7 +186,7 @@ class _FakeContext:
     def launch(self, kernel, *arguments, config: LaunchConfig) -> None:
         assert config.grid_dim == (1, 1, 1)
         assert config.block_dim == (1, 1, 1)
-        assert config.shared_memory_bytes == 0
+        assert config.dynamic_shared_memory_bytes == 0
         self._execute(kernel, arguments, profile_clock=False)
 
     def launch_and_profile(
@@ -198,7 +198,7 @@ class _FakeContext:
     ) -> KernelProfile:
         assert config.grid_dim == (1, 1, 1)
         assert config.block_dim == (1, 1, 1)
-        assert config.shared_memory_bytes == 0
+        assert config.dynamic_shared_memory_bytes == 0
         assert metrics == {KernelMetric.CLOCK_FREQUENCY}
         clock_hz = self._execute(kernel, arguments, profile_clock=True)
         return KernelProfile(clock_frequency_hz=clock_hz)

@@ -102,7 +102,7 @@ public:
   Expected<KernelProfile>
   profile(const DeviceKernel &Kernel,
           const std::vector<KernelArgument> &KernelArguments,
-          const LaunchConfig &Config, std::set<KernelMetric> Metrics,
+          const LaunchConfig &Config, const std::set<KernelMetric> &Metrics,
           const ProfilingImageResolver &ImageResolver) const;
 
 private:

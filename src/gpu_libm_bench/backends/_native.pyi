@@ -94,7 +94,7 @@ class DeviceContext:
         kernel_arguments: tuple[DeviceBuffer | np.generic, ...],
         grid_dim: tuple[int, int, int],
         block_dim: tuple[int, int, int],
-        shared_memory_bytes: int,
+        dynamic_shared_memory_bytes: int,
     ) -> None: ...
     def profile(
         self,
@@ -102,7 +102,7 @@ class DeviceContext:
         kernel_arguments: tuple[DeviceBuffer | np.generic, ...],
         grid_dim: tuple[int, int, int],
         block_dim: tuple[int, int, int],
-        shared_memory_bytes: int,
+        dynamic_shared_memory_bytes: int,
         metrics: Set[KernelMetric],
         *,
         profiling_image_resolver: Callable[[], Path],

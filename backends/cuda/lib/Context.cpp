@@ -23,6 +23,7 @@
 #include "Utils.hpp"
 
 #include <array>
+#include <limits>
 
 namespace gpu_libm_bench::cuda {
 
@@ -351,14 +352,15 @@ Expected<KernelProfile>
 DeviceContext::profile(const DeviceKernel &Kernel,
                        const std::vector<KernelArgument> &KernelArguments,
                        const LaunchConfig &Config,
-                       std::set<KernelMetric> Metrics,
+                       const std::set<KernelMetric> &Metrics,
                        const ProfilingImageResolver &ImageResolver) const {
   auto Launch = prepareKernelLaunch(Kernel, KernelArguments, Config);
   if (!Launch)
     return std::move(Launch).error();
 
-  if (auto Err = detail::KernelProfiler::validateMetrics(Metrics))
-    return Err;
+  auto SelectedMetrics = detail::KernelProfiler::selectMetrics(Metrics);
+  if (!SelectedMetrics)
+    return std::move(SelectedMetrics).error();
 
   if (!Profiler)
     if (auto Err = initializeProfiler(ImageResolver))
@@ -368,7 +370,8 @@ DeviceContext::profile(const DeviceKernel &Kernel,
   if (!Guard)
     return std::move(Guard).error();
 
-  return Profiler->profile([&] { return enqueueKernel(*Launch); }, Metrics);
+  return Profiler->profile([&] { return enqueueKernel(*Launch); },
+                           *SelectedMetrics);
 }
 
 //===----------------------------------------------------------------------===//
@@ -389,6 +392,12 @@ DeviceContext::prepareKernelLaunch(
   if (!Config.isValid())
     return Error{ErrorKind::InvalidArgument,
                  "invalid kernel launch configuration"};
+  if (Config.DynamicSharedMemoryBytes >
+      std::numeric_limits<unsigned int>::max())
+    return Error{ErrorKind::InvalidArgument,
+                 "dynamic_shared_memory_bytes exceeds CUDA launch limit (" +
+                     std::to_string(std::numeric_limits<unsigned int>::max()) +
+                     " bytes)"};
 
   PreparedKernelLaunch Launch(static_cast<CUfunction>(Kernel.Function), Config,
                               KernelArguments.size());
@@ -455,7 +464,7 @@ Error DeviceContext::enqueueKernel(PreparedKernelLaunch &Launch) const {
       cuLaunchKernel(
           Launch.Function, Config.GridDim.X, Config.GridDim.Y, Config.GridDim.Z,
           Config.BlockDim.X, Config.BlockDim.Y, Config.BlockDim.Z,
-          static_cast<unsigned int>(Config.SharedMemoryBytes),
+          static_cast<unsigned int>(Config.DynamicSharedMemoryBytes),
           static_cast<CUstream>(Stream), Launch.Arguments.data(), nullptr),
       "cuLaunchKernel");
 }

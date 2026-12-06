@@ -82,7 +82,7 @@ def test_profile_converts_arguments_metrics_and_result(
         (buffer._native, scalar),
         config.grid_dim,
         config.block_dim,
-        config.shared_memory_bytes,
+        config.dynamic_shared_memory_bytes,
         {backend.KernelMetric[metric.name] for metric in metrics},
         profiling_image_resolver=context._resolve_profiling_image,
     )

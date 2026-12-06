@@ -247,7 +247,7 @@ class DeviceContext:
             native_kernel_arguments,
             config.grid_dim,
             config.block_dim,
-            config.shared_memory_bytes,
+            config.dynamic_shared_memory_bytes,
         )
 
     def launch_and_profile(
@@ -274,7 +274,7 @@ class DeviceContext:
             native_kernel_arguments,
             config.grid_dim,
             config.block_dim,
-            config.shared_memory_bytes,
+            config.dynamic_shared_memory_bytes,
             native_metrics,
             profiling_image_resolver=self._resolve_profiling_image,
         )

@@ -18,10 +18,13 @@
 
 import subprocess
 import sys
+from collections.abc import Iterator
+from itertools import repeat
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, PropertyMock
 
+import numpy as np
 import pytest
 
 from gpu_libm_bench.backends import BackendModuleNotFoundError, _loading
@@ -190,6 +193,43 @@ def test_backend_dependency_failure_is_preserved(
     assert not isinstance(caught.value, BackendModuleNotFoundError)
 
 
+def test_launch_configuration_accepts_uint32_upper_bound_and_requires_keywords() -> (
+    None
+):
+    class IndexValue:
+        def __init__(self, value: int) -> None:
+            self._value = value
+
+        def __index__(self) -> int:
+            return self._value
+
+    upper = (1 << 32) - 1
+    config = LaunchConfig(
+        grid_dim=(IndexValue(upper), 1, 1),
+        block_dim=(1, IndexValue(upper), 1),
+        dynamic_shared_memory_bytes=IndexValue(1 << 32),
+    )
+    assert config.grid_dim == (upper, 1, 1)
+    assert config.block_dim == (1, upper, 1)
+    assert config.dynamic_shared_memory_bytes == 1 << 32
+
+    with pytest.raises(TypeError, match="positional"):
+        LaunchConfig((1, 1, 1))
+
+
+def test_launch_configuration_stops_reading_after_fourth_dimension() -> None:
+    def four_then_fail() -> Iterator[int]:
+        yield from (1, 1, 1, 1)
+        raise RuntimeError("iterator should not be read past the fourth item")
+
+    with pytest.raises(ValueError, match="grid_dim must have exactly three dimensions"):
+        LaunchConfig(grid_dim=four_then_fail())
+    with pytest.raises(
+        ValueError, match="block_dim must have exactly three dimensions"
+    ):
+        LaunchConfig(block_dim=repeat(1))
+
+
 @pytest.mark.parametrize(
     ("parameters", "error", "message"),
     [
@@ -205,21 +245,48 @@ def test_backend_dependency_failure_is_preserved(
         ),
         ({"grid_dim": (-1, 1, 1)}, ValueError, "grid_dim dimensions must be positive"),
         ({"block_dim": (1, 0, 1)}, ValueError, "block_dim dimensions must be positive"),
+        (
+            {"grid_dim": (1 << 32, 1, 1)},
+            ValueError,
+            "grid_dim dimensions must fit in uint32",
+        ),
+        (
+            {"block_dim": (1, 1, 1 << 32)},
+            ValueError,
+            "block_dim dimensions must fit in uint32",
+        ),
         ({"grid_dim": (1, 1.5, 1)}, TypeError, "grid_dim dimensions must be integers"),
+        ({"grid_dim": (True, 1, 1)}, TypeError, "grid_dim dimensions must be integers"),
+        (
+            {"block_dim": (1, np.bool_(True), 1)},
+            TypeError,
+            "block_dim dimensions must be integers",
+        ),
         (
             {"block_dim": (1, "1", 1)},
             TypeError,
             "block_dim dimensions must be integers",
         ),
+        ({"grid_dim": "123"}, TypeError, "grid_dim dimensions must be integers"),
         (
-            {"shared_memory_bytes": -1},
+            {"dynamic_shared_memory_bytes": -1},
             ValueError,
-            "shared_memory_bytes must be nonnegative",
+            "dynamic_shared_memory_bytes must be nonnegative",
         ),
         (
-            {"shared_memory_bytes": 1.5},
+            {"dynamic_shared_memory_bytes": 1.5},
             TypeError,
-            "shared_memory_bytes must be an integer",
+            "dynamic_shared_memory_bytes must be an integer",
+        ),
+        (
+            {"dynamic_shared_memory_bytes": False},
+            TypeError,
+            "dynamic_shared_memory_bytes must be an integer",
+        ),
+        (
+            {"dynamic_shared_memory_bytes": np.bool_(False)},
+            TypeError,
+            "dynamic_shared_memory_bytes must be an integer",
         ),
     ],
 )

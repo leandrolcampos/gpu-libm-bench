@@ -707,7 +707,7 @@ def test_runner_accepts_launch_at_device_limits() -> None:
         launch_config=LaunchConfig(
             grid_dim=limits.max_grid_dim,
             block_dim=limits.max_block_dim,
-            shared_memory_bytes=limits.max_shared_memory_bytes_per_block,
+            dynamic_shared_memory_bytes=limits.max_shared_memory_bytes_per_block,
         ),
     )
 
@@ -726,9 +726,9 @@ def test_runner_accepts_launch_at_device_limits() -> None:
             LaunchConfig(
                 grid_dim=(1, 1, 1),
                 block_dim=(32, 1, 1),
-                shared_memory_bytes=48 * 1024 + 1,
+                dynamic_shared_memory_bytes=48 * 1024 + 1,
             ),
-            "shared_memory_bytes",
+            "dynamic_shared_memory_bytes",
         ),
     ],
 )
