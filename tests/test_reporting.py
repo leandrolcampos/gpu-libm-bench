@@ -292,6 +292,7 @@ def test_domain_tables_preserve_widths_and_values(experiment: ExperimentResult) 
         stdev=765432.1,
         min=10000000.0,
         max=15000000.0,
+        num_observations=2_048,
     )
     large = replace(
         experiment,
@@ -313,6 +314,7 @@ def test_domain_tables_preserve_widths_and_values(experiment: ExperimentResult) 
     row = next(line for line in output.splitlines() if "1.2346e+07" in line)
     assert len(row) > 40
     assert "7.6543e+05" in row and "1.5e+07" in row
+    assert row.split("│")[6].strip() == "2,048"
 
 
 @pytest.mark.parametrize(
@@ -462,7 +464,7 @@ def test_report_shows_collection_observation_range(
         config=replace(config, metric=replace(metric, collection=collection)),
     )
 
-    assert "(2048–32768 observations)" in _render(experiment, show_details=True)
+    assert "(2,048–32,768 observations)" in _render(experiment, show_details=True)
 
 
 def test_report_identifies_libraries_with_different_measurement_settings(
@@ -501,7 +503,7 @@ def test_report_identifies_libraries_with_different_measurement_settings(
     )[0]
     assert "chain length 512" in original
     assert "Estimates:" not in original
-    assert "chain length 1024, 1 pass," in variant
+    assert "chain length 1,024, 1 pass," in variant
     assert (
         "      Estimates: median chain step 5 ns/call, p90 fixed cost 0 ns" in variant
     )
@@ -589,14 +591,14 @@ def test_report_stationarity_details(
     rounds = "1 round" if num_rounds == 1 else f"{num_rounds} rounds"
     assert f"    Stationarity: {label} ({rounds})\n" in details
     assert (
-        "      2x chain (length 1024): equivalence bounds" in details
+        "      2x chain (length 1,024): equivalence bounds" in details
     ) == has_contrasts
     assert (
         "      +1 pass (3 passes): equivalence bounds [0.99, 1.01]" in details
     ) == has_contrasts
     if status is LatencyStationarityStatus.DRIFT_DETECTED:
         assert (
-            "      2x chain (length 1024): equivalence bounds [1.035, 1.045], "
+            "      2x chain (length 1,024): equivalence bounds [1.035, 1.045], "
             "drift bounds [1.03, 1.05]\n"
         ) in details
         assert (
@@ -678,12 +680,13 @@ def test_throughput_report_renders_aggregate_and_details(
         )
     )
     library = experiment.results_for(LatencyResults)[0]
+    durations_ms = (1.0, 2.0) if calibrated else (1.0,) * 2_048
     measurement = ThroughputMeasurement(
         domain=next(iter(library)),
         device_info=experiment.device_info,
         calibration=calibration,
-        durations_ms=(1.0, 2.0) if calibrated else (1.0, 1.0),
-        clock_hz_by_batch=(2e9, 2e9),
+        durations_ms=durations_ms,
+        clock_hz_by_batch=(2e9,) * len(durations_ms),
         stage_alpha=0.05,
         stationarity=stationarity,
     )
@@ -698,12 +701,14 @@ def test_throughput_report_renders_aggregate_and_details(
     assert "Aggregate" in summary
     assert ("0.34953" if calibrated else "0.52429") in summary
     assert "Observations" in summary and "Stationarity" in summary
+    row = next(line for line in summary.splitlines() if "llvm-libm" in line)
+    assert row.split("│")[6].strip() == ("2" if calibrated else "2,048")
     assert "Precision of aggregate" not in summary
 
     details = _render(report, show_details=True)
     assert "total calls / total GPU time" in details
     assert "Precision of aggregate: CI [" in details
-    assert "16 blocks/grid, batch size 32768, 4 groups/thread, 16 passes" in details
+    assert "16 blocks/grid, batch size 32,768, 4 groups/thread, 16 passes" in details
     assert "Mean clock frequency: 2 GHz" in details
     assert "L2 cache" not in details
     if calibrated:

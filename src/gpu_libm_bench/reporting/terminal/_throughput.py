@@ -73,7 +73,7 @@ def _format_row(library: str, result: ThroughputResult) -> tuple[str, ...]:
         format_number(result.stdev),
         format_number(result.min),
         format_number(result.max),
-        str(result.num_observations),
+        f"{result.num_observations:,}",
         result.measurement.stationarity.status.value.replace("_", " "),
     )
 
@@ -82,9 +82,9 @@ def _methodology(config: ThroughputConfig) -> Text:
     collection = config.collection
     min_observations = collection.min_observations
     max_observations = collection.max_observations
-    observations = str(min_observations)
+    observations = f"{min_observations:,}"
     if min_observations != max_observations:
-        observations += f"–{max_observations}"
+        observations += f"–{max_observations:,}"
     confidence = format_number(100 * collection.confidence_level)
     target_error = format_number(100 * collection.max_relative_error)
 
@@ -106,8 +106,8 @@ def _methodology(config: ThroughputConfig) -> Text:
         f"Collection: {confidence}% confidence, "
         f"target relative error ≤ {target_error}% ({observations} observations)\n"
         f"Stationarity check: {stationarity}\n"
-        f"Warmup: {warmup.initial_launches} initial {launches}, "
-        f"{warmup.between_kernel_launches} on library switch\n"
+        f"Warmup: {warmup.initial_launches:,} initial {launches}, "
+        f"{warmup.between_kernel_launches:,} on library switch\n"
         f"Throttle: min clock ratio {format_number(config.throttle.min_clock_ratio)}"
     )
 
@@ -130,10 +130,10 @@ def _case_details(result: ThroughputResult) -> Text:
         f"approx. standard error {standard_error} {result.unit}, "
         f"max relative error {relative_error}",
         f"Calibration: unroll factor {launch.unroll_factor}, "
-        f"{launch.block_size} threads/block, {launch.grid_size} blocks/grid, "
-        f"batch size {launch.batch_size}, "
-        f"{launch.num_groups_per_thread} groups/thread, "
-        f"{calibration.num_passes} {passes}",
+        f"{launch.block_size:,} threads/block, {launch.grid_size:,} blocks/grid, "
+        f"batch size {launch.batch_size:,}, "
+        f"{launch.num_groups_per_thread:,} groups/thread, "
+        f"{calibration.num_passes:,} {passes}",
     ]
 
     if calibration.fixed_cost_ms is not None and calibration.pass_step_ms is not None:
