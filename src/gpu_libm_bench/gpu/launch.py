@@ -21,8 +21,6 @@ from itertools import islice
 
 from ._validation import normalize_integer
 
-_UINT32_MAX = (1 << 32) - 1
-
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LaunchConfig:
@@ -35,29 +33,7 @@ class LaunchConfig:
             ("grid_dim", self.grid_dim),
             ("block_dim", self.block_dim),
         ):
-            if isinstance(dimensions, (str, bytes)):
-                raise TypeError(f"{name} dimensions must be integers")
-            try:
-                raw = tuple(islice(dimensions, 4))
-            except TypeError as error:
-                raise TypeError(f"{name} dimensions must be integers") from error
-
-            if len(raw) != 3:
-                raise ValueError(f"{name} must have exactly three dimensions")
-
-            normalized = tuple(
-                normalize_integer(
-                    dimension, message=f"{name} dimensions must be integers"
-                )
-                for dimension in raw
-            )
-
-            if any(dimension <= 0 for dimension in normalized):
-                raise ValueError(f"{name} dimensions must be positive")
-
-            if any(dimension > _UINT32_MAX for dimension in normalized):
-                raise ValueError(f"{name} dimensions must fit in uint32")
-
+            normalized = _normalize_dimensions(dimensions, name=name)
             object.__setattr__(self, name, normalized)
 
         dynamic_shared_memory_bytes = normalize_integer(
@@ -70,3 +46,32 @@ class LaunchConfig:
         object.__setattr__(
             self, "dynamic_shared_memory_bytes", dynamic_shared_memory_bytes
         )
+
+
+def _normalize_dimensions(
+    dimensions: tuple[int, int, int], *, name: str
+) -> tuple[int, int, int]:
+    if isinstance(dimensions, (str, bytes)):
+        raise TypeError(f"{name} dimensions must be integers")
+    try:
+        raw = tuple(islice(dimensions, 4))
+    except TypeError as error:
+        raise TypeError(f"{name} dimensions must be integers") from error
+
+    if len(raw) != 3:
+        raise ValueError(f"{name} must have exactly three dimensions")
+
+    normalized = tuple(
+        normalize_integer(dimension, message=f"{name} dimensions must be integers")
+        for dimension in raw
+    )
+
+    if any(dimension <= 0 for dimension in normalized):
+        raise ValueError(f"{name} dimensions must be positive")
+
+    max_dimension = (1 << 32) - 1
+    if any(dimension > max_dimension for dimension in normalized):
+        raise ValueError(f"{name} dimensions must fit in uint32")
+
+    x, y, z = normalized
+    return x, y, z

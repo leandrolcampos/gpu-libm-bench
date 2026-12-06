@@ -595,9 +595,21 @@ def test_native_launch_and_profile_reject_invalid_arguments(
         yield from (1, 1, 1, 1)
         raise RuntimeError("iterator should not be read past the fourth item")
 
+    def fail_on_fourth() -> Iterator[int]:
+        yield from (1, 1, 1)
+        raise RuntimeError("could not read the fourth item")
+
     for grid_dim, block_dim, dynamic_shared_memory_bytes, error, message in (
         ((1, 1), (1, 1, 1), 0, ValueError, "three dimensions"),
+        ((False, 1, 1, 1), (1, 1, 1), 0, ValueError, "three dimensions"),
         (four_then_fail(), (1, 1, 1), 0, ValueError, "three dimensions"),
+        (
+            fail_on_fourth(),
+            (1, 1, 1),
+            0,
+            RuntimeError,
+            "could not read the fourth item",
+        ),
         ((1, 1, 1), repeat(1), 0, ValueError, "three dimensions"),
         ((0, 1, 1), (1, 1, 1), 0, ValueError, "must be positive"),
         ((-1, 1, 1), (1, 1, 1), 0, ValueError, "must be positive"),
@@ -658,7 +670,7 @@ def test_native_launch_accepts_uint32_upper_bound_and_index_protocol(
     destination = np.empty_like(source)
     native.copy_to_device(destination=buffer, source=source)
 
-    upper = (1 << 32) - 1
+    upper = int(np.iinfo(np.uint32).max)
     for grid_dim, block_dim, dynamic_shared_memory_bytes in (
         ((IndexValue(upper), 1, 1), (1, 1, 1), 0),
         ((1, 1, 1), (1, IndexValue(upper), 1), 0),

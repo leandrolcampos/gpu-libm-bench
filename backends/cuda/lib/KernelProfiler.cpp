@@ -196,17 +196,7 @@ KernelProfiler::profile(const std::function<Error()> &EnqueueKernel,
     ~ProfilingGuard() { reportCleanupError(Profiler.unblock()); }
   } Guard{*this};
 
-  CUdeviceptr Released =
-      DeviceStreamControl + offsetof(StreamControl, Released);
-  CUdeviceptr TimedOut =
-      DeviceStreamControl + offsetof(StreamControl, TimedOut);
-  std::uint64_t TimeoutTicks = 5'000'000'000;
-  void *Arguments[] = {&Released, &TimedOut, &TimeoutTicks};
-
-  NeedsUnblock = true;
-  if (auto Err = check(cuLaunchKernel(BlockStream, 1, 1, 1, 1, 1, 1, 0, Stream,
-                                      Arguments, nullptr),
-                       "cuLaunchKernel(blockStream)"))
+  if (auto Err = block())
     return Err;
 
   // Keep counter kernels outside the timing events.
@@ -242,6 +232,11 @@ KernelProfiler::profile(const std::function<Error()> &EnqueueKernel,
     return Error{ErrorKind::Runtime,
                  "kernel profiling blocking kernel timed out"};
 
+  return readProfile(Metrics);
+}
+
+Expected<KernelProfile>
+KernelProfiler::readProfile(MetricSelection Metrics) const {
   KernelProfile Profile;
   if (Metrics.ClockFrequency) {
     const auto &[Start, Stop] = *CachedClockFrequency->HostReadings;
@@ -336,6 +331,20 @@ Error KernelProfiler::prepareDuration() {
 //===----------------------------------------------------------------------===//
 // Stream operations
 //===----------------------------------------------------------------------===//
+
+Error KernelProfiler::block() {
+  CUdeviceptr Released =
+      DeviceStreamControl + offsetof(StreamControl, Released);
+  CUdeviceptr TimedOut =
+      DeviceStreamControl + offsetof(StreamControl, TimedOut);
+  std::uint64_t TimeoutTicks = 5'000'000'000;
+  void *Arguments[] = {&Released, &TimedOut, &TimeoutTicks};
+
+  NeedsUnblock = true;
+  return check(cuLaunchKernel(BlockStream, 1, 1, 1, 1, 1, 1, 0, Stream,
+                              Arguments, nullptr),
+               "cuLaunchKernel(blockStream)");
+}
 
 Error KernelProfiler::recordClockCounters(CUdeviceptr Destination) {
   CUdeviceptr SteadyCounter = Destination + offsetof(ClockCounters, Steady);

@@ -365,7 +365,7 @@ def test_backend_dependency_failure_is_preserved(
 def test_launch_configuration_accepts_uint32_upper_bound_and_requires_keywords() -> (
     None
 ):
-    upper = (1 << 32) - 1
+    upper = int(np.iinfo(np.uint32).max)
     config = LaunchConfig(
         grid_dim=(_IndexValue(upper), 1, 1),
         block_dim=(1, _IndexValue(upper), 1),
@@ -404,6 +404,11 @@ def test_launch_configuration_stops_reading_after_fourth_dimension() -> None:
             {"block_dim": (1, 1, 1, 1)},
             ValueError,
             "block_dim must have exactly three dimensions",
+        ),
+        (
+            {"grid_dim": (False, 1, 1, 1)},
+            ValueError,
+            "grid_dim must have exactly three dimensions",
         ),
         ({"grid_dim": (-1, 1, 1)}, ValueError, "grid_dim dimensions must be positive"),
         ({"block_dim": (1, 0, 1)}, ValueError, "block_dim dimensions must be positive"),

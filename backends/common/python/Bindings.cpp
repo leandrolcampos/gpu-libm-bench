@@ -117,9 +117,9 @@ static py::int_ parseIndex(py::handle Value, const std::string &ErrorMessage,
   return py::reinterpret_steal<py::int_>(Indexed);
 }
 
-static Dim3 parseDim3(py::handle Value, const char *Name,
-                      py::handle NumPyBool) {
-  std::string TypeMessage = std::string(Name) + " dimensions must be integers";
+static std::array<py::object, 3>
+readDimensions(py::handle Value, const char *Name,
+               const std::string &TypeMessage) {
   if (py::isinstance<py::str>(Value) || py::isinstance<py::bytes>(Value))
     throw py::type_error(TypeMessage);
 
@@ -133,24 +133,39 @@ static Dim3 parseDim3(py::handle Value, const char *Name,
   }
   auto Iterator = py::reinterpret_steal<py::object>(RawIterator);
 
-  std::vector<py::object> RawDimensions;
-  RawDimensions.reserve(3);
-  while (PyObject *Item = PyIter_Next(Iterator.ptr())) {
-    auto Guard = py::reinterpret_steal<py::object>(Item);
-    if (RawDimensions.size() == 3)
-      throw py::value_error(std::string(Name) +
-                            " must have exactly three dimensions");
-    RawDimensions.push_back(std::move(Guard));
+  const auto WrongLength = [Name] {
+    return py::value_error(std::string(Name) +
+                           " must have exactly three dimensions");
+  };
+  std::array<py::object, 3> Dimensions;
+  for (auto &Dimension : Dimensions) {
+    auto Item = py::reinterpret_steal<py::object>(PyIter_Next(Iterator.ptr()));
+    if (Item) {
+      Dimension = std::move(Item);
+      continue;
+    }
+    if (PyErr_Occurred())
+      throw py::error_already_set();
+    throw WrongLength();
   }
+
+  // Probe just one extra item before converting any of the dimensions.
+  auto Extra = py::reinterpret_steal<py::object>(PyIter_Next(Iterator.ptr()));
+  if (Extra)
+    throw WrongLength();
   if (PyErr_Occurred())
     throw py::error_already_set();
 
-  if (RawDimensions.size() != 3)
-    throw py::value_error(std::string(Name) +
-                          " must have exactly three dimensions");
+  return Dimensions;
+}
+
+static Dim3 parseDim3(py::handle Value, const char *Name,
+                      py::handle NumPyBool) {
+  const auto TypeMessage = std::string(Name) + " dimensions must be integers";
+  auto RawDimensions = readDimensions(Value, Name, TypeMessage);
 
   std::array<std::uint32_t, 3> Parsed{};
-  for (std::size_t Axis = 0; Axis < 3; ++Axis) {
+  for (std::size_t Axis = 0; Axis < Parsed.size(); ++Axis) {
     auto Dimension = parseIndex(RawDimensions[Axis], TypeMessage, NumPyBool);
     int Overflow = 0;
     long long Signed = PyLong_AsLongLongAndOverflow(Dimension.ptr(), &Overflow);
@@ -217,25 +232,63 @@ struct LaunchArguments {
     for (py::handle Value : Values) {
       if (py::isinstance<DeviceBuffer>(Value)) {
         KernelArguments.emplace_back(&Value.cast<const DeviceBuffer &>());
-      } else {
-        if (!py::isinstance(Value, NumPyScalar))
-          throw py::type_error(
-              "kernel arguments must be device buffers or NumPy scalars");
-
-        auto ScalarStorage = py::array::ensure(Value);
-        if (!ScalarStorage ||
-            ScalarStorage.dtype().attr("hasobject").cast<bool>())
-          throw py::type_error(
-              "kernel scalar storage must not contain Python objects");
-
-        ScalarStorages.push_back(std::move(ScalarStorage));
-        KernelArguments.emplace_back(ScalarStorages.back().data());
+        continue;
       }
+
+      if (!py::isinstance(Value, NumPyScalar))
+        throw py::type_error(
+            "kernel arguments must be device buffers or NumPy scalars");
+
+      auto ScalarStorage = py::array::ensure(Value);
+      if (!ScalarStorage ||
+          ScalarStorage.dtype().attr("hasobject").cast<bool>())
+        throw py::type_error(
+            "kernel scalar storage must not contain Python objects");
+
+      ScalarStorages.push_back(std::move(ScalarStorage));
+      KernelArguments.emplace_back(ScalarStorages.back().data());
     }
   }
 };
 
 } // namespace
+
+//===----------------------------------------------------------------------===//
+// Profiling
+//===----------------------------------------------------------------------===//
+
+static py::dict launchAndProfile(DeviceStream &Stream,
+                                 const DeviceKernel &Kernel,
+                                 const py::tuple &KernelArguments,
+                                 py::handle GridDim, py::handle BlockDim,
+                                 py::handle DynamicSharedMemoryBytes,
+                                 const std::set<KernelMetric> &Metrics,
+                                 const py::function &ImageResolver) {
+  LaunchArguments Arguments(KernelArguments, GridDim, BlockDim,
+                            DynamicSharedMemoryBytes);
+  std::exception_ptr CallbackException;
+  auto ProfileResult = Stream.launchAndProfile(
+      Kernel, Arguments.KernelArguments, Arguments.Config, Metrics,
+      [&ImageResolver,
+       &CallbackException]() -> Expected<std::filesystem::path> {
+        try {
+          return ImageResolver().cast<std::filesystem::path>();
+        } catch (...) {
+          // The backend is compiled without exception handling.
+          CallbackException = std::current_exception();
+          return Error{ErrorKind::Runtime, "profiling image resolver failed"};
+        }
+      });
+  if (CallbackException)
+    std::rethrow_exception(CallbackException);
+  KernelProfile Profile = unwrap(std::move(ProfileResult));
+
+  py::dict Result;
+  Result["clock_frequency_hz"] = Profile.ClockFrequencyHz;
+  Result["duration_ms"] = Profile.DurationMs;
+
+  return Result;
+}
 
 //===----------------------------------------------------------------------===//
 // Module registration
@@ -403,43 +456,11 @@ PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
           py::arg("kernel"), py::arg("kernel_arguments"), py::arg("grid_dim"),
           py::arg("block_dim"), py::arg("dynamic_shared_memory_bytes"))
 
-      .def(
-          "launch_and_profile",
-          [](DeviceStream &Stream, const DeviceKernel &Kernel,
-             const py::tuple &KernelArguments, py::handle GridDim,
-             py::handle BlockDim, py::handle DynamicSharedMemoryBytes,
-             const std::set<KernelMetric> &Metrics,
-             const py::function &ImageResolver) {
-            LaunchArguments Arguments(KernelArguments, GridDim, BlockDim,
-                                      DynamicSharedMemoryBytes);
-            std::exception_ptr CallbackException;
-            auto ProfileResult = Stream.launchAndProfile(
-                Kernel, Arguments.KernelArguments, Arguments.Config, Metrics,
-                [&ImageResolver,
-                 &CallbackException]() -> Expected<std::filesystem::path> {
-                  try {
-                    return ImageResolver().cast<std::filesystem::path>();
-                  } catch (...) {
-                    // The backend is compiled without exception handling.
-                    CallbackException = std::current_exception();
-                    return Error{ErrorKind::Runtime,
-                                 "profiling image resolver failed"};
-                  }
-                });
-            if (CallbackException)
-              std::rethrow_exception(CallbackException);
-            KernelProfile Profile = unwrap(std::move(ProfileResult));
-
-            py::dict Result;
-            Result["clock_frequency_hz"] = Profile.ClockFrequencyHz;
-            Result["duration_ms"] = Profile.DurationMs;
-
-            return Result;
-          },
-          py::arg("kernel"), py::arg("kernel_arguments"), py::arg("grid_dim"),
-          py::arg("block_dim"), py::arg("dynamic_shared_memory_bytes"),
-          py::arg("metrics"), py::kw_only(),
-          py::arg("profiling_image_resolver"));
+      .def("launch_and_profile", &launchAndProfile, py::arg("kernel"),
+           py::arg("kernel_arguments"), py::arg("grid_dim"),
+           py::arg("block_dim"), py::arg("dynamic_shared_memory_bytes"),
+           py::arg("metrics"), py::kw_only(),
+           py::arg("profiling_image_resolver"));
 
   Module.def("get_device_count", [] { return unwrap(getDeviceCount()); });
   Module.def(

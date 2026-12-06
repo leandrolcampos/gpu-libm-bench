@@ -65,6 +65,9 @@ private:
   Error prepareClockFrequency();
   Error prepareDuration();
 
+  Expected<KernelProfile> readProfile(MetricSelection Metrics) const;
+
+  Error block();
   Error recordClockCounters(CUdeviceptr Destination);
   Error unblock();
 

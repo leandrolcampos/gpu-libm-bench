@@ -38,11 +38,8 @@ if TYPE_CHECKING:
     from .stream import DeviceStream
 
 
-_SUPPORTED_BACKENDS = (Backend.CUDA,)
-
-
 def get_supported_backends() -> tuple[Backend, ...]:
-    return _SUPPORTED_BACKENDS
+    return (Backend.CUDA,)
 
 
 def get_device_count(*, backend: Backend | str = Backend.CUDA) -> int:
