@@ -44,6 +44,7 @@ public:
 
   static Error validateMetrics(const std::set<KernelMetric> &Metrics);
 
+  // The caller validates the metrics before preparing the profiler.
   Expected<KernelProfile> profile(const std::function<Error()> &EnqueueKernel,
                                   const std::set<KernelMetric> &Metrics);
 

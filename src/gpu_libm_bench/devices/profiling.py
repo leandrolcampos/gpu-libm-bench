@@ -26,7 +26,7 @@ class KernelMetric(Enum):
     DURATION = auto()
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class KernelProfile:
     clock_frequency_hz: float | None = None
     duration_ms: float | None = None

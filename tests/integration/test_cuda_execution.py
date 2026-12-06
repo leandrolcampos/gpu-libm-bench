@@ -455,22 +455,41 @@ def test_profile_returns_only_requested_metrics_and_executes_kernel_once(
     )
 
 
-@pytest.mark.parametrize("method", ["launch", "profile"])
+@pytest.mark.parametrize("operation_name", ["launch", "cold_profile", "warm_profile"])
 def test_native_launch_and_profile_reject_invalid_arguments(
-    context: DeviceContext, image: DeviceImage, spec: KernelSpec, method: str
+    context: DeviceContext, image: DeviceImage, spec: KernelSpec, operation_name: str
 ) -> None:
+    native = context._native
     kernel = load_kernel(context, image, spec)._native
-    buffer = context._native.create_buffer(4)
+    buffer = native.create_buffer(4)
     kernel_arguments = (np.uint64(1), buffer, buffer)
-    operation = getattr(context._native, method)
-    options = {}
-    if method == "profile":
-        options["metrics"] = {get_backend_module("cuda").KernelMetric.DURATION}
-        options["profiling_image_resolver"] = partial(
-            resolve_profiling_image,
-            backend=image.target.backend,
-            architecture=image.target.architecture,
+    source = np.zeros(1, dtype=np.float32)
+    destination = np.empty_like(source)
+    native.copy_to_device(buffer, source)
+
+    if operation_name == "warm_profile":
+        native.profile(
+            kernel,
+            kernel_arguments,
+            (1, 1, 1),
+            (1, 1, 1),
+            0,
+            {get_backend_module("cuda").KernelMetric.DURATION},
+            profiling_image_resolver=partial(
+                resolve_profiling_image,
+                backend=image.target.backend,
+                architecture=image.target.architecture,
+            ),
         )
+        native.copy_to_device(buffer, source)
+
+    image_resolver = Mock(side_effect=AssertionError("unexpected image resolution"))
+    operation = native.launch
+    options = {}
+    if operation_name != "launch":
+        operation = native.profile
+        options["metrics"] = {get_backend_module("cuda").KernelMetric.DURATION}
+        options["profiling_image_resolver"] = image_resolver
 
     with pytest.raises(TypeError, match="NumPy scalars"):
         operation(kernel, (1, buffer, buffer), (1, 1, 1), (1, 1, 1), 0, **options)
@@ -482,7 +501,7 @@ def test_native_launch_and_profile_reject_invalid_arguments(
     with pytest.raises(ValueError, match="configuration"):
         operation(kernel, kernel_arguments, (0, 1, 1), (1, 1, 1), 0, **options)
 
-    if method == "profile":
+    if operation_name != "launch":
         with pytest.raises(ValueError, match="at least one metric"):
             operation(
                 kernel,
@@ -492,6 +511,10 @@ def test_native_launch_and_profile_reject_invalid_arguments(
                 0,
                 **{**options, "metrics": set()},
             )
+
+    image_resolver.assert_not_called()
+    native.copy_to_host(destination, buffer)
+    np.testing.assert_array_equal(destination, source)
 
 
 def test_native_execution_accepts_keyword_arguments(

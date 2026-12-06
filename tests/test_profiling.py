@@ -64,17 +64,19 @@ def test_profile_converts_arguments_metrics_and_result(
     buffer = DeviceBuffer(Mock(), np.dtype(np.float32))
     scalar = np.uint64(1)
     config = LaunchConfig(block_dim=(32, 1, 1))
-    result = {
-        "clock_frequency_hz": 2e9 if KernelMetric.CLOCK_FREQUENCY in metrics else None,
-        "duration_ms": 0.25 if KernelMetric.DURATION in metrics else None,
+    context._native.profile.return_value = {
+        "clock_frequency_hz": 2e9,
+        "duration_ms": 0.25,
     }
-    context._native.profile.return_value = result
 
     profile = context.launch_and_profile(
         kernel, buffer, scalar, config=config, metrics=metrics
     )
 
-    assert profile == KernelProfile(**result)
+    assert profile == KernelProfile(
+        clock_frequency_hz=2e9 if KernelMetric.CLOCK_FREQUENCY in metrics else None,
+        duration_ms=0.25 if KernelMetric.DURATION in metrics else None,
+    )
     context._native.profile.assert_called_once_with(
         kernel._native,
         (buffer._native, scalar),
@@ -136,7 +138,34 @@ def test_kernel_profile_rejects_invalid_clock_and_normalizes_native_result(
     profile = context.launch_and_profile(
         Mock(), config=LaunchConfig(), metrics={KernelMetric.CLOCK_FREQUENCY}
     )
-    assert profile == KernelProfile(clock_frequency_hz=None, duration_ms=0.0)
+    assert profile == KernelProfile()
+
+
+@pytest.mark.parametrize("result", [{}, {"duration_ms": None}])
+def test_profiling_rejects_missing_requested_duration(
+    context: DeviceContext, result: dict[str, float | None]
+) -> None:
+    context._native.profile.return_value = result
+
+    with pytest.raises(RuntimeError, match="requested duration_ms"):
+        context.launch_and_profile(
+            Mock(), config=LaunchConfig(), metrics={KernelMetric.DURATION}
+        )
+
+
+def test_profiling_accepts_zero_duration(context: DeviceContext) -> None:
+    context._native.profile.return_value = {"duration_ms": 0.0}
+
+    profile = context.launch_and_profile(
+        Mock(), config=LaunchConfig(), metrics={KernelMetric.DURATION}
+    )
+
+    assert profile == KernelProfile(duration_ms=0.0)
+
+
+def test_kernel_profile_requires_keyword_arguments() -> None:
+    with pytest.raises(TypeError, match="positional"):
+        KernelProfile(2e9, 0.25)
 
 
 @pytest.mark.parametrize("duration_ms", [-0.1, float("nan"), float("inf")])

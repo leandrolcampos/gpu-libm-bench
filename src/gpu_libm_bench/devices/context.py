@@ -257,6 +257,7 @@ class DeviceContext:
         config: LaunchConfig,
         metrics: Set[KernelMetric],
     ) -> KernelProfile:
+        metrics = frozenset(metrics)
         if not metrics:
             raise ValueError("kernel profiling requires at least one metric")
         if any(not isinstance(metric, KernelMetric) for metric in metrics):
@@ -278,14 +279,21 @@ class DeviceContext:
             profiling_image_resolver=self._resolve_profiling_image,
         )
 
-        clock_hz = result.get("clock_frequency_hz")
+        clock_hz = (
+            result.get("clock_frequency_hz")
+            if KernelMetric.CLOCK_FREQUENCY in metrics
+            else None
+        )
         if clock_hz is not None and (not isfinite(clock_hz) or clock_hz <= 0.0):
             clock_hz = None
 
-        return KernelProfile(
-            clock_frequency_hz=clock_hz,
-            duration_ms=result.get("duration_ms"),
-        )
+        duration_ms = None
+        if KernelMetric.DURATION in metrics:
+            duration_ms = result.get("duration_ms")
+            if duration_ms is None:
+                raise RuntimeError("profiling did not return the requested duration_ms")
+
+        return KernelProfile(clock_frequency_hz=clock_hz, duration_ms=duration_ms)
 
     def _prepare_kernel_arguments(
         self,

@@ -312,17 +312,35 @@ DeviceContext::loadModule(const std::string &Path) const {
 // Kernel execution
 //===----------------------------------------------------------------------===//
 
+struct DeviceContext::PreparedKernelLaunch {
+  CUfunction Function;
+  LaunchConfig Config;
+  std::vector<CUdeviceptr> DevicePointers;
+  std::vector<void *> Arguments;
+
+  PreparedKernelLaunch(CUfunction Function, const LaunchConfig &Config,
+                       std::size_t NumArguments)
+      : Function(Function), Config(Config), DevicePointers(NumArguments) {
+    Arguments.reserve(NumArguments);
+  }
+
+  // Argument addresses into DevicePointers remain valid when its storage moves.
+  PreparedKernelLaunch(PreparedKernelLaunch &&Other) noexcept = default;
+  PreparedKernelLaunch(const PreparedKernelLaunch &) = delete;
+};
+
 Error DeviceContext::launch(const DeviceKernel &Kernel,
                             const std::vector<KernelArgument> &KernelArguments,
                             const LaunchConfig &Config) const {
-  if (auto Err = ensureActive())
-    return Err;
+  auto Launch = prepareKernelLaunch(Kernel, KernelArguments, Config);
+  if (!Launch)
+    return std::move(Launch).error();
 
   auto Guard = detail::CurrentContextGuard::create(DeviceState->getContext());
   if (!Guard)
     return std::move(Guard).error();
 
-  if (auto Err = enqueueKernel(Kernel, KernelArguments, Config))
+  if (auto Err = enqueueKernel(*Launch))
     return Err;
 
   return check(cuStreamSynchronize(static_cast<CUstream>(Stream)),
@@ -333,25 +351,24 @@ Expected<KernelProfile>
 DeviceContext::profile(const DeviceKernel &Kernel,
                        const std::vector<KernelArgument> &KernelArguments,
                        const LaunchConfig &Config,
-                       const std::set<KernelMetric> &Metrics,
+                       std::set<KernelMetric> Metrics,
                        const ProfilingImageResolver &ImageResolver) const {
-  if (auto Err = validateKernel(Kernel))
+  auto Launch = prepareKernelLaunch(Kernel, KernelArguments, Config);
+  if (!Launch)
+    return std::move(Launch).error();
+
+  if (auto Err = detail::KernelProfiler::validateMetrics(Metrics))
     return Err;
 
-  if (!Profiler) {
-    if (auto Err = detail::KernelProfiler::validateMetrics(Metrics))
-      return Err;
-
+  if (!Profiler)
     if (auto Err = initializeProfiler(ImageResolver))
       return Err;
-  }
 
   auto Guard = detail::CurrentContextGuard::create(DeviceState->getContext());
   if (!Guard)
     return std::move(Guard).error();
 
-  return Profiler->profile(
-      [&] { return enqueueKernel(Kernel, KernelArguments, Config); }, Metrics);
+  return Profiler->profile([&] { return enqueueKernel(*Launch); }, Metrics);
 }
 
 //===----------------------------------------------------------------------===//
@@ -361,6 +378,43 @@ DeviceContext::profile(const DeviceKernel &Kernel,
 DeviceContext::DeviceContext(std::shared_ptr<detail::DeviceStateTy> DeviceState,
                              void *Stream)
     : DeviceState(std::move(DeviceState)), Stream(Stream) {}
+
+Expected<DeviceContext::PreparedKernelLaunch>
+DeviceContext::prepareKernelLaunch(
+    const DeviceKernel &Kernel,
+    const std::vector<KernelArgument> &KernelArguments,
+    const LaunchConfig &Config) const {
+  if (auto Err = validateKernel(Kernel))
+    return Err;
+  if (!Config.isValid())
+    return Error{ErrorKind::InvalidArgument,
+                 "invalid kernel launch configuration"};
+
+  PreparedKernelLaunch Launch(static_cast<CUfunction>(Kernel.Function), Config,
+                              KernelArguments.size());
+  for (std::size_t Index = 0; Index < KernelArguments.size(); ++Index) {
+    if (const auto *Buffer =
+            std::get_if<const DeviceBuffer *>(&KernelArguments[Index])) {
+      if (!*Buffer)
+        return Error{ErrorKind::InvalidArgument,
+                     "kernel argument has a null buffer"};
+      if (auto Err = validateBuffer(**Buffer))
+        return Err;
+
+      Launch.DevicePointers[Index] = (*Buffer)->Pointer;
+      Launch.Arguments.push_back(&Launch.DevicePointers[Index]);
+    } else {
+      const auto *Scalar = std::get<const void *>(KernelArguments[Index]);
+      if (!Scalar)
+        return Error{ErrorKind::InvalidArgument,
+                     "kernel scalar storage is null"};
+
+      // The driver takes a mutable pointer to caller-owned scalar storage.
+      Launch.Arguments.push_back(const_cast<void *>(Scalar));
+    }
+  }
+  return Launch;
+}
 
 Error DeviceContext::initializeProfiler(
     const ProfilingImageResolver &ImageResolver) const {
@@ -395,41 +449,14 @@ Error DeviceContext::initializeProfiler(
   return Error::success();
 }
 
-Error DeviceContext::enqueueKernel(
-    const DeviceKernel &Kernel,
-    const std::vector<KernelArgument> &KernelArguments,
-    const LaunchConfig &Config) const {
-  if (auto Err = validateKernel(Kernel))
-    return Err;
-  if (!Config.isValid())
-    return Error{ErrorKind::InvalidArgument,
-                 "invalid kernel launch configuration"};
-  if (auto Err = validateKernelArguments(KernelArguments))
-    return Err;
-
-  // Keep device pointer values alive while the driver copies the arguments.
-  std::vector<CUdeviceptr> DevicePointers(KernelArguments.size());
-  std::vector<void *> Pointers;
-  Pointers.reserve(KernelArguments.size());
-
-  for (std::size_t Index = 0; Index < KernelArguments.size(); ++Index) {
-    if (const auto *Buffer =
-            std::get_if<const DeviceBuffer *>(&KernelArguments[Index])) {
-      DevicePointers[Index] = (*Buffer)->Pointer;
-      Pointers.push_back(&DevicePointers[Index]);
-    } else {
-      const void *Scalar = std::get<const void *>(KernelArguments[Index]);
-      // The driver reads argument values through a non-const C interface.
-      Pointers.push_back(const_cast<void *>(Scalar));
-    }
-  }
-
+Error DeviceContext::enqueueKernel(PreparedKernelLaunch &Launch) const {
+  const auto &Config = Launch.Config;
   return check(
-      cuLaunchKernel(static_cast<CUfunction>(Kernel.Function), Config.GridDim.X,
-                     Config.GridDim.Y, Config.GridDim.Z, Config.BlockDim.X,
-                     Config.BlockDim.Y, Config.BlockDim.Z,
-                     static_cast<unsigned int>(Config.SharedMemoryBytes),
-                     static_cast<CUstream>(Stream), Pointers.data(), nullptr),
+      cuLaunchKernel(
+          Launch.Function, Config.GridDim.X, Config.GridDim.Y, Config.GridDim.Z,
+          Config.BlockDim.X, Config.BlockDim.Y, Config.BlockDim.Z,
+          static_cast<unsigned int>(Config.SharedMemoryBytes),
+          static_cast<CUstream>(Stream), Launch.Arguments.data(), nullptr),
       "cuLaunchKernel");
 }
 
@@ -462,23 +489,6 @@ Error DeviceContext::validateKernel(const DeviceKernel &Kernel) const {
   if (Kernel.getDeviceState()->getContext() != DeviceState->getContext())
     return Error{ErrorKind::InvalidArgument,
                  "kernel belongs to a different CUDA device"};
-
-  return Error::success();
-}
-
-Error DeviceContext::validateKernelArguments(
-    const std::vector<KernelArgument> &KernelArguments) const {
-  for (const auto &Argument : KernelArguments) {
-    if (const auto *Buffer = std::get_if<const DeviceBuffer *>(&Argument)) {
-      if (!*Buffer)
-        return Error{ErrorKind::InvalidArgument,
-                     "kernel argument has a null buffer"};
-      if (auto Err = validateBuffer(**Buffer))
-        return Err;
-    } else if (!std::get<const void *>(Argument)) {
-      return Error{ErrorKind::InvalidArgument, "kernel scalar storage is null"};
-    }
-  }
 
   return Error::success();
 }

@@ -244,14 +244,14 @@ PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
              const py::tuple &KernelArguments,
              const std::array<std::uint32_t, 3> &GridDim,
              const std::array<std::uint32_t, 3> &BlockDim,
-             std::size_t SharedMemoryBytes,
-             const std::set<KernelMetric> &Metrics,
+             std::size_t SharedMemoryBytes, std::set<KernelMetric> Metrics,
              const py::function &ImageResolver) {
             LaunchArguments Arguments(KernelArguments, GridDim, BlockDim,
                                       SharedMemoryBytes);
             std::exception_ptr CallbackException;
             auto ProfileResult = Context.profile(
-                Kernel, Arguments.KernelArguments, Arguments.Config, Metrics,
+                Kernel, Arguments.KernelArguments, Arguments.Config,
+                std::move(Metrics),
                 [&ImageResolver,
                  &CallbackException]() -> Expected<std::filesystem::path> {
                   try {

@@ -94,6 +94,7 @@ public:
 
   Expected<DeviceModule> loadModule(const std::string &Path) const;
 
+  // Kernel resources and scalar storage must stay valid until the call returns.
   Error launch(const DeviceKernel &Kernel,
                const std::vector<KernelArgument> &KernelArguments,
                const LaunchConfig &Config) const;
@@ -101,24 +102,25 @@ public:
   Expected<KernelProfile>
   profile(const DeviceKernel &Kernel,
           const std::vector<KernelArgument> &KernelArguments,
-          const LaunchConfig &Config, const std::set<KernelMetric> &Metrics,
+          const LaunchConfig &Config, std::set<KernelMetric> Metrics,
           const ProfilingImageResolver &ImageResolver) const;
 
 private:
+  struct PreparedKernelLaunch;
+
   DeviceContext(std::shared_ptr<detail::DeviceStateTy> DeviceState,
                 void *Stream);
 
-  Error initializeProfiler(const ProfilingImageResolver &ImageResolver) const;
-
-  Error enqueueKernel(const DeviceKernel &Kernel,
+  Expected<PreparedKernelLaunch>
+  prepareKernelLaunch(const DeviceKernel &Kernel,
                       const std::vector<KernelArgument> &KernelArguments,
                       const LaunchConfig &Config) const;
+  Error initializeProfiler(const ProfilingImageResolver &ImageResolver) const;
+  Error enqueueKernel(PreparedKernelLaunch &Launch) const;
 
   Error ensureActive() const;
   Error validateBuffer(const DeviceBuffer &Buffer) const;
   Error validateKernel(const DeviceKernel &Kernel) const;
-  Error validateKernelArguments(
-      const std::vector<KernelArgument> &KernelArguments) const;
 
   std::shared_ptr<detail::DeviceStateTy> DeviceState;
   void *Stream;

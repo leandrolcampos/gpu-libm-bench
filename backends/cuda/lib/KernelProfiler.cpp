@@ -172,9 +172,6 @@ Error KernelProfiler::validateMetrics(const std::set<KernelMetric> &Metrics) {
 Expected<KernelProfile>
 KernelProfiler::profile(const std::function<Error()> &EnqueueKernel,
                         const std::set<KernelMetric> &Metrics) {
-  if (auto Err = validateMetrics(Metrics))
-    return Err;
-
   const bool ClockFrequency = Metrics.count(KernelMetric::ClockFrequency) != 0;
   const bool Duration = Metrics.count(KernelMetric::Duration) != 0;
 
