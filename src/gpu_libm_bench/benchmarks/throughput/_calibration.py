@@ -31,7 +31,7 @@ from .._statistics import rotate_latin_square
 from ._planning import ThroughputLaunchPlan, ThroughputSearchPlan
 from ._runner import BATCH_SIZE_MAX, NUM_PASSES_MAX, KernelRunner, check_deadline
 
-_TIE_TOLERANCE = 0.005
+_TIE_TOLERANCE = 0.0075
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

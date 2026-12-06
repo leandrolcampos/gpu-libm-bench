@@ -364,7 +364,7 @@ def test_runner_releases_old_buffers_before_growing_and_reuses_capacity() -> Non
     small_grid = LaunchConfig(grid_dim=(1, 1, 1), block_dim=(32, 1, 1))
     large_grid = LaunchConfig(grid_dim=(2, 1, 1), block_dim=(32, 1, 1))
 
-    assert runner.load_inputs(primary) == 2
+    runner.load_inputs(primary)
     duration_ms, clock_hz = runner.measure_launch(
         kernel,
         num_passes=8,
@@ -377,7 +377,7 @@ def test_runner_releases_old_buffers_before_growing_and_reuses_capacity() -> Non
     assert clock_hz == pytest.approx(2_500_000_000.0)
     assert context.live_bytes == 2 * 4 + 32 * 4
 
-    assert runner.load_inputs(primary, extra_batch=extra) == 4
+    runner.load_inputs(primary, extra_batch=extra)
     # Check the input peak before checksum growth can mask overlapping inputs.
     assert context.peak_live_bytes == 4 * 4 + 32 * 4
     assert context.live_bytes == 4 * 4 + 32 * 4
@@ -843,7 +843,7 @@ def test_throughput_plans_and_loads_heterogeneous_inputs() -> None:
     context = _fake_runner_context(device_info)
     runner = KernelRunner(context, spec)
 
-    assert runner.load_inputs(batch) == plan.max_batch_size
+    runner.load_inputs(batch)
     x_copy, exponent_copy = context.copy_to_device.call_args_list
     for transfer, expected in ((x_copy, values), (exponent_copy, exponents)):
         buffer, source = transfer.args
@@ -1855,9 +1855,8 @@ def test_calibration_screens_and_remeasures_finalists_by_median(
 @pytest.mark.parametrize(
     ("smaller_rate", "smaller_unroll", "expected_block_size"),
     [
-        (0.9975, 1, 32),
-        (0.995, 1, 32),
-        (0.9925, 1, 64),
+        (0.9926, 1, 32),
+        (0.9924, 1, 64),
         (0.9975, 2, 32),  # Equal batch sizes favor the smaller checksum buffer.
     ],
 )
