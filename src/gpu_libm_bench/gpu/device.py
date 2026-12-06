@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""GPU selection, device attributes, and resource creation."""
+"""GPU device management."""
 
 from dataclasses import dataclass
 from enum import Enum, auto

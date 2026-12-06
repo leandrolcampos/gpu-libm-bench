@@ -14,7 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Device selection, attributes, and resource creation.
+// GPU device interface.
 //
 //===----------------------------------------------------------------------===//
 

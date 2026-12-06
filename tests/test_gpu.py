@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Tests for GPU device interfaces."""
+"""Tests for the GPU execution API."""
 
 import subprocess
 import sys
@@ -47,6 +47,10 @@ from gpu_libm_bench.gpu import (
 from gpu_libm_bench.gpu import device as device_module
 from gpu_libm_bench.gpu import module as module_module
 from gpu_libm_bench.kernels import KernelSpec
+
+# ===----------------------------------------------------------------------=== #
+# Devices
+# ===----------------------------------------------------------------------=== #
 
 
 class _IndexValue:
@@ -158,6 +162,11 @@ def test_device_info_normalizes_backend_and_requires_keyword_arguments() -> None
         DeviceInfo("cuda", **fields)
 
 
+# ===----------------------------------------------------------------------=== #
+# Modules and kernels
+# ===----------------------------------------------------------------------=== #
+
+
 def test_kernel_attributes_are_queried_and_cached_individually(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -259,6 +268,11 @@ def test_device_module_retains_requested_kernel_symbol() -> None:
     assert kernel.spec is spec
 
 
+# ===----------------------------------------------------------------------=== #
+# Backend discovery
+# ===----------------------------------------------------------------------=== #
+
+
 def test_import_does_not_load_cuda(tmp_path: Path) -> None:
     result = subprocess.run(
         [
@@ -341,6 +355,11 @@ def test_backend_dependency_failure_is_preserved(
 
     assert caught.value.__cause__ is error
     assert not isinstance(caught.value, BackendModuleNotFoundError)
+
+
+# ===----------------------------------------------------------------------=== #
+# Launch configuration
+# ===----------------------------------------------------------------------=== #
 
 
 def test_launch_configuration_accepts_uint32_upper_bound_and_requires_keywords() -> (

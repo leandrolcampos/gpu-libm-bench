@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Benchmark experiment orchestration and result validation."""
+"""Benchmark experiment orchestration."""
 
 import platform
 import sys

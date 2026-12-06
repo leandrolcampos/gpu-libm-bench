@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Tests for benchmark experiment orchestration and result validation."""
+"""Tests for benchmark experiments."""
 
 import subprocess
 import sys

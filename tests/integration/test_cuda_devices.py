@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Integration tests for the CUDA backend."""
+"""Integration tests for CUDA devices."""
 
 import pytest
 

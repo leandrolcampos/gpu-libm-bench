@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Typed device memory resources."""
+"""Typed GPU memory buffers."""
 
 from typing import TYPE_CHECKING, Generic, TypeVar
 

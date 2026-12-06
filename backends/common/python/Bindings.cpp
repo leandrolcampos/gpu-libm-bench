@@ -47,6 +47,10 @@ namespace py = pybind11;
 using namespace gpu_libm_bench;
 using namespace gpu_libm_bench::GPU_LIBM_BENCH_BACKEND;
 
+//===----------------------------------------------------------------------===//
+// Exception translation
+//===----------------------------------------------------------------------===//
+
 [[noreturn]] static void raiseError(const Error &Failure) {
   if (Failure.Kind == ErrorKind::InvalidArgument)
     throw py::value_error(Failure.Message);
@@ -70,6 +74,10 @@ static void unwrap(const Error &Failure) {
   if (Failure)
     raiseError(Failure);
 }
+
+//===----------------------------------------------------------------------===//
+// Argument conversion
+//===----------------------------------------------------------------------===//
 
 static py::array requireArray(py::handle Object, bool Writable) {
   if (!py::isinstance<py::array>(Object))
@@ -228,6 +236,10 @@ struct LaunchArguments {
 };
 
 } // namespace
+
+//===----------------------------------------------------------------------===//
+// Module registration
+//===----------------------------------------------------------------------===//
 
 PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
   py::native_enum<DeviceAttribute>(Module, "DeviceAttribute", "enum.Enum")

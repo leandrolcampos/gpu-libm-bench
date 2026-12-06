@@ -240,7 +240,7 @@ def _input_generator(seed: int = 42) -> inputs.RandomGenerator:
 
 
 # ===----------------------------------------------------------------------=== #
-# Observation conversion and validation
+# Latency observations
 # ===----------------------------------------------------------------------=== #
 
 
@@ -1728,7 +1728,7 @@ def test_stationarity_reports_inconclusive_at_maximum_rounds() -> None:
 
 
 # ===----------------------------------------------------------------------=== #
-# Latency measurement and collection
+# Latency collection
 # ===----------------------------------------------------------------------=== #
 
 
@@ -2277,7 +2277,7 @@ def test_collector_reports_context_on_nonpositive_discounted_mean() -> None:
 
 
 # ===----------------------------------------------------------------------=== #
-# Public API and benchmark validation
+# Benchmark validation
 # ===----------------------------------------------------------------------=== #
 
 

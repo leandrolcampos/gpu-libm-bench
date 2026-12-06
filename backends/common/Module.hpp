@@ -14,7 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Loaded device modules and kernel resources.
+// Loaded GPU modules and kernels.
 //
 //===----------------------------------------------------------------------===//
 

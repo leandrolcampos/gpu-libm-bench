@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Throughput execution and result aggregation for experiments."""
+"""Throughput experiment execution."""
 
 from collections.abc import Collection, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -35,6 +35,10 @@ from gpu_libm_bench.configs import FunctionConfig, ThroughputConfig
 from gpu_libm_bench.gpu import DeviceInfo, DeviceStream
 from gpu_libm_bench.inputs import InputGenerator
 from gpu_libm_bench.kernels import KernelKind, KernelRequest, KernelSpec
+
+# ===----------------------------------------------------------------------=== #
+# Results
+# ===----------------------------------------------------------------------=== #
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +101,11 @@ def validate_results(
             raise ValueError(
                 "throughput libraries must have results for the same domains"
             )
+
+
+# ===----------------------------------------------------------------------=== #
+# Execution
+# ===----------------------------------------------------------------------=== #
 
 
 def run(

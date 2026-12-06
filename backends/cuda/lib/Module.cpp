@@ -14,7 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Implements CUDA device module loading and kernel preparation.
+// Implements CUDA modules.
 //
 //===----------------------------------------------------------------------===//
 
@@ -22,6 +22,10 @@
 #include "Driver.hpp"
 
 namespace gpu_libm_bench::cuda {
+
+//===----------------------------------------------------------------------===//
+// Module state
+//===----------------------------------------------------------------------===//
 
 namespace detail {
 
@@ -48,6 +52,10 @@ public:
 };
 
 } // namespace detail
+
+//===----------------------------------------------------------------------===//
+// Kernels
+//===----------------------------------------------------------------------===//
 
 DeviceKernel::DeviceKernel(std::shared_ptr<detail::ModuleState> Module,
                            void *Function)
@@ -121,6 +129,10 @@ const std::shared_ptr<detail::DeviceStateTy> &
 DeviceKernel::getDeviceState() const {
   return Module->DeviceState;
 }
+
+//===----------------------------------------------------------------------===//
+// Modules
+//===----------------------------------------------------------------------===//
 
 DeviceModule::DeviceModule(std::shared_ptr<detail::ModuleState> Storage)
     : Storage(std::move(Storage)) {}

@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Integration tests for CUDA experiments and incremental image builds."""
+"""Integration tests for benchmark experiments on CUDA."""
 
 from dataclasses import replace
 from pathlib import Path

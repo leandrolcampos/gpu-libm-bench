@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Test build selection, configuration overrides, and dispatch."""
+"""Tests for the GPU build CLI."""
 
 import json
 import sys

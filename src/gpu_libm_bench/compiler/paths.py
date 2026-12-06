@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Source and build artifact locations."""
+"""Project layout for native GPU builds."""
 
 from pathlib import Path
 from typing import TYPE_CHECKING

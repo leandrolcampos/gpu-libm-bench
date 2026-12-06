@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Tests for terminal benchmark reports and aggregate-only presentation."""
+"""Tests for terminal benchmark reports."""
 
 from dataclasses import replace
 from io import StringIO

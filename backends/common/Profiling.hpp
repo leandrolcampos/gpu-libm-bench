@@ -14,7 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Device timer information and kernel profiling metrics and results.
+// GPU timing and profiling types.
 //
 //===----------------------------------------------------------------------===//
 

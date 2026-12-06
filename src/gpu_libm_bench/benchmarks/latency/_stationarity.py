@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Stationarity checks across chain lengths and pass counts."""
+"""Paired stationarity checks for latency."""
 
 from dataclasses import dataclass
 from enum import StrEnum

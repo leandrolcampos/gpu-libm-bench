@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Tests for device duration conversion."""
+"""Tests for device timers."""
 
 import numpy as np
 import pytest

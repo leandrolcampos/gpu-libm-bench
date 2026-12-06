@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Tests for native backend build paths and SDK compatibility."""
+"""Tests for native backend builds."""
 
 from pathlib import Path
 from types import SimpleNamespace

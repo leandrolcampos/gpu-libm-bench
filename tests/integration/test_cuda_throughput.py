@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""CUDA throughput kernel, measurement, and buffer lifetime integration tests."""
+"""Integration tests for CUDA throughput benchmarks."""
 
 import os
 import weakref

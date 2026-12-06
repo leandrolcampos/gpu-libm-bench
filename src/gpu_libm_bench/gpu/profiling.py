@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Device timer information and kernel profiling metrics and results."""
+"""GPU timing and profiling types."""
 
 from dataclasses import dataclass
 from enum import Enum, auto

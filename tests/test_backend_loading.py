@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Tests for native backend discovery and loading."""
+"""Tests for native backend discovery."""
 
 from pathlib import Path
 from types import ModuleType

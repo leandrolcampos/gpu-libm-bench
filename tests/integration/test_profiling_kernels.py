@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Integration tests for stream blocking and clock counter kernels."""
+"""Integration tests for CUDA profiler support kernels."""
 
 import ctypes
 import os

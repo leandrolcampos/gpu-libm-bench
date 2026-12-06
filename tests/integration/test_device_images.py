@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Integration tests for device image builds and math library linkage."""
+"""Integration tests for device image builds."""
 
 import json
 import os

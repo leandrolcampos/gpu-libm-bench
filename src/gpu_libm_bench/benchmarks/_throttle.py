@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Throttle detection and recovery policy for GPU benchmarks."""
+"""GPU clock throttling policy for benchmarks."""
 
 from dataclasses import dataclass
 from math import isfinite

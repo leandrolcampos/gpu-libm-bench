@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Workload calibration for unroll factor, chain length, and batch size."""
+"""Latency workload calibration."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass

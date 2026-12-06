@@ -14,8 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Synchronous memory transfers, kernel execution, and profiling on a device
-// stream.
+// Synchronous GPU execution stream interface.
 //
 //===----------------------------------------------------------------------===//
 

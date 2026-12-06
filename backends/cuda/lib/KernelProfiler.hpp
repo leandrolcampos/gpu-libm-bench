@@ -14,7 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Internal CUDA kernel profiling resources and measurements.
+// Internal CUDA kernel profiler.
 //
 //===----------------------------------------------------------------------===//
 

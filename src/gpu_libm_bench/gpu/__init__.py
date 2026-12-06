@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""GPU devices, execution streams, and their resources."""
+"""GPU execution API."""
 
 from .device import (
     Device,

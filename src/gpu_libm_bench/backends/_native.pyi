@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Python interface to native GPU backend extensions."""
+"""Types shared by the native backend extensions and their Python wrappers."""
 
 from collections.abc import Callable, Set
 from enum import Enum

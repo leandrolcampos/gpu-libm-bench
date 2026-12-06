@@ -14,7 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Implements CUDA device selection, attributes, and resource creation.
+// Implements CUDA devices.
 //
 //===----------------------------------------------------------------------===//
 

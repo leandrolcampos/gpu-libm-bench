@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Backend identities and native backend loading."""
+"""Access to native GPU backends."""
 
 from typing import TYPE_CHECKING
 

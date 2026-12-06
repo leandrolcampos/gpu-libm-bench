@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Throughput contrast planning and paired stationarity decisions."""
+"""Paired stationarity checks for throughput."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace

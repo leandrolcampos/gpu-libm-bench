@@ -14,7 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Implements CUDA device state, context activation, and diagnostics.
+// Implements internal CUDA driver support.
 //
 //===----------------------------------------------------------------------===//
 

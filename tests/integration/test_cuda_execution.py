@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Integration tests for CUDA streams, memory transfers, and kernel execution."""
+"""Integration tests for the CUDA execution API."""
 
 import ctypes
 import os
@@ -55,6 +55,11 @@ from gpu_libm_bench.gpu import stream as stream_module
 from gpu_libm_bench.kernels import KernelKind, KernelRequest, KernelSpec
 
 pytestmark = [pytest.mark.cuda, pytest.mark.execution]
+
+
+# ===----------------------------------------------------------------------=== #
+# Fixtures
+# ===----------------------------------------------------------------------=== #
 
 
 @pytest.fixture
@@ -102,7 +107,9 @@ def load_kernel(device: Device, image: DeviceImage, spec: KernelSpec) -> DeviceK
     return module.get_kernel(request.symbol, spec=spec)
 
 
+# ===----------------------------------------------------------------------=== #
 # Stream lifetime
+# ===----------------------------------------------------------------------=== #
 
 
 def test_kernel_and_buffer_can_be_reused_after_stream_release(
@@ -227,7 +234,9 @@ def test_device_operations_restore_the_external_cuda_context(
         assert driver.cuCtxSetCurrent(previous) == 0
 
 
+# ===----------------------------------------------------------------------=== #
 # Memory transfers
+# ===----------------------------------------------------------------------=== #
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.uint64])
@@ -285,7 +294,9 @@ def test_copy_rejects_wrong_dtype_size_or_memory_layout(stream: DeviceStream) ->
         stream.copy_from_device(destination=destination, source=buffer)
 
 
-# Module loading and kernel launches
+# ===----------------------------------------------------------------------=== #
+# Kernel launches
+# ===----------------------------------------------------------------------=== #
 
 
 def test_module_lookup_rejects_missing_image_and_kernel_symbol(
@@ -428,7 +439,9 @@ def test_expf_throughput_checksums_include_all_passes_and_tail_inputs(
             np.testing.assert_array_equal(checksums, expected)
 
 
-# Profiling and native bindings
+# ===----------------------------------------------------------------------=== #
+# Profiling
+# ===----------------------------------------------------------------------=== #
 
 
 @pytest.mark.parametrize("invalid_image", [False, True], ids=["absent", "invalid"])
@@ -524,6 +537,11 @@ def test_profile_returns_only_requested_metrics_and_executes_kernel_once(
     image_resolver.assert_called_once_with(
         backend=device.backend, architecture=image.target.architecture
     )
+
+
+# ===----------------------------------------------------------------------=== #
+# Native bindings
+# ===----------------------------------------------------------------------=== #
 
 
 @pytest.mark.parametrize("operation_name", ["launch", "cold_profile", "warm_profile"])

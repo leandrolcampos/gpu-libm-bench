@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Discovery of native extensions and profiling images."""
+"""Discovery of native backend artifacts."""
 
 import sys
 from importlib import import_module

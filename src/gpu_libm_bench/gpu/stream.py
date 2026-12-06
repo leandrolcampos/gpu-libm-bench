@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Ordered GPU memory transfers, kernel execution, and profiling."""
+"""Synchronous GPU execution streams."""
 
 from collections.abc import Set
 from math import isfinite

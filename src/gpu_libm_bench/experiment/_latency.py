@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Latency execution and result aggregation for experiments."""
+"""Latency experiment execution."""
 
 from collections.abc import (
     Callable,
@@ -57,6 +57,10 @@ from gpu_libm_bench.kernels import (
     KernelRequest,
     KernelSpec,
 )
+
+# ===----------------------------------------------------------------------=== #
+# Results
+# ===----------------------------------------------------------------------=== #
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +122,11 @@ def validate_results(
         )
         if set(library_result) != domains:
             raise ValueError("latency libraries must have results for the same domains")
+
+
+# ===----------------------------------------------------------------------=== #
+# Execution
+# ===----------------------------------------------------------------------=== #
 
 
 def run(

@@ -152,7 +152,7 @@ KernelProfiler::~KernelProfiler() noexcept {
 }
 
 //===----------------------------------------------------------------------===//
-// Metric validation and collection
+// Metric collection
 //===----------------------------------------------------------------------===//
 
 Expected<KernelProfiler::MetricSelection>

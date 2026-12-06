@@ -14,7 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Implements CUDA device memory allocation and release.
+// Implements CUDA device buffers.
 //
 //===----------------------------------------------------------------------===//
 

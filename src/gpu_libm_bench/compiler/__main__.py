@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Command-line configuration and compilation of native backends and GPU kernels."""
+"""Command-line interface for GPU builds."""
 
 import argparse
 import json
@@ -54,6 +54,10 @@ from .toolchains import (
     resolve_backend_sdk,
     resolve_llvm,
 )
+
+# ===----------------------------------------------------------------------=== #
+# Command-line dispatch
+# ===----------------------------------------------------------------------=== #
 
 
 def main() -> None:
@@ -160,6 +164,11 @@ def _selected_options(
     return [name], True
 
 
+# ===----------------------------------------------------------------------=== #
+# Backend builds
+# ===----------------------------------------------------------------------=== #
+
+
 def _compile_backends(
     configs: Sequence[BuildConfig],
     arguments: argparse.Namespace,
@@ -195,6 +204,11 @@ def _compile_backends(
 
     if not completed:
         raise RuntimeError("no native backends are available for compilation")
+
+
+# ===----------------------------------------------------------------------=== #
+# Kernel image builds
+# ===----------------------------------------------------------------------=== #
 
 
 def _compile_kernels(

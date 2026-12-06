@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Backend identities."""
+"""Identifiers for GPU backends."""
 
 from enum import StrEnum
 from typing import Self

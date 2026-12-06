@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Configure and build device images, resolve their paths, and read metadata."""
+"""GPU kernel images."""
 
 import fcntl
 import json

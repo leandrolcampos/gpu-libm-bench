@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Tests for kernel profiling argument conversion and validation."""
+"""Tests for the GPU profiling API."""
 
 from enum import Enum
 from pathlib import Path

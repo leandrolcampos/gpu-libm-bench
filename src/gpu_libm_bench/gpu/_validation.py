@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Validation for arguments to the GPU API."""
+"""Input validation for the GPU API."""
 
 from operator import index
 from typing import SupportsIndex, cast

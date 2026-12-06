@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Tests for independent-call throughput measurement, analysis, and launch planning."""
+"""Tests for independent-call throughput benchmarks."""
 
 import weakref
 from dataclasses import replace

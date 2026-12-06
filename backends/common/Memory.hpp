@@ -14,7 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Device memory allocations and byte capacities.
+// GPU buffer interface.
 //
 //===----------------------------------------------------------------------===//
 

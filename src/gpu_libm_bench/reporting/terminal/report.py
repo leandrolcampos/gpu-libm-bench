@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Terminal benchmark reports and experiment provenance."""
+"""Terminal reports for benchmark experiments."""
 
 from rich.console import Console, Group
 from rich.text import Text

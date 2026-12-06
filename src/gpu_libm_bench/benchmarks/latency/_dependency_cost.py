@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Timer quantum and dependency cost calibration with identity kernels."""
+"""Dependency cost calibration with identity kernels."""
 
 from collections.abc import Sequence
 from dataclasses import KW_ONLY, dataclass, replace
@@ -43,6 +43,11 @@ _IDENTITY_NAMES = {
     "float32": "idf",
     "float64": "id",
 }
+
+
+# ===----------------------------------------------------------------------=== #
+# Calibration
+# ===----------------------------------------------------------------------=== #
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,6 +212,11 @@ def resolve_dependency_discount(
     return DependencyCostDiscount(dependency_cost.cycles_per_call)
 
 
+# ===----------------------------------------------------------------------=== #
+# Control measurement
+# ===----------------------------------------------------------------------=== #
+
+
 def _validate_identity_controls(
     runner: KernelRunner,
     *,
@@ -267,6 +277,11 @@ def _measure_control_cycles(
         cycles[row] = ticks * cycles_per_tick
         max_cycles_per_timer_tick = max(max_cycles_per_timer_tick, cycles_per_tick)
     return cycles, max_cycles_per_timer_tick
+
+
+# ===----------------------------------------------------------------------=== #
+# Cost estimation
+# ===----------------------------------------------------------------------=== #
 
 
 def _estimate_timer_quantum_ns(

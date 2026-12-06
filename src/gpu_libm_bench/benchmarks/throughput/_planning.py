@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Throughput launch planning, memory-bounded batch sizing, and probe selection."""
+"""Throughput launch planning."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -36,6 +36,11 @@ _TARGET_GROUPS_PER_THREAD = 16
 _FALLBACK_MEMORY_LIMIT_BYTES = 256 << 20
 _PROBE_UNROLL_FACTOR = 4
 _PROBE_BLOCK_SIZE = 256
+
+
+# ===----------------------------------------------------------------------=== #
+# Launch plans
+# ===----------------------------------------------------------------------=== #
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -132,6 +137,11 @@ class ThroughputSearchPlan:
     @property
     def max_batch_size(self) -> int:
         return max(candidate.batch_size for candidate in self.candidates)
+
+
+# ===----------------------------------------------------------------------=== #
+# Geometry planning
+# ===----------------------------------------------------------------------=== #
 
 
 def plan_throughput_geometries(
@@ -235,6 +245,11 @@ def plan_throughput_geometries(
     )
 
 
+# ===----------------------------------------------------------------------=== #
+# Validation
+# ===----------------------------------------------------------------------=== #
+
+
 def validate_planning_parameters(
     *,
     unroll_factors: Sequence[int],
@@ -314,6 +329,11 @@ def _validate_planning_inputs(
         or limits.max_grid_dim[0] <= 0
     ):
         raise ValueError("device_info.launch_limits must be positive")
+
+
+# ===----------------------------------------------------------------------=== #
+# Candidate generation
+# ===----------------------------------------------------------------------=== #
 
 
 def _find_viable_blocks(

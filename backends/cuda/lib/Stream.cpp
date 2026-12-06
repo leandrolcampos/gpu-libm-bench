@@ -14,7 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Implements CUDA stream lifetime, transfers, and kernel execution.
+// Implements CUDA execution streams.
 //
 //===----------------------------------------------------------------------===//
 
