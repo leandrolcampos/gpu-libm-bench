@@ -22,7 +22,12 @@ from math import floor, isfinite
 
 import numpy as np
 
-from gpu_libm_bench.devices import DeviceInfo, DeviceKernel, LaunchConfig
+from gpu_libm_bench.devices import (
+    DeviceInfo,
+    DeviceKernel,
+    KernelAttribute,
+    LaunchConfig,
+)
 
 from ._runner import BATCH_SIZE_MAX, parse_throughput_spec
 
@@ -322,14 +327,14 @@ def _find_viable_blocks(
     max_threads_per_block = min(
         limits.max_threads_per_block,
         limits.max_block_dim[0],
-        kernel.info.max_threads_per_block,
+        kernel.get_attribute(KernelAttribute.MAX_THREADS_PER_BLOCK),
     )
 
     viable: list[tuple[int, int]] = []
     for block_size in block_sizes:
         if block_size > max_threads_per_block or block_size % warp_size != 0:
             continue
-        resident_blocks = kernel.max_active_blocks_per_multiprocessor(
+        resident_blocks = kernel.get_max_active_blocks_per_multiprocessor(
             threads_per_block=block_size
         )
         if resident_blocks > 0:
@@ -344,7 +349,7 @@ def _find_viable_blocks(
         block_size = warps * warp_size
         if block_size in tried:
             continue
-        resident_blocks = kernel.max_active_blocks_per_multiprocessor(
+        resident_blocks = kernel.get_max_active_blocks_per_multiprocessor(
             threads_per_block=block_size
         )
         if resident_blocks > 0:

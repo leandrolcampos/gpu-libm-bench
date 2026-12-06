@@ -230,31 +230,34 @@ PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
       .value("DURATION", KernelMetric::Duration)
       .finalize();
 
+  py::native_enum<KernelAttribute>(Module, "KernelAttribute", "enum.Enum")
+      .value("MAX_THREADS_PER_BLOCK", KernelAttribute::MaxThreadsPerBlock)
+      .value("STATIC_SHARED_MEMORY_BYTES",
+             KernelAttribute::StaticSharedMemoryBytes)
+      .value("REGISTERS_PER_THREAD", KernelAttribute::RegistersPerThread)
+      .value("LOCAL_MEMORY_BYTES_PER_THREAD",
+             KernelAttribute::LocalMemoryBytesPerThread)
+      .finalize();
+
   py::class_<DeviceBuffer>(Module, "DeviceBuffer")
       .def_property_readonly("num_bytes", &DeviceBuffer::getNumBytes);
 
   py::class_<DeviceKernel>(Module, "DeviceKernel")
-      .def_property_readonly(
-          "info",
-          [](const DeviceKernel &Kernel) {
-            const auto Info = unwrap(Kernel.getInfo());
-            py::dict Result;
-            Result["max_threads_per_block"] = Info.MaxThreadsPerBlock;
-            Result["registers_per_thread"] = Info.RegistersPerThread;
-            Result["static_shared_memory_bytes"] = Info.StaticSharedMemoryBytes;
-            Result["local_memory_bytes_per_thread"] =
-                Info.LocalMemoryBytesPerThread;
-            return Result;
-          })
       .def(
-          "max_active_blocks_per_multiprocessor",
+          "get_attribute",
+          [](const DeviceKernel &Kernel, KernelAttribute Attribute) {
+            return unwrap(Kernel.getAttribute(Attribute));
+          },
+          py::arg("attribute"))
+      .def(
+          "get_max_active_blocks_per_multiprocessor",
           [](const DeviceKernel &Kernel, int ThreadsPerBlock,
              py::ssize_t DynamicSharedMemoryBytes) {
             if (DynamicSharedMemoryBytes < 0)
               throw py::value_error(
                   "dynamic shared memory bytes must be nonnegative");
 
-            return unwrap(Kernel.maxActiveBlocksPerMultiprocessor(
+            return unwrap(Kernel.getMaxActiveBlocksPerMultiprocessor(
                 ThreadsPerBlock,
                 static_cast<std::size_t>(DynamicSharedMemoryBytes)));
           },

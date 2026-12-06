@@ -19,87 +19,145 @@
 import subprocess
 import sys
 from collections.abc import Iterator
+from enum import Enum
 from itertools import repeat
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock, PropertyMock
+from unittest.mock import Mock, call
 
 import numpy as np
 import pytest
 
-from gpu_libm_bench.backends import BackendModuleNotFoundError, _loading
+from gpu_libm_bench.backends import Backend, BackendModuleNotFoundError, _loading
 from gpu_libm_bench.compiler import paths
+from gpu_libm_bench.compiler.images import DeviceImage
+from gpu_libm_bench.compiler.targets import CompilationTarget
 from gpu_libm_bench.devices import (
     DeviceContext,
+    DeviceInfo,
     DeviceKernel,
     DeviceModule,
-    KernelInfo,
+    KernelAttribute,
     LaunchConfig,
+    LaunchLimits,
+    TimerInfo,
 )
+from gpu_libm_bench.devices import module as module_module
 from gpu_libm_bench.kernels import KernelSpec
 
 
-def test_kernel_info_and_occupancy() -> None:
-    native = Mock()
-    info = PropertyMock(
-        return_value={
-            "max_threads_per_block": 256,
-            "registers_per_thread": 16,
-            "static_shared_memory_bytes": 32,
-            "local_memory_bytes_per_thread": 0,
-        }
+def test_launch_limits_requires_keyword_arguments() -> None:
+    with pytest.raises(TypeError, match="positional"):
+        LaunchLimits((1024, 1, 1), (32, 1, 1), 32, 48 * 1024)
+
+
+def test_device_info_normalizes_backend_and_requires_keyword_arguments() -> None:
+    fields = dict(
+        id=0,
+        name="GPU",
+        architecture="sm_90",
+        multiprocessor_count=16,
+        warp_size=32,
+        default_clock_frequency_hz=2_000_000_000,
+        total_memory_bytes=1 << 30,
+        l2_cache_size_bytes=0,
+        launch_limits=LaunchLimits(
+            max_grid_dim=(1024, 1, 1),
+            max_block_dim=(32, 1, 1),
+            max_threads_per_block=32,
+            max_shared_memory_bytes_per_block=48 * 1024,
+        ),
+        timer_info=TimerInfo(
+            source="test counter", counter_bits=64, frequency_hz=10**9
+        ),
     )
-    type(native).info = info
-    native.max_active_blocks_per_multiprocessor.return_value = 0
-    kernel = DeviceKernel(native, KernelSpec(arguments=()))
+
+    assert DeviceInfo(backend="cuda", **fields).backend is Backend.CUDA
+    with pytest.raises(TypeError, match="positional"):
+        DeviceInfo("cuda", **fields)
+
+
+def test_kernel_attributes_are_queried_and_cached_individually(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native_attributes = Enum(
+        "NativeKernelAttribute", [attribute.name for attribute in KernelAttribute]
+    )
+    load_backend = Mock(return_value=Mock(KernelAttribute=native_attributes))
+    monkeypatch.setattr(module_module, "get_backend_module", load_backend)
+    native = Mock()
+    native.get_attribute.side_effect = (256, 1 << 40, 0)
+    kernel = DeviceKernel(native, KernelSpec(arguments=()), backend=Backend.CUDA)
+
+    native.get_attribute.assert_not_called()
+    load_backend.assert_not_called()
+    with pytest.raises(TypeError, match="KernelAttribute"):
+        kernel.get_attribute("MAX_THREADS_PER_BLOCK")
+    assert kernel.get_attribute(KernelAttribute.MAX_THREADS_PER_BLOCK) == 256
+    assert kernel.get_attribute(KernelAttribute.STATIC_SHARED_MEMORY_BYTES) == 1 << 40
+    assert kernel.get_attribute(KernelAttribute.LOCAL_MEMORY_BYTES_PER_THREAD) == 0
+    assert kernel.get_attribute(KernelAttribute.MAX_THREADS_PER_BLOCK) == 256
+    assert kernel.get_attribute(KernelAttribute.LOCAL_MEMORY_BYTES_PER_THREAD) == 0
+    assert native.get_attribute.call_args_list == [
+        call(native_attributes["MAX_THREADS_PER_BLOCK"]),
+        call(native_attributes["STATIC_SHARED_MEMORY_BYTES"]),
+        call(native_attributes["LOCAL_MEMORY_BYTES_PER_THREAD"]),
+    ]
+    assert load_backend.call_args_list == [call(Backend.CUDA)] * 3
+
+
+def test_kernel_occupancy_is_cached_by_launch_configuration() -> None:
+    native = Mock()
+    native.get_max_active_blocks_per_multiprocessor.return_value = 0
+    kernel = DeviceKernel(native, KernelSpec(arguments=()), backend=Backend.CUDA)
 
     assert kernel.symbol is None
-    info.assert_not_called()
-    assert kernel.info == KernelInfo(256, 16, 32, 0)
-    assert kernel.info is kernel.info
-    info.assert_called_once_with()
 
-    assert kernel.max_active_blocks_per_multiprocessor(threads_per_block=128) == 0
+    assert kernel.get_max_active_blocks_per_multiprocessor(threads_per_block=128) == 0
     assert (
-        kernel.max_active_blocks_per_multiprocessor(
+        kernel.get_max_active_blocks_per_multiprocessor(
             threads_per_block=128, dynamic_shared_memory_bytes=0
         )
         == 0
     )
-    native.max_active_blocks_per_multiprocessor.assert_called_once_with(
+    native.get_max_active_blocks_per_multiprocessor.assert_called_once_with(
         threads_per_block=128,
         dynamic_shared_memory_bytes=0,
     )
 
-    native.max_active_blocks_per_multiprocessor.return_value = 2
+    native.get_max_active_blocks_per_multiprocessor.return_value = 2
     assert (
-        kernel.max_active_blocks_per_multiprocessor(
+        kernel.get_max_active_blocks_per_multiprocessor(
             threads_per_block=128, dynamic_shared_memory_bytes=1024
         )
         == 2
     )
-    assert kernel.max_active_blocks_per_multiprocessor(threads_per_block=64) == 2
+    assert kernel.get_max_active_blocks_per_multiprocessor(threads_per_block=64) == 2
 
     with pytest.raises(TypeError, match="threads_per_block must be an integer"):
-        kernel.max_active_blocks_per_multiprocessor(threads_per_block=128.0)
+        kernel.get_max_active_blocks_per_multiprocessor(threads_per_block=128.0)
     with pytest.raises(
         TypeError, match="dynamic_shared_memory_bytes must be an integer"
     ):
-        kernel.max_active_blocks_per_multiprocessor(
+        kernel.get_max_active_blocks_per_multiprocessor(
             threads_per_block=128, dynamic_shared_memory_bytes=False
         )
-    assert native.max_active_blocks_per_multiprocessor.call_count == 3
+    assert native.get_max_active_blocks_per_multiprocessor.call_count == 3
 
 
 @pytest.mark.parametrize("symbol", ["", "   "])
 def test_device_kernel_rejects_blank_symbol(symbol: str) -> None:
     with pytest.raises(ValueError, match="kernel symbol"):
-        DeviceKernel(Mock(), KernelSpec(arguments=()), symbol=symbol)
+        DeviceKernel(
+            Mock(), KernelSpec(arguments=()), backend=Backend.CUDA, symbol=symbol
+        )
 
 
 def test_device_module_retains_requested_kernel_symbol() -> None:
     native = Mock()
-    module = DeviceModule(native, image=Mock())
+    target = CompilationTarget("cuda", "nvptx64-nvidia-cuda", "sm_90")
+    image = DeviceImage(Path("math.cubin"), target, "llvm-libm", None, None)
+    module = DeviceModule(native, image=image)
     spec = KernelSpec(arguments=())
 
     kernel = module.get_kernel("expfLatency4", spec=spec)

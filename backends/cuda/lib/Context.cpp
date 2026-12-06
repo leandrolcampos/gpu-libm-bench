@@ -108,21 +108,36 @@ Expected<int> getDeviceCount() {
   return NumDevices;
 }
 
+static Expected<std::uint32_t> getDeviceAttribute(CUdevice Device,
+                                                  CUdevice_attribute Attribute,
+                                                  const char *Operation,
+                                                  int Minimum = 1) {
+  int Value = 0;
+  if (auto Err =
+          check(cuDeviceGetAttribute(&Value, Attribute, Device), Operation))
+    return Err;
+  if (Value < Minimum)
+    return Error{ErrorKind::Runtime,
+                 std::string(Operation) + " for CUDA attribute " +
+                     std::to_string(Attribute) + " returned " +
+                     std::to_string(Value) + " (minimum " +
+                     std::to_string(Minimum) + ")"};
+  return static_cast<std::uint32_t>(Value);
+}
+
 static Expected<Dim3>
 getLaunchDimLimit(CUdevice Device,
                   const std::array<CUdevice_attribute, 3> &Attributes,
                   const char *Operation) {
-  std::array<int, 3> Limits{};
+  std::array<std::uint32_t, 3> Limits{};
   for (std::size_t Axis = 0; Axis < Limits.size(); ++Axis) {
-    if (auto Err =
-            check(cuDeviceGetAttribute(&Limits[Axis], Attributes[Axis], Device),
-                  Operation))
-      return Err;
+    auto Limit = getDeviceAttribute(Device, Attributes[Axis], Operation);
+    if (!Limit)
+      return std::move(Limit).error();
+    Limits[Axis] = *Limit;
   }
 
-  return Dim3{static_cast<std::uint32_t>(Limits[0]),
-              static_cast<std::uint32_t>(Limits[1]),
-              static_cast<std::uint32_t>(Limits[2])};
+  return Dim3{Limits[0], Limits[1], Limits[2]};
 }
 
 Expected<DeviceInfoTy> getDeviceInfo(int DeviceID) {
@@ -147,50 +162,45 @@ Expected<DeviceInfoTy> getDeviceInfo(int DeviceID) {
           check(cuDeviceGetName(Name, sizeof(Name), Device), "cuDeviceGetName"))
     return Err;
 
-  int Major = 0;
-  int Minor = 0;
-  if (auto Err = check(
-          cuDeviceGetAttribute(
-              &Major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, Device),
-          "cuDeviceGetAttribute(COMPUTE_CAPABILITY_MAJOR)"))
-    return Err;
-  if (auto Err = check(
-          cuDeviceGetAttribute(
-              &Minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, Device),
-          "cuDeviceGetAttribute(COMPUTE_CAPABILITY_MINOR)"))
-    return Err;
+  auto Major =
+      getDeviceAttribute(Device, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR,
+                         "cuDeviceGetAttribute(COMPUTE_CAPABILITY_MAJOR)");
+  if (!Major)
+    return std::move(Major).error();
 
-  int MultiprocessorCount = 0;
-  if (auto Err = check(cuDeviceGetAttribute(
-                           &MultiprocessorCount,
-                           CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, Device),
-                       "cuDeviceGetAttribute(MULTIPROCESSOR_COUNT)"))
-    return Err;
+  auto Minor =
+      getDeviceAttribute(Device, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
+                         "cuDeviceGetAttribute(COMPUTE_CAPABILITY_MINOR)", 0);
+  if (!Minor)
+    return std::move(Minor).error();
 
-  int WarpSize = 0;
-  if (auto Err = check(cuDeviceGetAttribute(
-                           &WarpSize, CU_DEVICE_ATTRIBUTE_WARP_SIZE, Device),
-                       "cuDeviceGetAttribute(WARP_SIZE)"))
-    return Err;
+  auto MultiprocessorCount =
+      getDeviceAttribute(Device, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT,
+                         "cuDeviceGetAttribute(MULTIPROCESSOR_COUNT)");
+  if (!MultiprocessorCount)
+    return std::move(MultiprocessorCount).error();
 
-  int ClockFrequencyKHz = 0;
-  if (auto Err =
-          check(cuDeviceGetAttribute(&ClockFrequencyKHz,
-                                     CU_DEVICE_ATTRIBUTE_CLOCK_RATE, Device),
-                "cuDeviceGetAttribute(CLOCK_RATE)"))
-    return Err;
+  auto WarpSize = getDeviceAttribute(Device, CU_DEVICE_ATTRIBUTE_WARP_SIZE,
+                                     "cuDeviceGetAttribute(WARP_SIZE)");
+  if (!WarpSize)
+    return std::move(WarpSize).error();
+
+  auto ClockFrequencyKHz =
+      getDeviceAttribute(Device, CU_DEVICE_ATTRIBUTE_CLOCK_RATE,
+                         "cuDeviceGetAttribute(CLOCK_RATE)", 0);
+  if (!ClockFrequencyKHz)
+    return std::move(ClockFrequencyKHz).error();
 
   std::size_t TotalMemoryBytes = 0;
   if (auto Err = check(cuDeviceTotalMem(&TotalMemoryBytes, Device),
                        "cuDeviceTotalMem"))
     return Err;
 
-  int L2CacheSizeBytes = 0;
-  if (auto Err =
-          check(cuDeviceGetAttribute(&L2CacheSizeBytes,
-                                     CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE, Device),
-                "cuDeviceGetAttribute(L2_CACHE_SIZE)"))
-    return Err;
+  auto L2CacheSizeBytes =
+      getDeviceAttribute(Device, CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE,
+                         "cuDeviceGetAttribute(L2_CACHE_SIZE)", 0);
+  if (!L2CacheSizeBytes)
+    return std::move(L2CacheSizeBytes).error();
 
   auto MaxGridDim = getLaunchDimLimit(Device,
                                       {CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X,
@@ -208,34 +218,30 @@ Expected<DeviceInfoTy> getDeviceInfo(int DeviceID) {
   if (!MaxBlockDim)
     return std::move(MaxBlockDim).error();
 
-  int MaxThreadsPerBlock = 0;
-  if (auto Err = check(cuDeviceGetAttribute(
-                           &MaxThreadsPerBlock,
-                           CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK, Device),
-                       "cuDeviceGetAttribute(MAX_THREADS_PER_BLOCK)"))
-    return Err;
+  auto MaxThreadsPerBlock =
+      getDeviceAttribute(Device, CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK,
+                         "cuDeviceGetAttribute(MAX_THREADS_PER_BLOCK)");
+  if (!MaxThreadsPerBlock)
+    return std::move(MaxThreadsPerBlock).error();
 
-  int MaxSharedMemoryBytesPerBlock = 0;
-  if (auto Err =
-          check(cuDeviceGetAttribute(
-                    &MaxSharedMemoryBytesPerBlock,
-                    CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK, Device),
-                "cuDeviceGetAttribute(MAX_SHARED_MEMORY_PER_BLOCK)"))
-    return Err;
+  auto MaxSharedMemoryBytesPerBlock = getDeviceAttribute(
+      Device, CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK,
+      "cuDeviceGetAttribute(MAX_SHARED_MEMORY_PER_BLOCK)");
+  if (!MaxSharedMemoryBytesPerBlock)
+    return std::move(MaxSharedMemoryBytesPerBlock).error();
 
-  LaunchLimitsTy LaunchLimits{
-      *MaxGridDim, *MaxBlockDim, static_cast<std::uint32_t>(MaxThreadsPerBlock),
-      static_cast<std::size_t>(MaxSharedMemoryBytesPerBlock)};
+  LaunchLimitsTy LaunchLimits{*MaxGridDim, *MaxBlockDim, *MaxThreadsPerBlock,
+                              *MaxSharedMemoryBytesPerBlock};
 
   // %globaltimer reports nanoseconds, independently of the GPU core clock.
   return DeviceInfoTy{DeviceID,
                       Name,
-                      "sm_" + std::to_string(Major) + std::to_string(Minor),
-                      static_cast<std::uint32_t>(MultiprocessorCount),
-                      static_cast<std::uint32_t>(WarpSize),
-                      static_cast<std::uint64_t>(ClockFrequencyKHz) * 1000,
+                      "sm_" + std::to_string(*Major) + std::to_string(*Minor),
+                      *MultiprocessorCount,
+                      *WarpSize,
+                      std::uint64_t{*ClockFrequencyKHz} * 1000,
                       TotalMemoryBytes,
-                      static_cast<std::size_t>(L2CacheSizeBytes),
+                      *L2CacheSizeBytes,
                       LaunchLimits,
                       {"%globaltimer", 64, 1'000'000'000}};
 }

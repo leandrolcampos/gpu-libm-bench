@@ -22,9 +22,22 @@ import pytest
 from gpu_libm_bench.devices import TimerInfo
 
 
+def test_timer_info_requires_keyword_arguments() -> None:
+    with pytest.raises(TypeError, match="positional"):
+        TimerInfo("test counter", 64, 1_000_000_000)
+
+
+@pytest.mark.parametrize("frequency_hz", [0, -1])
+def test_timer_info_rejects_nonpositive_frequency(frequency_hz: int) -> None:
+    with pytest.raises(ValueError, match="timer frequency must be positive"):
+        TimerInfo(source="test counter", counter_bits=64, frequency_hz=frequency_hz)
+
+
 @pytest.mark.parametrize("frequency_hz", [1_000_000_000, 250_000_000, 3_000_000_000])
 def test_ticks_are_converted_using_the_timer_frequency(frequency_hz: int) -> None:
-    timer_info = TimerInfo("test counter", 64, frequency_hz)
+    timer_info = TimerInfo(
+        source="test counter", counter_bits=64, frequency_hz=frequency_hz
+    )
     ticks = np.array([[0, 1, 2], [1234, 1_000_000, 9_000_000_000]], dtype=np.uint64)
 
     elapsed = timer_info.to_ns(ticks)

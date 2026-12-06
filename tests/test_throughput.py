@@ -69,7 +69,7 @@ from gpu_libm_bench.devices import (
     DeviceContext,
     DeviceInfo,
     DeviceKernel,
-    KernelInfo,
+    KernelAttribute,
     KernelMetric,
     KernelProfile,
     LaunchConfig,
@@ -132,7 +132,9 @@ def _runner_device_info(
             max_threads_per_block=max_threads_per_block,
             max_shared_memory_bytes_per_block=48 * 1024,
         ),
-        timer_info=TimerInfo("%globaltimer", 64, 10**9),
+        timer_info=TimerInfo(
+            source="%globaltimer", counter_bits=64, frequency_hz=10**9
+        ),
     )
 
 
@@ -146,18 +148,15 @@ def _fake_kernel(
     kernel = Mock(spec=DeviceKernel)
     kernel.spec = spec
     kernel.symbol = symbol
-    kernel.info = KernelInfo(
-        max_threads_per_block=max_threads_per_block,
-        registers_per_thread=32,
-        static_shared_memory_bytes=0,
-        local_memory_bytes_per_thread=0,
-    )
+    kernel.get_attribute.side_effect = {
+        KernelAttribute.MAX_THREADS_PER_BLOCK: max_threads_per_block
+    }.__getitem__
     if resident_blocks_by_size is None:
-        kernel.max_active_blocks_per_multiprocessor.side_effect = (
+        kernel.get_max_active_blocks_per_multiprocessor.side_effect = (
             lambda *, threads_per_block: 2
         )
     else:
-        kernel.max_active_blocks_per_multiprocessor.side_effect = (
+        kernel.get_max_active_blocks_per_multiprocessor.side_effect = (
             lambda *, threads_per_block: resident_blocks_by_size.get(
                 threads_per_block, 0
             )
@@ -1698,7 +1697,7 @@ def test_benchmark_rejects_invalid_kernel_mappings_before_querying_occupancy(
     with pytest.raises(ValueError, match=error):
         throughput.ThroughputBenchmark(context, kernels, config=config)
     for kernel in kernels.values():
-        kernel.max_active_blocks_per_multiprocessor.assert_not_called()
+        kernel.get_max_active_blocks_per_multiprocessor.assert_not_called()
 
 
 def test_calibration_skips_input_generation_and_launches_for_fixed_workload(

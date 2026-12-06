@@ -69,19 +69,24 @@ def compiler(llvm: LLVMToolchain, tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         "get_device_info",
         Mock(
             return_value=DeviceInfo(
-                "cuda",
-                3,
-                "GPU",
-                "sm_90",
-                16,
-                32,
-                2_000_000_000,
-                1024,
-                0,
-                LaunchLimits(
-                    (2**31 - 1, 65_535, 65_535), (1024, 1024, 64), 1024, 48 * 1024
+                backend="cuda",
+                id=3,
+                name="GPU",
+                architecture="sm_90",
+                multiprocessor_count=16,
+                warp_size=32,
+                default_clock_frequency_hz=2_000_000_000,
+                total_memory_bytes=1024,
+                l2_cache_size_bytes=0,
+                launch_limits=LaunchLimits(
+                    max_grid_dim=(2**31 - 1, 65_535, 65_535),
+                    max_block_dim=(1024, 1024, 64),
+                    max_threads_per_block=1024,
+                    max_shared_memory_bytes_per_block=48 * 1024,
                 ),
-                TimerInfo("timer", 64, 10**9),
+                timer_info=TimerInfo(
+                    source="timer", counter_bits=64, frequency_hz=10**9
+                ),
             )
         ),
     )

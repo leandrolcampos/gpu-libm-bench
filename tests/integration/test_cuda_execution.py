@@ -43,6 +43,7 @@ from gpu_libm_bench.configs import (
 from gpu_libm_bench.devices import (
     DeviceContext,
     DeviceKernel,
+    KernelAttribute,
     KernelMetric,
     LaunchConfig,
 )
@@ -166,11 +167,14 @@ def test_device_operations_restore_the_external_cuda_context(
             assert driver.cuCtxGetCurrent(ctypes.byref(current)) == 0
             assert current.value == external.value
 
-        assert kernel.info.max_threads_per_block > 0
+        assert kernel.get_attribute(KernelAttribute.MAX_THREADS_PER_BLOCK) > 0
+        assert kernel.get_attribute(KernelAttribute.STATIC_SHARED_MEMORY_BYTES) >= 0
+        assert kernel.get_attribute(KernelAttribute.REGISTERS_PER_THREAD) >= 0
+        assert kernel.get_attribute(KernelAttribute.LOCAL_MEMORY_BYTES_PER_THREAD) >= 0
         assert driver.cuCtxGetCurrent(ctypes.byref(current)) == 0
         assert current.value == external.value
 
-        assert kernel.max_active_blocks_per_multiprocessor(threads_per_block=1) > 0
+        assert kernel.get_max_active_blocks_per_multiprocessor(threads_per_block=1) > 0
         assert driver.cuCtxGetCurrent(ctypes.byref(current)) == 0
         assert current.value == external.value
     finally:

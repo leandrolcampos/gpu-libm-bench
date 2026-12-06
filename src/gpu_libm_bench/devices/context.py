@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 _SUPPORTED_BACKENDS = (Backend.CUDA,)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class LaunchLimits:
     max_grid_dim: tuple[int, int, int]
     max_block_dim: tuple[int, int, int]
@@ -50,7 +50,7 @@ class LaunchLimits:
     max_shared_memory_bytes_per_block: int
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class TimerInfo:
     source: str
     counter_bits: int
@@ -64,7 +64,7 @@ class TimerInfo:
         return ticks.astype(np.float64) * (1_000_000_000 / self.frequency_hz)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class DeviceInfo:
     backend: Backend
     id: int

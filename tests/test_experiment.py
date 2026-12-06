@@ -45,7 +45,7 @@ from gpu_libm_bench.configs import (
 from gpu_libm_bench.devices import (
     DeviceInfo,
     DeviceKernel,
-    KernelInfo,
+    KernelAttribute,
     KernelProfile,
     LaunchLimits,
     TimerInfo,
@@ -85,17 +85,22 @@ def config() -> ExperimentConfig:
 def experiment_result(config: ExperimentConfig) -> ExperimentResult:
     assert isinstance(config.metric, LatencyConfig)
     device_info = DeviceInfo(
-        "cuda",
-        0,
-        "test GPU",
-        "sm_120",
-        16,
-        32,
-        2_000_000_000,
-        1024,
-        0,
-        LaunchLimits((2**31 - 1, 65_535, 65_535), (1024, 1024, 64), 1024, 48 * 1024),
-        TimerInfo("timer", 64, 10**9),
+        backend="cuda",
+        id=0,
+        name="test GPU",
+        architecture="sm_120",
+        multiprocessor_count=16,
+        warp_size=32,
+        default_clock_frequency_hz=2_000_000_000,
+        total_memory_bytes=1024,
+        l2_cache_size_bytes=0,
+        launch_limits=LaunchLimits(
+            max_grid_dim=(2**31 - 1, 65_535, 65_535),
+            max_block_dim=(1024, 1024, 64),
+            max_threads_per_block=1024,
+            max_shared_memory_bytes_per_block=48 * 1024,
+        ),
+        timer_info=TimerInfo(source="timer", counter_bits=64, frequency_hz=10**9),
     )
     measurement = latency.LatencyMeasurement(
         domain="core",
@@ -818,7 +823,7 @@ def test_run_latency_handles_persistent_unavailable_clock(
 
     module = Mock()
     module.get_kernel.side_effect = lambda symbol, *, spec: DeviceKernel(
-        Mock(), spec, symbol=symbol
+        Mock(), spec, backend=experiment_result.device_info.backend, symbol=symbol
     )
     context = Mock(device_info=experiment_result.device_info)
     context.load_module.return_value = module
@@ -1200,10 +1205,12 @@ def test_throughput_interleaves_libraries_with_resident_warmup_and_case_budgets(
                 spec=DeviceKernel,
                 symbol=symbol,
                 library=image.library,
-                info=KernelInfo(256, 16, 0, 0),
             )
             kernel.spec = spec
-            kernel.max_active_blocks_per_multiprocessor.return_value = 1
+            kernel.get_attribute.side_effect = {
+                KernelAttribute.MAX_THREADS_PER_BLOCK: 256
+            }.__getitem__
+            kernel.get_max_active_blocks_per_multiprocessor.return_value = 1
             return kernel
 
         module = Mock()

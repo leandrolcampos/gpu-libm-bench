@@ -53,7 +53,8 @@ DeviceKernel::DeviceKernel(std::shared_ptr<detail::ModuleState> Module,
                            void *Function)
     : Module(std::move(Module)), Function(Function) {}
 
-Expected<KernelInfoTy> DeviceKernel::getInfo() const {
+Expected<std::uint64_t>
+DeviceKernel::getAttribute(KernelAttribute Attribute) const {
   if (!Module)
     return Error{ErrorKind::InvalidArgument, "kernel is invalid"};
 
@@ -62,31 +63,39 @@ Expected<KernelInfoTy> DeviceKernel::getInfo() const {
   if (!Guard)
     return std::move(Guard).error();
 
-  auto *Kernel = static_cast<CUfunction>(Function);
-  KernelInfoTy Info{};
-  if (auto Err = check(
-          cuFuncGetAttribute(&Info.MaxThreadsPerBlock,
-                             CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, Kernel),
-          "cuFuncGetAttribute(MAX_THREADS_PER_BLOCK)"))
-    return Err;
-  if (auto Err = check(cuFuncGetAttribute(&Info.RegistersPerThread,
-                                          CU_FUNC_ATTRIBUTE_NUM_REGS, Kernel),
-                       "cuFuncGetAttribute(NUM_REGS)"))
-    return Err;
-  if (auto Err =
-          check(cuFuncGetAttribute(&Info.StaticSharedMemoryBytes,
-                                   CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES, Kernel),
-                "cuFuncGetAttribute(SHARED_SIZE_BYTES)"))
-    return Err;
-  if (auto Err =
-          check(cuFuncGetAttribute(&Info.LocalMemoryBytesPerThread,
-                                   CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, Kernel),
-                "cuFuncGetAttribute(LOCAL_SIZE_BYTES)"))
-    return Err;
-  return Info;
+  auto Query = [Kernel = static_cast<CUfunction>(Function)](
+                   CUfunction_attribute NativeAttribute, const char *Operation,
+                   int Minimum) -> Expected<std::uint64_t> {
+    int Value = 0;
+    if (auto Err = check(cuFuncGetAttribute(&Value, NativeAttribute, Kernel),
+                         Operation))
+      return Err;
+    if (Value < Minimum)
+      return Error{ErrorKind::Runtime, std::string(Operation) + " returned " +
+                                           std::to_string(Value) +
+                                           " (minimum " +
+                                           std::to_string(Minimum) + ")"};
+    return static_cast<std::uint64_t>(Value);
+  };
+
+  switch (Attribute) {
+  case KernelAttribute::MaxThreadsPerBlock:
+    return Query(CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK,
+                 "cuFuncGetAttribute(MAX_THREADS_PER_BLOCK)", 1);
+  case KernelAttribute::StaticSharedMemoryBytes:
+    return Query(CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES,
+                 "cuFuncGetAttribute(SHARED_SIZE_BYTES)", 0);
+
+  case KernelAttribute::RegistersPerThread:
+    return Query(CU_FUNC_ATTRIBUTE_NUM_REGS, "cuFuncGetAttribute(NUM_REGS)", 0);
+  case KernelAttribute::LocalMemoryBytesPerThread:
+    return Query(CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES,
+                 "cuFuncGetAttribute(LOCAL_SIZE_BYTES)", 0);
+  }
+  return Error{ErrorKind::InvalidArgument, "unsupported kernel attribute"};
 }
 
-Expected<int> DeviceKernel::maxActiveBlocksPerMultiprocessor(
+Expected<int> DeviceKernel::getMaxActiveBlocksPerMultiprocessor(
     int ThreadsPerBlock, std::size_t DynamicSharedMemoryBytes) const {
   if (!Module)
     return Error{ErrorKind::InvalidArgument, "kernel is invalid"};
