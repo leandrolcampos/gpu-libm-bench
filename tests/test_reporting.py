@@ -34,7 +34,7 @@ from gpu_libm_bench.benchmarks.latency import (
     LatencyStationarityResult,
     LatencyStationarityStatus,
 )
-from gpu_libm_bench.compiler.images import DeviceImageBuildInfo
+from gpu_libm_bench.compiler.images import DeviceImage, DeviceImageBuildInfo
 from gpu_libm_bench.compiler.targets import CompilationTarget
 from gpu_libm_bench.configs import (
     ArgumentConfig,
@@ -56,7 +56,7 @@ from gpu_libm_bench.configs import (
     ThrottleConfig,
     WarmupConfig,
 )
-from gpu_libm_bench.devices import DeviceImage, DeviceInfo, LaunchLimits, TimerInfo
+from gpu_libm_bench.devices import DeviceInfo, LaunchLimits, TimerInfo
 from gpu_libm_bench.experiment import ExperimentResult, LatencyResults
 from gpu_libm_bench.reporting.terminal import print_result
 

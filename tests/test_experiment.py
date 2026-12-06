@@ -29,7 +29,7 @@ from hydra import compose, initialize_config_module
 from gpu_libm_bench import inputs
 from gpu_libm_bench.backends import BackendModuleNotFoundError
 from gpu_libm_bench.benchmarks import latency
-from gpu_libm_bench.compiler.images import DeviceImageBuildInfo
+from gpu_libm_bench.compiler.images import DeviceImage, DeviceImageBuildInfo
 from gpu_libm_bench.compiler.libraries import ResolvedLibrary
 from gpu_libm_bench.compiler.targets import CompilationTarget
 from gpu_libm_bench.compiler.toolchains import CUDAToolkit, LLVMToolchain
@@ -43,7 +43,6 @@ from gpu_libm_bench.configs import (
     validate_experiment_config,
 )
 from gpu_libm_bench.devices import (
-    DeviceImage,
     DeviceInfo,
     DeviceKernel,
     KernelInfo,

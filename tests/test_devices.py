@@ -137,18 +137,12 @@ def test_query_discovers_and_reuses_backend(
     directory = tmp_path / "backends/cuda/python"
     directory.mkdir(parents=True)
     path = directory / "_cuda.py"
-    path.write_text(
-        "roots = []\n"
-        "def device_count():\n    return 2\n"
-        "def _set_images_build_root(root):\n    roots.append(root)\n"
-    )
+    path.write_text("def device_count():\n    return 2\n")
 
     assert DeviceContext.device_count() == 2
 
     path.unlink()
     assert DeviceContext.device_count() == 2
-    module = sys.modules[module_name]
-    assert module.roots == [str(paths.images_build_root())]
 
 
 def test_missing_backend_has_an_actionable_diagnostic(

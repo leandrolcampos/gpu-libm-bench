@@ -19,7 +19,7 @@
 from .context import DeviceContext, DeviceInfo, LaunchLimits, TimerInfo
 from .launch import LaunchConfig
 from .memory import DeviceBuffer
-from .module import DeviceImage, DeviceKernel, DeviceModule, KernelInfo
+from .module import DeviceKernel, DeviceModule, KernelInfo
 from .profiling import KernelMetric, KernelProfile
 
 __all__ = [
@@ -29,7 +29,6 @@ __all__ = [
     "DeviceContext",
     "LaunchConfig",
     "DeviceBuffer",
-    "DeviceImage",
     "KernelInfo",
     "DeviceKernel",
     "DeviceModule",

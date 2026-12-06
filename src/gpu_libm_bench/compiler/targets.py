@@ -18,9 +18,9 @@
 
 import re
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from gpu_libm_bench.backends import Backend
-from gpu_libm_bench.devices import DeviceInfo
 
 from ._commands import run_tool
 from .toolchains import (
@@ -29,6 +29,9 @@ from .toolchains import (
     LLVMToolchain,
     validate_backend_sdk_compatibility,
 )
+
+if TYPE_CHECKING:
+    from gpu_libm_bench.devices import DeviceInfo
 
 _TARGET_TRIPLES = {
     Backend.CUDA: "nvptx64-nvidia-cuda",
@@ -56,7 +59,7 @@ def resolve_target(
     target_triple: str,
     architecture: str | None,
     llvm: LLVMToolchain,
-    device_info: DeviceInfo | None = None,
+    device_info: "DeviceInfo | None" = None,
     backend_sdk: BackendSDK | None = None,
 ) -> CompilationTarget:
     backend = Backend(backend)

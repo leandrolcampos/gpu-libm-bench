@@ -14,11 +14,10 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""GPU device images and modules."""
+"""Loaded GPU modules and kernels."""
 
 from dataclasses import dataclass
 from operator import index
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -30,16 +29,7 @@ from .memory import DeviceBuffer
 
 if TYPE_CHECKING:
     from gpu_libm_bench.backends import NativeDeviceKernel, NativeDeviceModule
-    from gpu_libm_bench.compiler.targets import CompilationTarget
-
-
-@dataclass(frozen=True, slots=True)
-class DeviceImage:
-    image_path: Path
-    target: "CompilationTarget"
-    library: str
-    functions: tuple[str, ...] | None
-    manifest_path: Path | None
+    from gpu_libm_bench.compiler.images import DeviceImage
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,12 +114,12 @@ class DeviceKernel:
 
 
 class DeviceModule:
-    def __init__(self, native: "NativeDeviceModule", image: DeviceImage) -> None:
+    def __init__(self, native: "NativeDeviceModule", image: "DeviceImage") -> None:
         self._native = native
         self._image = image
 
     @property
-    def image(self) -> DeviceImage:
+    def image(self) -> "DeviceImage":
         return self._image
 
     def get_kernel(self, symbol: str, *, spec: KernelSpec) -> DeviceKernel:

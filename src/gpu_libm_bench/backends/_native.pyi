@@ -16,8 +16,9 @@
 
 """Python interface to native GPU backend extensions."""
 
-from collections.abc import Set
+from collections.abc import Callable, Set
 from enum import Enum
+from pathlib import Path
 from typing import Protocol, TypedDict
 
 import numpy as np
@@ -103,6 +104,8 @@ class DeviceContext:
         block_dim: tuple[int, int, int],
         shared_memory_bytes: int,
         metrics: Set[KernelMetric],
+        *,
+        profiling_image_resolver: Callable[[], Path],
     ) -> KernelProfile: ...
 
 class NativeBackendModule(Protocol):
@@ -111,4 +114,3 @@ class NativeBackendModule(Protocol):
 
     def device_count(self) -> int: ...
     def get_device_info(self, device_id: int = 0) -> DeviceInfo: ...
-    def _set_images_build_root(self, root: str) -> None: ...

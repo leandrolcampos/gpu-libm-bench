@@ -28,11 +28,14 @@ from typing import Any
 import pytest
 
 from gpu_libm_bench.compiler._commands import run_tool
-from gpu_libm_bench.compiler.images import build_kernels, resolve_device_image
+from gpu_libm_bench.compiler.images import (
+    DeviceImage,
+    build_kernels,
+    resolve_device_image,
+)
 from gpu_libm_bench.compiler.targets import CompilationTarget
 from gpu_libm_bench.compiler.toolchains import LLVMToolchain, resolve_llvm
 from gpu_libm_bench.configs import load_library_config
-from gpu_libm_bench.devices import DeviceImage
 from gpu_libm_bench.kernels import KernelKind, KernelRequest
 
 pytestmark = pytest.mark.images

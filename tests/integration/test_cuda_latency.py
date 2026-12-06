@@ -35,7 +35,7 @@ from gpu_libm_bench.benchmarks.latency import (
     analyze,
     estimate_dependency_cost,
 )
-from gpu_libm_bench.compiler.images import resolve_device_image
+from gpu_libm_bench.compiler.images import DeviceImage, resolve_device_image
 from gpu_libm_bench.compiler.targets import CompilationTarget
 from gpu_libm_bench.configs import (
     ArgumentConfig,
@@ -48,7 +48,6 @@ from gpu_libm_bench.configs import (
 )
 from gpu_libm_bench.devices import (
     DeviceContext,
-    DeviceImage,
     DeviceModule,
     LaunchConfig,
 )

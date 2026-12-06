@@ -23,6 +23,9 @@
 #include <pybind11/native_enum.h>
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
+#include <pybind11/stl/filesystem.h>
+
+#include <exception>
 
 #ifndef GPU_LIBM_BENCH_PYTHON_MODULE
 #error "GPU_LIBM_BENCH_PYTHON_MODULE must be defined"
@@ -242,11 +245,27 @@ PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
              const std::array<std::uint32_t, 3> &GridDim,
              const std::array<std::uint32_t, 3> &BlockDim,
              std::size_t SharedMemoryBytes,
-             const std::set<KernelMetric> &Metrics) {
+             const std::set<KernelMetric> &Metrics,
+             const py::function &ImageResolver) {
             LaunchArguments Arguments(KernelArguments, GridDim, BlockDim,
                                       SharedMemoryBytes);
-            KernelProfile Profile = unwrap(Context.profile(
-                Kernel, Arguments.KernelArguments, Arguments.Config, Metrics));
+            std::exception_ptr CallbackException;
+            auto ProfileResult = Context.profile(
+                Kernel, Arguments.KernelArguments, Arguments.Config, Metrics,
+                [&ImageResolver,
+                 &CallbackException]() -> Expected<std::filesystem::path> {
+                  try {
+                    return ImageResolver().cast<std::filesystem::path>();
+                  } catch (...) {
+                    // The backend is compiled without exception handling.
+                    CallbackException = std::current_exception();
+                    return Error{ErrorKind::Runtime,
+                                 "profiling image resolver failed"};
+                  }
+                });
+            if (CallbackException)
+              std::rethrow_exception(CallbackException);
+            KernelProfile Profile = unwrap(std::move(ProfileResult));
 
             py::dict Result;
             Result["clock_frequency_hz"] = Profile.ClockFrequencyHz;
@@ -256,7 +275,8 @@ PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
           },
           py::arg("kernel"), py::arg("kernel_arguments"), py::arg("grid_dim"),
           py::arg("block_dim"), py::arg("shared_memory_bytes"),
-          py::arg("metrics"));
+          py::arg("metrics"), py::kw_only(),
+          py::arg("profiling_image_resolver"));
 
   Module.def("device_count", [] { return unwrap(getDeviceCount()); });
 
@@ -296,13 +316,4 @@ PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
         return Properties;
       },
       py::arg("device_id") = 0);
-
-  Module.def(
-      "_set_images_build_root",
-      [](const std::string &Root) {
-        unwrap(
-            gpu_libm_bench::GPU_LIBM_BENCH_BACKEND::detail::setImagesBuildRoot(
-                Root));
-      },
-      py::arg("root"));
 }

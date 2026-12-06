@@ -19,7 +19,11 @@
 from typing import TYPE_CHECKING
 
 from ._identity import Backend
-from ._loading import BackendModuleNotFoundError, get_backend_module
+from ._loading import (
+    BackendModuleNotFoundError,
+    get_backend_module,
+    resolve_profiling_image,
+)
 
 if TYPE_CHECKING:
     from . import _native  # pyright: ignore[reportMissingModuleSource]
@@ -29,4 +33,9 @@ if TYPE_CHECKING:
     NativeDeviceKernel = _native.DeviceKernel
     NativeDeviceModule = _native.DeviceModule
 
-__all__ = ["Backend", "BackendModuleNotFoundError", "get_backend_module"]
+__all__ = [
+    "Backend",
+    "BackendModuleNotFoundError",
+    "get_backend_module",
+    "resolve_profiling_image",
+]

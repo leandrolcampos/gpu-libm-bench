@@ -23,7 +23,6 @@
 #include "Utils.hpp"
 
 #include <array>
-#include <filesystem>
 
 namespace gpu_libm_bench::cuda {
 
@@ -34,8 +33,6 @@ namespace gpu_libm_bench::cuda {
 DeviceContext::DeviceContext(DeviceContext &&Other) noexcept
     : DeviceState(std::move(Other.DeviceState)),
       Stream(std::exchange(Other.Stream, nullptr)),
-      SupportImagePath(std::move(Other.SupportImagePath)),
-      SupportModule(std::move(Other.SupportModule)),
       Profiler(std::move(Other.Profiler)) {}
 
 DeviceContext::~DeviceContext() noexcept { reportCleanupError(release()); }
@@ -44,10 +41,6 @@ Expected<DeviceContext> DeviceContext::create(int DeviceID) {
   auto DeviceState = detail::DeviceStateTy::create(DeviceID);
   if (!DeviceState)
     return std::move(DeviceState).error();
-
-  auto DeviceInfo = getDeviceInfo(DeviceID);
-  if (!DeviceInfo)
-    return std::move(DeviceInfo).error();
 
   auto Guard =
       detail::CurrentContextGuard::create((*DeviceState)->getContext());
@@ -59,8 +52,7 @@ Expected<DeviceContext> DeviceContext::create(int DeviceID) {
                        "cuStreamCreate"))
     return Err;
 
-  return DeviceContext(*std::move(DeviceState), Stream,
-                       DeviceInfo->Architecture);
+  return DeviceContext(*std::move(DeviceState), Stream);
 }
 
 Error DeviceContext::release() {
@@ -76,9 +68,8 @@ Error DeviceContext::release() {
     Failure = check(cuStreamSynchronize(static_cast<CUstream>(Stream)),
                     "cuStreamSynchronize");
 
-    // The profiler uses the support module and stream during cleanup.
+    // The profiler uses the stream during cleanup.
     Profiler.reset();
-    SupportModule.reset();
 
     auto DestroyFailure = check(cuStreamDestroy(static_cast<CUstream>(Stream)),
                                 "cuStreamDestroy");
@@ -342,61 +333,25 @@ Expected<KernelProfile>
 DeviceContext::profile(const DeviceKernel &Kernel,
                        const std::vector<KernelArgument> &KernelArguments,
                        const LaunchConfig &Config,
-                       const std::set<KernelMetric> &Metrics) const {
+                       const std::set<KernelMetric> &Metrics,
+                       const ProfilingImageResolver &ImageResolver) const {
   if (auto Err = validateKernel(Kernel))
     return Err;
-
-  auto Guard = detail::CurrentContextGuard::create(DeviceState->getContext());
-  if (!Guard)
-    return std::move(Guard).error();
 
   if (!Profiler) {
     if (auto Err = detail::KernelProfiler::validateMetrics(Metrics))
       return Err;
 
-    auto Module = getSupportModule();
-    if (!Module)
-      return std::move(Module).error();
-
-    auto Created = detail::KernelProfiler::create(
-        DeviceState->getContext(), static_cast<CUstream>(Stream), **Module);
-    if (!Created)
-      return std::move(Created).error();
-
-    Profiler = *std::move(Created);
+    if (auto Err = initializeProfiler(ImageResolver))
+      return Err;
   }
+
+  auto Guard = detail::CurrentContextGuard::create(DeviceState->getContext());
+  if (!Guard)
+    return std::move(Guard).error();
 
   return Profiler->profile(
       [&] { return enqueueKernel(Kernel, KernelArguments, Config); }, Metrics);
-}
-
-//===----------------------------------------------------------------------===//
-// Support image configuration
-//===----------------------------------------------------------------------===//
-
-static std::filesystem::path ImagesBuildRoot;
-
-static std::string getSupportImagePath(const std::string &Architecture) {
-  if (ImagesBuildRoot.empty())
-    return {};
-
-  return (ImagesBuildRoot / "cuda" / Architecture / "support" / "support.cubin")
-      .string();
-}
-
-Error detail::setImagesBuildRoot(const std::string &Root) {
-  std::filesystem::path Path(Root);
-  if (Path.empty() || !Path.is_absolute())
-    return Error{ErrorKind::InvalidArgument,
-                 "kernel images build root must be an absolute path"};
-
-  Path = Path.lexically_normal();
-  if (!ImagesBuildRoot.empty() && ImagesBuildRoot != Path)
-    return Error{ErrorKind::InvalidArgument,
-                 "kernel images build root is already configured"};
-
-  ImagesBuildRoot = std::move(Path);
-  return Error::success();
 }
 
 //===----------------------------------------------------------------------===//
@@ -404,27 +359,40 @@ Error detail::setImagesBuildRoot(const std::string &Root) {
 //===----------------------------------------------------------------------===//
 
 DeviceContext::DeviceContext(std::shared_ptr<detail::DeviceStateTy> DeviceState,
-                             void *Stream, const std::string &Architecture)
-    : DeviceState(std::move(DeviceState)), Stream(Stream),
-      SupportImagePath(getSupportImagePath(Architecture)) {}
+                             void *Stream)
+    : DeviceState(std::move(DeviceState)), Stream(Stream) {}
 
-Expected<const DeviceModule *> DeviceContext::getSupportModule() const {
-  if (auto Err = ensureActive())
-    return Err;
+Error DeviceContext::initializeProfiler(
+    const ProfilingImageResolver &ImageResolver) const {
+  if (!ImageResolver)
+    return Error{ErrorKind::InvalidArgument,
+                 "profiling image resolver is empty"};
 
-  if (!SupportModule) {
-    if (SupportImagePath.empty())
-      return Error{ErrorKind::Runtime,
-                   "kernel images build root is not configured"};
+  // Resolve without making this CUDA context current across a caller callback.
+  auto Path = ImageResolver();
+  if (!Path)
+    return std::move(Path).error();
+  if (Profiler)
+    return Error::success();
+  if (!Path->is_absolute())
+    return Error{ErrorKind::InvalidArgument,
+                 "profiling image path must be absolute: " + Path->string()};
 
-    auto Module = loadModule(SupportImagePath);
-    if (!Module)
-      return std::move(Module).error();
+  auto Module = loadModule(Path->string());
+  if (!Module)
+    return std::move(Module).error();
 
-    SupportModule.emplace(*std::move(Module));
-  }
+  auto Guard = detail::CurrentContextGuard::create(DeviceState->getContext());
+  if (!Guard)
+    return std::move(Guard).error();
 
-  return &*SupportModule;
+  auto Created = detail::KernelProfiler::create(
+      DeviceState->getContext(), static_cast<CUstream>(Stream), *Module);
+  if (!Created)
+    return std::move(Created).error();
+
+  Profiler = *std::move(Created);
+  return Error::success();
 }
 
 Error DeviceContext::enqueueKernel(

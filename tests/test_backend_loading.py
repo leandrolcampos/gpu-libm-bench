@@ -23,29 +23,13 @@ from unittest.mock import Mock
 import pytest
 
 from gpu_libm_bench.backends import (
+    Backend,
     BackendModuleNotFoundError,
     _loading,
     get_backend_module,
+    resolve_profiling_image,
 )
 from gpu_libm_bench.compiler import paths
-
-
-def test_backend_initialization_retries_failures_and_reuses_success(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module = ModuleType("gpu_libm_bench.backends._cuda")
-    initialize = Mock(side_effect=[RuntimeError("initialization failed"), None])
-    module._set_images_build_root = initialize
-    monkeypatch.setattr(_loading, "import_module", lambda _: module)
-    monkeypatch.setattr(paths, "build_root", lambda: tmp_path / "build")
-
-    with pytest.raises(RuntimeError, match="initialization failed"):
-        get_backend_module("cuda")
-
-    assert get_backend_module("cuda") is module
-    assert get_backend_module("cuda") is module
-    assert initialize.call_count == 2
-    initialize.assert_called_with(str(tmp_path / "build/kernels"))
 
 
 @pytest.mark.parametrize(
@@ -58,14 +42,22 @@ def test_backend_module_selection_rejects_unavailable_backends(
         get_backend_module(backend)
 
 
+@pytest.mark.parametrize(
+    ("backend", "error"), [("hip", NotImplementedError), ("unknown", ValueError)]
+)
+def test_profiling_image_selection_rejects_unavailable_backends(
+    backend: str, error: type[Exception]
+) -> None:
+    with pytest.raises(error):
+        resolve_profiling_image(backend=backend, architecture="sm_90")
+
+
 @pytest.mark.parametrize("installed", [True, False])
 def test_backend_discovery_without_checkout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, installed: bool
 ) -> None:
     module_name = "gpu_libm_bench.backends._cuda"
     module = ModuleType(module_name)
-    initialize = Mock()
-    module._set_images_build_root = initialize
     monkeypatch.setattr(
         paths, "package_root", lambda: tmp_path / "site-packages/gpu_libm_bench"
     )
@@ -79,8 +71,9 @@ def test_backend_discovery_without_checkout(
     monkeypatch.setattr(_loading, "import_module", import_backend)
 
     if installed:
+        source_root = Mock(side_effect=AssertionError("unexpected source lookup"))
+        monkeypatch.setattr(paths, "source_root", source_root)
         assert get_backend_module("cuda") is module
-        initialize.assert_not_called()
     else:
         with pytest.raises(
             BackendModuleNotFoundError, match="no editable checkout"
@@ -108,3 +101,62 @@ def test_failure_loading_a_checkout_extension_is_preserved(
 
     with pytest.raises(FileNotFoundError, match="extension resource"):
         get_backend_module("cuda")
+
+
+def test_profiling_image_prefers_package_then_uses_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(paths, "package_root", lambda: tmp_path / "package")
+    monkeypatch.setattr(paths, "build_root", lambda: tmp_path / "build")
+    installed = tmp_path / "package/backends/images/cuda/sm_90/support.cubin"
+    checkout = tmp_path / "build/kernels/cuda/sm_90/support/support.cubin"
+    for path in (installed, checkout):
+        path.parent.mkdir(parents=True)
+        path.touch()
+
+    assert resolve_profiling_image(backend="cuda", architecture="sm_90") == installed
+
+    installed.unlink()
+    assert (
+        resolve_profiling_image(backend=Backend.CUDA, architecture="sm_90") == checkout
+    )
+
+    checkout.unlink()
+    with pytest.raises(FileNotFoundError, match="backend.architecture=sm_90") as error:
+        resolve_profiling_image(backend=Backend.CUDA, architecture="sm_90")
+    assert str(installed) in str(error.value)
+    assert str(checkout) in str(error.value)
+
+
+def test_profiling_image_discovery_outside_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = tmp_path / "site-packages/gpu_libm_bench"
+    monkeypatch.setattr(paths, "package_root", lambda: package)
+    installed = package / "backends/images/cuda/sm_90/support.cubin"
+    installed.parent.mkdir(parents=True)
+    installed.touch()
+
+    assert (
+        resolve_profiling_image(backend=Backend.CUDA, architecture="sm_90") == installed
+    )
+
+    installed.unlink()
+    with pytest.raises(FileNotFoundError, match="no editable checkout") as error:
+        resolve_profiling_image(backend=Backend.CUDA, architecture="sm_90")
+    assert str(installed) in str(error.value)
+    assert isinstance(error.value.__cause__, FileNotFoundError)
+
+
+def test_profiling_image_discovery_rejects_invalid_packaged_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(paths, "package_root", lambda: tmp_path)
+    lookup_build = Mock()
+    monkeypatch.setattr(paths, "image_build_directory", lookup_build)
+    invalid = tmp_path / "backends/images/cuda/sm_90/support.cubin"
+    invalid.mkdir(parents=True)
+
+    with pytest.raises(ValueError, match="not a regular file"):
+        resolve_profiling_image(backend=Backend.CUDA, architecture="sm_90")
+    lookup_build.assert_not_called()

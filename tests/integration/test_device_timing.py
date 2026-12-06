@@ -23,10 +23,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from gpu_libm_bench.compiler.images import DeviceImage
 from gpu_libm_bench.compiler.targets import CompilationTarget
 from gpu_libm_bench.devices import (
     DeviceContext,
-    DeviceImage,
     DeviceModule,
     LaunchConfig,
 )

@@ -17,6 +17,7 @@
 """Tests for kernel profiling argument conversion and validation."""
 
 from enum import Enum
+from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
@@ -81,9 +82,34 @@ def test_profile_converts_arguments_metrics_and_result(
         config.block_dim,
         config.shared_memory_bytes,
         {backend.KernelMetric[metric.name] for metric in metrics},
+        profiling_image_resolver=context._resolve_profiling_image,
     )
     kernel._validate_arguments.assert_called_once_with((buffer, scalar))
     context._native.launch.assert_not_called()
+
+
+def test_profile_resolves_image_only_when_requested_by_native_profiler(
+    context: DeviceContext, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    get_device_info = Mock(return_value=Mock(architecture="sm_90"))
+    monkeypatch.setattr(DeviceContext, "get_device_info", get_device_info)
+    image_path = tmp_path / "support.cubin"
+    image_resolver = Mock(return_value=image_path)
+    monkeypatch.setattr(context_module, "resolve_profiling_image", image_resolver)
+    context._native.profile.return_value = {"duration_ms": 1.0}
+
+    context.launch_and_profile(
+        Mock(), config=LaunchConfig(), metrics={KernelMetric.DURATION}
+    )
+
+    get_device_info.assert_not_called()
+    image_resolver.assert_not_called()
+    profiler_arguments = context._native.profile.call_args.kwargs
+    assert profiler_arguments["profiling_image_resolver"]() == image_path
+    get_device_info.assert_called_once_with(context.device_id, backend=context.backend)
+    image_resolver.assert_called_once_with(
+        backend=context.backend, architecture="sm_90"
+    )
 
 
 def test_profiling_rejects_empty_metrics(context: DeviceContext) -> None:

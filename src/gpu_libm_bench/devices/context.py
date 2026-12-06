@@ -20,22 +20,24 @@ from collections.abc import Set
 from dataclasses import dataclass
 from math import isfinite
 from operator import index
+from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, overload
 
 import numpy as np
 from numpy.typing import DTypeLike, NDArray
 
-from gpu_libm_bench.backends import Backend, get_backend_module
+from gpu_libm_bench.backends import Backend, get_backend_module, resolve_profiling_image
 from gpu_libm_bench.types import Scalar
 
 from .launch import LaunchConfig
 from .memory import DeviceBuffer, _buffer_dtype
-from .module import DeviceImage, DeviceKernel, DeviceModule
+from .module import DeviceKernel, DeviceModule
 from .profiling import KernelMetric, KernelProfile
 
 if TYPE_CHECKING:
     from gpu_libm_bench.backends import NativeBackendModule, NativeDeviceBuffer
+    from gpu_libm_bench.compiler.images import DeviceImage
 
 _SUPPORTED_BACKENDS = (Backend.CUDA,)
 
@@ -220,7 +222,7 @@ class DeviceContext:
 
         self._native.copy_to_host(destination, source._native)
 
-    def load_module(self, image: DeviceImage) -> DeviceModule:
+    def load_module(self, image: "DeviceImage") -> DeviceModule:
         self._ensure_active()
 
         if image.target.backend != self.backend:
@@ -273,6 +275,7 @@ class DeviceContext:
             config.block_dim,
             config.shared_memory_bytes,
             native_metrics,
+            profiling_image_resolver=self._resolve_profiling_image,
         )
 
         clock_hz = result.get("clock_frequency_hz")
@@ -300,6 +303,11 @@ class DeviceContext:
     def _ensure_active(self) -> None:
         if self.released:
             raise RuntimeError("device context has been released")
+
+    def _resolve_profiling_image(self) -> Path:
+        return resolve_profiling_image(
+            backend=self.backend, architecture=self.device_info.architecture
+        )
 
 
 def _load_backend_module(backend: Backend | str) -> "NativeBackendModule":

@@ -14,13 +14,14 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Discovery and loading of native backend extensions."""
+"""Discovery of native extensions and profiling images."""
 
 import sys
 from importlib import import_module
 from importlib.machinery import EXTENSION_SUFFIXES
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from stat import S_ISREG
 from types import ModuleType
 from typing import TYPE_CHECKING, cast
 
@@ -48,7 +49,7 @@ def get_backend_module(backend: Backend | str) -> "NativeBackendModule":
         if error.name != module_name:
             raise
     else:
-        return _initialize_backend_module(module)
+        return cast("NativeBackendModule", module)
 
     try:
         directory = paths.backend_build_directory(backend) / "python"
@@ -61,14 +62,66 @@ def get_backend_module(backend: Backend | str) -> "NativeBackendModule":
     for suffix in EXTENSION_SUFFIXES:
         path = directory / f"_{backend}{suffix}"
         if path.is_file():
-            return _initialize_backend_module(
-                _load_backend_module(path, module_name=module_name)
+            return cast(
+                "NativeBackendModule",
+                _load_backend_module(path, module_name=module_name),
             )
 
     raise BackendModuleNotFoundError(
         f"native backend {module_name!r} was not found in {directory}. "
         f"Build it with 'python -m gpu_libm_bench.compiler backend backend={backend}'."
     )
+
+
+def resolve_profiling_image(*, backend: Backend | str, architecture: str) -> Path:
+    backend = Backend(backend)
+    if backend != Backend.CUDA:
+        raise NotImplementedError(f"profiling image discovery for {backend!r}")
+
+    filename = "support.cubin"
+    installed_path = (
+        paths.package_root() / "backends" / "images" / backend / architecture / filename
+    )
+    image_path = _find_profiling_image(installed_path)
+    if image_path is not None:
+        return image_path
+
+    try:
+        build_path = (
+            paths.image_build_directory(
+                "support", backend=backend, architecture=architecture
+            )
+            / filename
+        )
+    except FileNotFoundError as error:
+        raise FileNotFoundError(
+            f"{backend} profiling image for {architecture} was not found at "
+            f"{installed_path} and no editable checkout is available; "
+            "install a backend distribution with profiling support for this target"
+        ) from error
+
+    image_path = _find_profiling_image(build_path)
+    if image_path is not None:
+        return image_path
+
+    raise FileNotFoundError(
+        f"{backend} profiling image for {architecture} was not found at "
+        f"{installed_path} or {build_path}. "
+        "Build it in the default directory with "
+        f"'python -m gpu_libm_bench.compiler kernels backend={backend} "
+        f"backend.architecture={architecture}'."
+    )
+
+
+def _find_profiling_image(path: Path) -> Path | None:
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return None
+
+    if not S_ISREG(mode):
+        raise ValueError(f"profiling image path is not a regular file: {path}")
+    return path.resolve(strict=True)
 
 
 def _load_backend_module(path: Path, *, module_name: str) -> ModuleType:
@@ -89,17 +142,3 @@ def _load_backend_module(path: Path, *, module_name: str) -> ModuleType:
     sys.modules[module_name] = module
 
     return module
-
-
-def _initialize_backend_module(module: ModuleType) -> "NativeBackendModule":
-    backend_module = cast("NativeBackendModule", module)
-    if not getattr(module, "_images_build_root_configured", False):
-        try:
-            images_root = paths.images_build_root()
-        except FileNotFoundError:
-            # Installed extensions can run without checkout-built support images.
-            pass
-        else:
-            backend_module._set_images_build_root(str(images_root))
-        module.__dict__["_images_build_root_configured"] = True
-    return backend_module

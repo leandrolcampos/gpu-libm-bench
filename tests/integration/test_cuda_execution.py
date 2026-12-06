@@ -20,15 +20,18 @@ import ctypes
 import os
 from collections.abc import Iterator
 from dataclasses import replace
+from functools import partial
 from math import prod
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 from hydra import compose, initialize_config_module
 
-from gpu_libm_bench.backends import get_backend_module
-from gpu_libm_bench.compiler.images import resolve_device_image
+from gpu_libm_bench.backends import get_backend_module, resolve_profiling_image
+from gpu_libm_bench.compiler import paths
+from gpu_libm_bench.compiler.images import DeviceImage, resolve_device_image
 from gpu_libm_bench.compiler.targets import CompilationTarget
 from gpu_libm_bench.configs import (
     FunctionConfig,
@@ -38,11 +41,11 @@ from gpu_libm_bench.configs import (
 )
 from gpu_libm_bench.devices import (
     DeviceContext,
-    DeviceImage,
     DeviceKernel,
     KernelMetric,
     LaunchConfig,
 )
+from gpu_libm_bench.devices import context as context_module
 from gpu_libm_bench.kernels import KernelKind, KernelRequest, KernelSpec
 
 pytestmark = [pytest.mark.cuda, pytest.mark.execution]
@@ -358,6 +361,53 @@ def test_expf_throughput_checksums_include_all_passes_and_tail_inputs(
 # Profiling and native bindings
 
 
+@pytest.mark.parametrize("invalid_image", [False, True], ids=["absent", "invalid"])
+def test_duration_rejects_unusable_support_image_before_launching_kernel(
+    image: DeviceImage,
+    spec: KernelSpec,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    invalid_image: bool,
+) -> None:
+    monkeypatch.setattr(paths, "package_root", lambda: tmp_path / "package")
+    monkeypatch.setattr(paths, "build_root", lambda: tmp_path / "build")
+    error, message = FileNotFoundError, "profiling image for .* was not found"
+    if invalid_image:
+        directory = paths.image_build_directory(
+            "support",
+            backend=image.target.backend,
+            architecture=image.target.architecture,
+        )
+        directory.mkdir(parents=True)
+        (directory / "support.cubin").write_text("invalid device image")
+        error, message = RuntimeError, r"cuModuleLoad\(.*support\.cubin\)"
+
+    source = np.zeros(1, dtype=np.float32)
+    result = np.empty_like(source)
+    config = LaunchConfig()
+    with DeviceContext() as context:
+        buffer = context.create_buffer(1, dtype=source.dtype)
+        context.copy_to_device(buffer, source)
+        kernel = load_kernel(context, image, spec)
+
+        with pytest.raises(error, match=message):
+            context.launch_and_profile(
+                kernel,
+                np.uint64(1),
+                buffer,
+                buffer,
+                config=config,
+                metrics={KernelMetric.DURATION},
+            )
+
+        context.copy_to_host(result, buffer)
+        np.testing.assert_array_equal(result, source)
+
+        context.launch(kernel, np.uint64(1), buffer, buffer, config=config)
+        context.copy_to_host(result, buffer)
+        np.testing.assert_array_equal(result, np.exp(source))
+
+
 @pytest.mark.parametrize(
     "metrics", [{KernelMetric.CLOCK_FREQUENCY}, {KernelMetric.DURATION}]
 )
@@ -366,7 +416,10 @@ def test_profile_returns_only_requested_metrics_and_executes_kernel_once(
     image: DeviceImage,
     spec: KernelSpec,
     metrics: set[KernelMetric],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    image_resolver = Mock(wraps=resolve_profiling_image)
+    monkeypatch.setattr(context_module, "resolve_profiling_image", image_resolver)
     source = np.linspace(-1, 1, 1 << 16, dtype=np.float32)
     result = np.empty_like(source)
     buffer = context.create_buffer(source.size, dtype=source.dtype)
@@ -397,6 +450,10 @@ def test_profile_returns_only_requested_metrics_and_executes_kernel_once(
         else:
             assert profile.duration_ms is None
 
+    image_resolver.assert_called_once_with(
+        backend=context.backend, architecture=image.target.architecture
+    )
+
 
 @pytest.mark.parametrize("method", ["launch", "profile"])
 def test_native_launch_and_profile_reject_invalid_arguments(
@@ -409,6 +466,11 @@ def test_native_launch_and_profile_reject_invalid_arguments(
     options = {}
     if method == "profile":
         options["metrics"] = {get_backend_module("cuda").KernelMetric.DURATION}
+        options["profiling_image_resolver"] = partial(
+            resolve_profiling_image,
+            backend=image.target.backend,
+            architecture=image.target.architecture,
+        )
 
     with pytest.raises(TypeError, match="NumPy scalars"):
         operation(kernel, (1, buffer, buffer), (1, 1, 1), (1, 1, 1), 0, **options)
@@ -422,7 +484,14 @@ def test_native_launch_and_profile_reject_invalid_arguments(
 
     if method == "profile":
         with pytest.raises(ValueError, match="at least one metric"):
-            operation(kernel, kernel_arguments, (1, 1, 1), (1, 1, 1), 0, metrics=set())
+            operation(
+                kernel,
+                kernel_arguments,
+                (1, 1, 1),
+                (1, 1, 1),
+                0,
+                **{**options, "metrics": set()},
+            )
 
 
 def test_native_execution_accepts_keyword_arguments(
@@ -452,8 +521,22 @@ def test_native_execution_accepts_keyword_arguments(
 
     np.testing.assert_allclose(destination, np.exp(source), rtol=4e-7)
 
+    metrics = {get_backend_module("cuda").KernelMetric.DURATION}
+    with pytest.raises(RuntimeError, match="cast"):
+        native.profile(
+            **launch_arguments,
+            metrics=metrics,
+            profiling_image_resolver=object,
+        )
+
     profile = native.profile(
-        **launch_arguments, metrics={get_backend_module("cuda").KernelMetric.DURATION}
+        **launch_arguments,
+        metrics=metrics,
+        profiling_image_resolver=partial(
+            resolve_profiling_image,
+            backend=image.target.backend,
+            architecture=image.target.architecture,
+        ),
     )
     assert profile["duration_ms"] > 0
     assert profile["clock_frequency_hz"] is None

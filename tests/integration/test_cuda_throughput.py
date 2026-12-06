@@ -34,7 +34,7 @@ from gpu_libm_bench.benchmarks.throughput._planning import (
     ThroughputSearchPlan,
 )
 from gpu_libm_bench.benchmarks.throughput._runner import KernelRunner
-from gpu_libm_bench.compiler.images import resolve_device_image
+from gpu_libm_bench.compiler.images import DeviceImage, resolve_device_image
 from gpu_libm_bench.compiler.targets import CompilationTarget
 from gpu_libm_bench.configs import (
     ExperimentConfig,
@@ -44,7 +44,6 @@ from gpu_libm_bench.configs import (
 )
 from gpu_libm_bench.devices import (
     DeviceContext,
-    DeviceImage,
     DeviceModule,
     LaunchConfig,
 )

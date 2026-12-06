@@ -26,8 +26,9 @@
 #include "Module.hpp"
 #include "Profiling.hpp"
 
+#include <filesystem>
+#include <functional>
 #include <memory>
-#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -66,10 +67,10 @@ struct DeviceInfoTy {
 
 namespace detail {
 class KernelProfiler;
-Error setImagesBuildRoot(const std::string &Root);
 } // namespace detail
 
 using KernelArgument = std::variant<const DeviceBuffer *, const void *>;
+using ProfilingImageResolver = std::function<Expected<std::filesystem::path>()>;
 
 class DeviceContext {
 public:
@@ -100,14 +101,14 @@ public:
   Expected<KernelProfile>
   profile(const DeviceKernel &Kernel,
           const std::vector<KernelArgument> &KernelArguments,
-          const LaunchConfig &Config,
-          const std::set<KernelMetric> &Metrics) const;
+          const LaunchConfig &Config, const std::set<KernelMetric> &Metrics,
+          const ProfilingImageResolver &ImageResolver) const;
 
 private:
   DeviceContext(std::shared_ptr<detail::DeviceStateTy> DeviceState,
-                void *Stream, const std::string &Architecture);
+                void *Stream);
 
-  Expected<const DeviceModule *> getSupportModule() const;
+  Error initializeProfiler(const ProfilingImageResolver &ImageResolver) const;
 
   Error enqueueKernel(const DeviceKernel &Kernel,
                       const std::vector<KernelArgument> &KernelArguments,
@@ -121,8 +122,6 @@ private:
 
   std::shared_ptr<detail::DeviceStateTy> DeviceState;
   void *Stream;
-  std::string SupportImagePath;
-  mutable std::optional<DeviceModule> SupportModule;
   mutable std::unique_ptr<detail::KernelProfiler> Profiler;
 };
 
