@@ -29,7 +29,7 @@ from gpu_libm_bench.experiment import ExperimentResult, ThroughputResults
 from ._layout import Indented, build_domain_report, format_number
 
 
-def build_report(experiment: ExperimentResult) -> Group:
+def build_report(experiment: ExperimentResult) -> tuple[str, Group]:
     libraries = experiment.results_for(ThroughputResults)
     rows = {
         domain: tuple(
@@ -38,10 +38,14 @@ def build_report(experiment: ExperimentResult) -> Group:
         )
         for domain in libraries[0]
     }
-    return build_domain_report(
+    tables = build_domain_report(
         ("Library", "Aggregate", "StDev", "Min", "Max", "Observations", "Stationarity"),
         rows,
         experiment.generator_descriptions,
+    )
+    return (
+        "Observations: one per reference launch (full batch across all passes)",
+        tables,
     )
 
 
@@ -95,18 +99,18 @@ def _methodology(config: ThroughputConfig) -> Text:
         tolerance = format_number(100 * check.relative_tolerance)
         threshold = format_number(1.0 + check.relative_tolerance)
         stationarity = (
-            f"{stationarity_confidence}% confidence, relative tolerance {tolerance}%, "
+            f"{stationarity_confidence}% confidence; relative tolerance {tolerance}%; "
             f"gain threshold {threshold}"
         )
 
     warmup = config.warmup
     launches = "launch" if warmup.initial_launches == 1 else "launches"
     return Text(
-        "Method: independent calls, total calls / total GPU time\n"
-        f"Collection: {confidence}% confidence, "
+        "Method: independent calls; total calls / total GPU time\n"
+        f"Collection: {confidence}% confidence; "
         f"target relative error ≤ {target_error}% ({observations} observations)\n"
         f"Stationarity check: {stationarity}\n"
-        f"Warmup: {warmup.initial_launches:,} initial {launches}, "
+        f"Warmup: {warmup.initial_launches:,} initial {launches}; "
         f"{warmup.between_kernel_launches:,} on library switch\n"
         f"Throttle: min clock ratio {format_number(config.throttle.min_clock_ratio)}"
     )
@@ -125,22 +129,24 @@ def _case_details(result: ThroughputResult) -> Text:
         else f"{format_number(100 * result.relative_error_of_aggregate)}%"
     )
     passes = "pass" if calibration.num_passes == 1 else "passes"
+    calls_per_observation = calibration.batch_size * calibration.num_passes
     lines = [
-        f"Precision of aggregate: CI [{lower}, {upper}] {result.unit}, "
-        f"approx. standard error {standard_error} {result.unit}, "
+        f"Precision of aggregate: CI [{lower}, {upper}] {result.unit}; "
+        f"approx. standard error {standard_error} {result.unit}; "
         f"max relative error {relative_error}",
-        f"Calibration: unroll factor {launch.unroll_factor}, "
-        f"{launch.block_size:,} threads/block, {launch.grid_size:,} blocks/grid, "
-        f"batch size {launch.batch_size:,}, "
-        f"{launch.num_groups_per_thread:,} groups/thread, "
-        f"{calibration.num_passes:,} {passes}",
+        f"Calibration: unroll factor {launch.unroll_factor}; "
+        f"{launch.block_size:,} threads/block; {launch.grid_size:,} blocks/grid; "
+        f"batch size {launch.batch_size:,}; "
+        f"{launch.num_groups_per_thread:,} groups/thread; "
+        f"{calibration.num_passes:,} {passes} "
+        f"({calls_per_observation:,} calls/observation)",
     ]
 
     if calibration.fixed_cost_ms is not None and calibration.pass_step_ms is not None:
         fixed_cost = format_number(calibration.fixed_cost_ms)
         pass_step = format_number(calibration.pass_step_ms)
         lines.append(
-            f"  Estimates: fixed cost {fixed_cost} ms, pass step {pass_step} ms/pass"
+            f"  Estimates: fixed cost {fixed_cost} ms; pass step {pass_step} ms/pass"
         )
     if result.mean_clock_hz is not None:
         lines.append(

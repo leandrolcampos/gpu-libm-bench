@@ -125,7 +125,7 @@ def experiment() -> ExperimentResult:
         sdk_version="13.4",
         sdk_root=Path("/cuda"),
         bitcode_path=Path("/libm.bc"),
-        nvvm_reflect=(("__CUDA_FTZ", 0),),
+        nvvm_reflect=(("__CUDA_FTZ", 0), ("__CUDA_PREC_SQRT", 1)),
         compile_options=("-O3", "-nogpulib"),
         link_options=("-nostdlib",),
     )
@@ -227,7 +227,9 @@ def test_report_presents_domain_statistics_without_details(
     assert "x: uniform(-10, 10)" in output
 
     assert "float expf(float x)\n\n  Latency (ns/call)" in output
-    assert output.index("Latency (ns/call)") < output.index("cuda — 0:")
+    observations = "Observations: one per input tuple (dependent chain, final pass)"
+    assert output.count("Observations:") == 1
+    assert f"  Latency (ns/call)\n  {observations}\n\n    cuda — 0:" in output
     assert output.index("cuda — 0:") < output.index("Domain: core")
 
     core = output.split("Domain: core", 1)[1].split("Domain: finite", 1)[0]
@@ -366,9 +368,9 @@ def test_dependency_cost_is_reported_once_in_details(experiment, estimate, expec
     output = _render(experiment, show_details=True)
     assert output.count(label) == 1
     assert output.count("timer quantum") == 1
-    control = "float32, " if estimate.control_dtype is not None else ""
+    control = "float32; " if estimate.control_dtype is not None else ""
     assert (
-        f"{label}: {expected} ({control}estimated timer quantum 32 ns, "
+        f"{label}: {expected} ({control}estimated timer quantum 32 ns; "
         "lengths 8192, 32768, 131072)\n\n  Domain: core"
     ) in output
 
@@ -410,24 +412,24 @@ def test_report_includes_provenance_when_requested(
     assert "Memory:" not in comparisons and "Timer:" not in comparisons
 
     assert provenance.count("Memory: 1,024.00 MiB") == 1
-    assert provenance.count("Timer: %globaltimer, 64 bits, 1,000,000,000 Hz") == 1
+    assert provenance.count("Timer: %globaltimer; 64 bits; 1,000,000,000 Hz") == 1
     assert provenance.count("Seed: 42") == 1
     assert provenance.count("Environment: Python=3.12; NumPy=2.0") == 1
 
     methodology, builds = provenance.split("\n  Library: llvm-libm\n", 1)
     assert (
         "  Method: dependent-call chain\n"
-        "  Collection: 95% confidence, target relative error ≤ 1.5% (2 observations)\n"
+        "  Collection: 95% confidence; target relative error ≤ 1.5% (2 observations)\n"
         "  Stationarity check: disabled\n"
-        "  Warmup: 10 initial launches, 1 on library switch\n"
+        "  Warmup: 10 initial launches; 1 on library switch\n"
         "  Throttle: min clock ratio 0.75\n\n"
     ) in methodology
     assert "Method:" not in builds
     assert builds.count("Compiler:") == 2
 
     case_lines = (
-        "    Precision of mean: standard error 0.25 ns/call, relative error ±1.5%\n"
-        "    Calibration: unroll factor 4, chain length 512, 2 passes, "
+        "    Precision of mean: standard error 0.25 ns/call; relative error ±1.5%\n"
+        "    Calibration: unroll factor 4; chain length 512; 2 passes; "
         "batch size 2 (1 batch)\n"
         "    Mean clock frequency: 2 GHz\n"
         "    Stationarity: disabled (0 rounds)\n"
@@ -441,7 +443,7 @@ def test_report_includes_provenance_when_requested(
     original, variant = builds.split("\n  Library: variant\n", 1)
     assert "/libm.bc" in original and "/variant.bc" not in original
     assert "/variant.bc" in variant and "/variant.cubin" in variant
-    assert "NVVM reflection: __CUDA_FTZ=0" in original
+    assert "NVVM reflection: __CUDA_FTZ=0; __CUDA_PREC_SQRT=1" in original
     assert provenance.count("NVVM reflection:") == 1
 
     for metadata in (
@@ -509,9 +511,9 @@ def test_report_identifies_libraries_with_different_measurement_settings(
     )[0]
     assert "chain length 512" in original
     assert "Estimates:" not in original
-    assert "chain length 1,024, 1 pass," in variant
+    assert "chain length 1,024; 1 pass;" in variant
     assert (
-        "      Estimates: median chain step 5 ns/call, p90 fixed cost 0 ns" in variant
+        "      Estimates: median chain step 5 ns/call; p90 fixed cost 0 ns" in variant
     )
 
 
@@ -591,7 +593,7 @@ def test_report_stationarity_details(
     row = next(line for line in table.splitlines() if "12.123" in line)
     assert row.split("│")[-2].strip() == label
     assert (
-        "  Stationarity check: 95% confidence, relative tolerance 2%, "
+        "  Stationarity check: 95% confidence; relative tolerance 2%; "
         "equivalence bounds [0.98039, 1.02]\n"
     ) in details
     rounds = "1 round" if num_rounds == 1 else f"{num_rounds} rounds"
@@ -604,11 +606,11 @@ def test_report_stationarity_details(
     ) == has_contrasts
     if status is LatencyStationarityStatus.DRIFT_DETECTED:
         assert (
-            "      2x chain (length 1,024): equivalence bounds [1.035, 1.045], "
+            "      2x chain (length 1,024): equivalence bounds [1.035, 1.045]; "
             "drift bounds [1.03, 1.05]\n"
         ) in details
         assert (
-            "+1 pass (3 passes): equivalence bounds [0.99, 1.01], "
+            "+1 pass (3 passes): equivalence bounds [0.99, 1.01]; "
             "drift bounds [0.98, 1.02]" in details
         )
     else:
@@ -703,29 +705,39 @@ def test_throughput_report_renders_aggregate_and_details(
     )
 
     summary = _render(report)
-    assert "Throughput (Gcall/s)" in summary
+    observations = (
+        "Observations: one per reference launch (full batch across all passes)"
+    )
+    assert summary.count("Observations:") == 1
+    assert f"  Throughput (Gcall/s)\n  {observations}\n\n    cuda — 0:" in summary
     assert "Aggregate" in summary
     assert ("0.34953" if calibrated else "0.52429") in summary
     assert "Observations" in summary and "Stationarity" in summary
     row = next(line for line in summary.splitlines() if "llvm-libm" in line)
     assert row.split("│")[6].strip() == ("2" if calibrated else "2,048")
     assert "Precision of aggregate" not in summary
+    assert "calls/observation" not in summary
 
     details = _render(report, show_details=True)
-    assert "total calls / total GPU time" in details
+    assert details.count("Observations:") == 1
+    assert "Method: independent calls; total calls / total GPU time" in details
+    assert "Collection: 95% confidence; target relative error" in details
     assert "Precision of aggregate: CI [" in details
-    assert "16 blocks/grid, batch size 32,768, 4 groups/thread, 16 passes" in details
+    assert (
+        "Calibration: unroll factor 4; 128 threads/block; 16 blocks/grid; "
+        "batch size 32,768; 4 groups/thread; 16 passes (524,288 calls/observation)"
+    ) in details
     assert "Mean clock frequency: 2 GHz" in details
     assert "L2 cache" not in details
     if calibrated:
         assert ", inf] Gcall/s" in details
         assert "approx. standard error 0.11651 Gcall/s" in details
         assert "max relative error unbounded" in details
-        assert "Estimates: fixed cost 0.01 ms, pass step 0.1 ms/pass" in details
+        assert "Estimates: fixed cost 0.01 ms; pass step 0.1 ms/pass" in details
         assert "Stationarity: inconclusive (maximum observations reached" in details
         assert "2x_passes: [0.9, 1.2]" in details
     else:
         assert "CI [0.52429, 0.52429] Gcall/s" in details
-        assert "approx. standard error 0 Gcall/s, max relative error 0%" in details
+        assert "approx. standard error 0 Gcall/s; max relative error 0%" in details
         assert "Estimates:" not in details
         assert "Stationarity: disabled" in details
