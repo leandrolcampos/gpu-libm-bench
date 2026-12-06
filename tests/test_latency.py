@@ -1401,7 +1401,8 @@ def test_timer_quantum_estimate_depends_on_the_sampled_grid(
     ticks: list[int], quantum: int
 ) -> None:
     assert latency._dependency_cost._estimate_timer_quantum_ns(
-        [np.array(ticks, dtype=np.uint64)], 1_000_000_000
+        elapsed_ticks_by_launch=[np.array(ticks, dtype=np.uint64)],
+        timer_hz=1_000_000_000,
     ) == pytest.approx(quantum)
 
 

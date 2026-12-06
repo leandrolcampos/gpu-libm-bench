@@ -120,24 +120,26 @@ def rotate_latin_square[T](items: Sequence[T], round_index: int) -> tuple[T, ...
 
 
 def compute_paired_ratio_bounds(
-    reference: Sequence[float],
-    contrast: Sequence[float],
     *,
+    reference_observations: Sequence[float],
+    contrast_observations: Sequence[float],
     lower_alpha: float,
     upper_alpha: float,
 ) -> RatioBounds:
-    if len(reference) != len(contrast):
+    if len(reference_observations) != len(contrast_observations):
         raise ValueError("reference and contrast must have the same length")
-    if len(reference) < 2:
+    if len(reference_observations) < 2:
         raise ValueError("at least 2 paired observations are required")
-    if any(not isfinite(value) or value <= 0.0 for value in reference):
+    if any(not isfinite(value) or value <= 0.0 for value in reference_observations):
         raise ValueError("reference observations must be finite and positive")
-    if any(not isfinite(value) or value <= 0.0 for value in contrast):
+    if any(not isfinite(value) or value <= 0.0 for value in contrast_observations):
         raise ValueError("contrast observations must be finite and positive")
 
     log_ratios = [
         log(contrast_value) - log(reference_value)
-        for reference_value, contrast_value in zip(reference, contrast, strict=True)
+        for reference_value, contrast_value in zip(
+            reference_observations, contrast_observations, strict=True
+        )
     ]
     center = mean(log_ratios)
     degrees_of_freedom = len(log_ratios) - 1

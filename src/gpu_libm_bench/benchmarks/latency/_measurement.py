@@ -154,9 +154,9 @@ class LatencyCollector:
             if self._pending_batch is None:
                 batch = next_checked_batch(
                     self._batches,
-                    domain=self._domain,
+                    expected_domain=self._domain,
                     expected_size=self._calibration.batch_size,
-                    metric="latency",
+                    metric_name="latency",
                 )
                 remaining = self._stages[-1] - self._total_measured
                 self._pending_batch = (

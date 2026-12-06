@@ -164,13 +164,17 @@ def estimate_dependency_cost(
     except TimeoutError as error:
         estimate = DependencyCostEstimate(
             lengths=lengths,
-            timer_quantum_ns=_estimate_timer_quantum_ns(observed_ticks, timer_hz),
+            timer_quantum_ns=_estimate_timer_quantum_ns(
+                elapsed_ticks_by_launch=observed_ticks, timer_hz=timer_hz
+            ),
             failure_reason=str(error),
         )
     else:
         estimate = _estimate_differential_cost(
             lengths=lengths,
-            timer_quantum_ns=_estimate_timer_quantum_ns(observed_ticks, timer_hz),
+            timer_quantum_ns=_estimate_timer_quantum_ns(
+                elapsed_ticks_by_launch=observed_ticks, timer_hz=timer_hz
+            ),
             cycles_u16=cycles_u16,
             resolution_u16=resolution_u16,
             cycles_u64=cycles_u64,
@@ -250,10 +254,13 @@ def _measure_control_cycles(
 
 
 def _estimate_timer_quantum_ns(
-    tick_arrays: Sequence[NDArray[np.uint64]], timer_hz: int
+    *, elapsed_ticks_by_launch: Sequence[NDArray[np.uint64]], timer_hz: int
 ) -> float:
     positive_ticks = [
-        int(tick) for ticks in tick_arrays for tick in ticks if int(tick) > 0
+        int(tick)
+        for elapsed_ticks in elapsed_ticks_by_launch
+        for tick in elapsed_ticks
+        if int(tick) > 0
     ]
     # On a common timer grid the GCD is a multiple of the physical quantum.
     # A subgrid can overestimate it, and an off-grid reading can reduce it.
