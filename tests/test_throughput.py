@@ -25,8 +25,29 @@ import numpy as np
 import pytest
 
 from gpu_libm_bench.benchmarks import throughput
+from gpu_libm_bench.benchmarks._statistics import (
+    RatioBounds,
+    compute_paired_ratio_bounds,
+)
+from gpu_libm_bench.benchmarks.throughput._analysis import analyze
+from gpu_libm_bench.benchmarks.throughput._calibration import ThroughputCalibration
+from gpu_libm_bench.benchmarks.throughput._measurement import (
+    ThroughputCollector,
+    ThroughputMeasurement,
+)
+from gpu_libm_bench.benchmarks.throughput._planning import ThroughputLaunchPlan
+from gpu_libm_bench.benchmarks.throughput._runner import NUM_PASSES_MAX, KernelRunner
+from gpu_libm_bench.benchmarks.throughput._stationarity import (
+    ThroughputContrastResult,
+    ThroughputStationarityResult,
+    ThroughputStationarityStatus,
+    evaluate_stationarity,
+    plan_stationarity_variants,
+)
 from gpu_libm_bench.configs import (
+    CollectionConfig,
     FunctionConfig,
+    StationarityCheckConfig,
     ThroughputSearchConfig,
     load_function_signature_config,
 )
@@ -42,7 +63,7 @@ from gpu_libm_bench.devices import (
     LaunchLimits,
     TimerInfo,
 )
-from gpu_libm_bench.inputs import InputBatch
+from gpu_libm_bench.inputs import InputBatch, InputGenerator
 from gpu_libm_bench.kernels import (
     KernelArgument,
     KernelKind,
@@ -1213,6 +1234,7 @@ def test_plan_throughput_geometries_supports_wave32_and_wave64_in_canonical_orde
     )
 
     assert plan_a == plan_b
+    assert plan_a.probe_candidate.unroll_factor == 4
     assert {c.block_size for c in plan_a.candidates} == expected_blocks
     assert len(plan_a.candidates) == 4 * len(expected_blocks) * 2
     keys = [(c.unroll_factor, -c.block_size, c.grid_size) for c in plan_a.candidates]
@@ -1228,6 +1250,64 @@ def test_plan_throughput_geometries_supports_wave32_and_wave64_in_canonical_orde
             + 2 * candidate.num_threads * plan_a.checksum_bytes_per_thread
         )
         assert peak_bytes <= plan_a.memory_limit_bytes
+
+
+@pytest.mark.parametrize(
+    ("unroll_factors", "resident_blocks_by_size", "expected_probe"),
+    [
+        ((8, 2, 5), {128: 6, 256: 2, 384: 2}, (2, 384, 2)),
+        ((16, 8), {128: 4, 256: 2, 384: 1}, (8, 256, 2)),
+    ],
+)
+def test_plan_selects_probe_by_unroll_resident_threads_block_size_and_grid_size(
+    unroll_factors: tuple[int, ...],
+    resident_blocks_by_size: dict[int, int],
+    expected_probe: tuple[int, int, int],
+) -> None:
+    from gpu_libm_bench.benchmarks.throughput._planning import (
+        plan_throughput_geometries,
+    )
+
+    spec = _runner_spec()
+    kernels = {
+        factor: _fake_kernel(spec, resident_blocks_by_size=resident_blocks_by_size)
+        for factor in unroll_factors
+    }
+    plan = plan_throughput_geometries(
+        _runner_device_info(multiprocessor_count=1),
+        kernels,
+        unroll_factors=unroll_factors,
+        block_sizes=[128, 384, 256],
+        waves_per_grid=[2, 1],
+        min_batch_size=1,
+        max_memory_ratio=1.0,
+    )
+    probe = plan.probe_candidate
+    assert (probe.unroll_factor, probe.block_size, probe.grid_size) == expected_probe
+
+
+def test_plan_selects_probe_only_from_candidates_that_fit_in_memory() -> None:
+    from gpu_libm_bench.benchmarks.throughput._planning import (
+        plan_throughput_geometries,
+    )
+
+    spec = _runner_spec()
+    kernels = {
+        factor: _fake_kernel(spec, resident_blocks_by_size={32: 1}) for factor in (1, 4)
+    }
+    plan = plan_throughput_geometries(
+        _runner_device_info(multiprocessor_count=1, total_memory_bytes=1280),
+        kernels,
+        unroll_factors=[4, 1],
+        block_sizes=[32],
+        waves_per_grid=[1],
+        min_batch_size=128,
+        max_memory_ratio=1.0,
+    )
+    # The minimum four groups need 512 tuples for factor 4 and 128 for factor 1.
+    (candidate,) = plan.candidates
+    assert candidate.unroll_factor == 1
+    assert plan.probe_candidate == candidate
 
 
 def test_plan_throughput_geometries_respects_memory_cap_fallback_and_dedup() -> None:
@@ -1351,53 +1431,510 @@ def test_plan_throughput_geometries_raises_when_no_candidate_survives() -> None:
         )
 
 
-def test_throughput_geometry_and_plan_dataclasses_enforce_invariants() -> None:
+def test_throughput_launch_and_search_plans_enforce_invariants() -> None:
     from gpu_libm_bench.benchmarks.throughput._planning import (
-        ThroughputGeometry,
         ThroughputSearchPlan,
     )
 
     with pytest.raises(ValueError, match="multiple of 4"):
-        ThroughputGeometry(
+        ThroughputLaunchPlan(
             unroll_factor=4,
             block_size=128,
             grid_size=2,
-            max_resident_blocks_per_multiprocessor=1,
             num_groups_per_thread=6,
         )
-    geometry = ThroughputGeometry(
+    launch_plan = ThroughputLaunchPlan(
         unroll_factor=4,
         block_size=128,
         grid_size=2,
-        max_resident_blocks_per_multiprocessor=1,
         num_groups_per_thread=16,
     )
-    assert geometry.batch_size == 16 * 256 * 4
+    assert launch_plan.batch_size == 16 * 256 * 4
 
     with pytest.raises(ValueError, match="duplicate triples"):
         ThroughputSearchPlan(
-            candidates=(geometry, geometry),
+            candidates=(launch_plan, launch_plan),
+            probe_candidate=launch_plan,
             input_tuple_bytes=4,
             checksum_bytes_per_thread=4,
             memory_limit_bytes=1 << 20,
         )
 
-    required_bytes = 2 * geometry.batch_size * 4 + 2 * geometry.num_threads * 4
+    required_bytes = 2 * launch_plan.batch_size * 4 + 2 * launch_plan.num_threads * 4
     exact_plan = ThroughputSearchPlan(
-        candidates=(geometry,),
+        candidates=(launch_plan,),
+        probe_candidate=launch_plan,
         input_tuple_bytes=4,
         checksum_bytes_per_thread=4,
         memory_limit_bytes=required_bytes,
     )
     assert exact_plan.memory_limit_bytes == required_bytes
 
-    smaller_geometry = replace(geometry, grid_size=1)
+    smaller_plan = replace(launch_plan, grid_size=1)
+    with pytest.raises(ValueError, match="probe_candidate must be one of"):
+        replace(exact_plan, probe_candidate=smaller_plan)
+
     with pytest.raises(
         ValueError,
-        match=r"candidate geometry \(4, 128, 2\).*exceeding memory_limit_bytes",
+        match=r"candidate launch plan \(4, 128, 2\).*exceeding memory_limit_bytes",
     ):
         replace(
             exact_plan,
-            candidates=(smaller_geometry, geometry),
+            candidates=(smaller_plan, launch_plan),
             memory_limit_bytes=required_bytes - 1,
         )
+
+
+# ===----------------------------------------------------------------------=== #
+# Sequential confirmation
+# ===----------------------------------------------------------------------=== #
+
+
+def _confirmation_workload(*, num_passes: int = 4) -> ThroughputCalibration:
+    return ThroughputCalibration(
+        launch_plan=ThroughputLaunchPlan(
+            unroll_factor=1,
+            block_size=32,
+            grid_size=1,
+            num_groups_per_thread=4,
+        ),
+        num_passes=num_passes,
+    )
+
+
+def _confirmation_generator(batch_size: int, *values: float) -> Mock:
+    generator = Mock(spec=InputGenerator, domain="core")
+    generator.batches.return_value = iter(
+        InputBatch(
+            domain="core", inputs={"x": np.full(batch_size, value, dtype=np.float32)}
+        )
+        for value in values
+    )
+    return generator
+
+
+def test_stationarity_plans_contrasts_within_the_combined_resident_budget() -> None:
+    calibration = _confirmation_workload()
+    limits = _runner_device_info(max_grid_dim=(2, 1, 1)).launch_limits
+    input_bytes = calibration.batch_size * 4
+    checksum_bytes = calibration.launch_plan.num_threads * 4
+    peak_bytes = 2 * input_bytes + 2 * checksum_bytes
+
+    reference, passes, groups, grid = plan_stationarity_variants(
+        calibration,
+        enabled=True,
+        launch_limits=limits,
+        input_tuple_bytes=4,
+        checksum_bytes_per_thread=4,
+        memory_limit_bytes=peak_bytes,
+    )
+    assert passes == replace(reference, name="2x_passes", num_passes=8)
+    assert groups == replace(reference, name="2x_groups", batch_size=256)
+    assert grid == replace(
+        reference,
+        name="2x_grid",
+        launch_config=replace(reference.launch_config, grid_dim=(2, 1, 1)),
+    )
+    # Four groups per thread in the reference become two in 2x_grid.
+    assert grid.batch_size == reference.batch_size
+
+
+@pytest.mark.parametrize(
+    ("memory_limit_bytes", "expected_variants"),
+    [
+        (640, ("ref", "2x_passes")),
+        (768, ("ref", "2x_passes", "2x_grid")),
+        (1279, ("ref", "2x_passes", "2x_groups")),
+    ],
+)
+def test_stationarity_omits_contrasts_that_exceed_resident_budget(
+    memory_limit_bytes: int, expected_variants: tuple[str, ...]
+) -> None:
+    variants = plan_stationarity_variants(
+        _confirmation_workload(),
+        enabled=True,
+        launch_limits=_runner_device_info().launch_limits,
+        input_tuple_bytes=4,
+        checksum_bytes_per_thread=4,
+        memory_limit_bytes=memory_limit_bytes,
+    )
+    assert tuple(variant.name for variant in variants) == expected_variants
+
+
+def test_stationarity_rejects_budget_that_cannot_fit_reference() -> None:
+    with pytest.raises(ValueError, match="reference requires 640 bytes"):
+        plan_stationarity_variants(
+            _confirmation_workload(),
+            enabled=True,
+            launch_limits=_runner_device_info().launch_limits,
+            input_tuple_bytes=4,
+            checksum_bytes_per_thread=4,
+            memory_limit_bytes=639,
+        )
+
+
+def test_stationarity_corrects_only_the_lower_paired_bound() -> None:
+    calibration = _confirmation_workload()
+    variants = plan_stationarity_variants(
+        calibration,
+        enabled=True,
+        launch_limits=_runner_device_info().launch_limits,
+        input_tuple_bytes=4,
+        checksum_bytes_per_thread=4,
+        memory_limit_bytes=1280,
+    )
+    stationarity = evaluate_stationarity(
+        variants,
+        {
+            "ref": [1.0, 1.0, 1.0, 1.0],
+            "2x_passes": [2.0, 1.0, 4.0, 2.0],
+            "2x_groups": [2.0, 2.0, 2.0, 2.0],
+            "2x_grid": [1.0, 1.0, 1.0, 1.0],
+        },
+        relative_tolerance=0.03,
+        stage_alpha=0.025,
+        at_observation_limit=True,
+    )
+
+    assert stationarity is not None
+    assert stationarity.status is ThroughputStationarityStatus.INCONCLUSIVE
+    assert stationarity.inconclusive_reason == (
+        "maximum observations reached without a stationarity decision"
+    )
+    expected = compute_paired_ratio_bounds(
+        reference_observations=[1.0, 1.0, 1.0, 1.0],
+        contrast_observations=[1.0, 2.0, 0.5, 1.0],
+        lower_alpha=0.025 / 3,
+        upper_alpha=0.025,
+    )
+    bounds = stationarity.contrasts[0].bounds
+    assert bounds.estimate == pytest.approx(expected.estimate)
+    assert bounds.lower_bound == pytest.approx(expected.lower_bound)
+    assert bounds.upper_bound == pytest.approx(expected.upper_bound)
+
+
+def test_measurement_requires_contrasts_to_match_its_calibration() -> None:
+    calibration = _confirmation_workload()
+    contrast = ThroughputContrastResult(
+        name="2x_groups",
+        num_passes=calibration.num_passes,
+        batch_size=2 * calibration.batch_size,
+        launch_config=calibration.launch_plan.launch_config,
+        bounds=RatioBounds(estimate=1.0, lower_bound=1.0, upper_bound=1.0),
+    )
+    measurement = ThroughputMeasurement(
+        domain="core",
+        calibration=calibration,
+        durations_ms=(1.0, 1.0),
+        clock_hz_by_batch=(None, None),
+        stage_alpha=0.05,
+        stationarity=ThroughputStationarityResult(
+            status=ThroughputStationarityStatus.STATIONARY,
+            num_rounds=2,
+            contrasts=(contrast,),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="contrast names must be unique"):
+        replace(measurement.stationarity, contrasts=(contrast, contrast))
+
+    for invalid, message in (
+        (replace(contrast, name="ref"), "contrast 'ref' is unavailable"),
+        (replace(contrast, num_passes=8), "must use num_passes=4"),
+        (replace(contrast, batch_size=128), "must use .*batch_size=256"),
+        (
+            replace(contrast, launch_config=LaunchConfig(grid_dim=(2, 1, 1))),
+            "must use .*launch_config=",
+        ),
+    ):
+        with pytest.raises(ValueError, match=message):
+            replace(
+                measurement,
+                stationarity=replace(measurement.stationarity, contrasts=(invalid,)),
+            )
+
+
+@pytest.mark.parametrize("residency", ["retained", "replaced", "released"])
+def test_collector_retries_whole_round_with_its_original_inputs(residency: str) -> None:
+    calibration = _confirmation_workload()
+    batch_size = calibration.batch_size
+    context = _fake_runner_context(_runner_device_info())
+    spec = _runner_spec()
+    runner = KernelRunner(context, spec)
+    generator = _confirmation_generator(batch_size, 1.0, 2.0)
+    stationarity_generator = _confirmation_generator(batch_size, 11.0, 12.0)
+    collector = ThroughputCollector(
+        runner,
+        _fake_kernel(spec, symbol="expfThroughput1"),
+        calibration=calibration,
+        input_generator=generator,
+        stationarity_generator=stationarity_generator,
+        memory_limit_bytes=1280,
+        stationarity_check=StationarityCheckConfig(
+            enabled=True, confidence_level=0.95, relative_tolerance=0.03
+        ),
+        config=CollectionConfig(
+            min_observations=2,
+            max_observations=2,
+            confidence_level=0.95,
+            max_relative_error_of_mean=0.01,
+        ),
+    )
+
+    launches = []
+
+    def copy_inputs(destination, source):
+        destination.values = source.copy()
+
+    def profile(
+        kernel, num_passes, mask, size, checksums, device_input, *, config, metrics
+    ):
+        source = device_input.values[: int(size)]
+        value = int(source[0])
+        np.testing.assert_array_equal(source[:batch_size], value)
+        if size == 2 * batch_size:
+            np.testing.assert_array_equal(source[batch_size:], value + 10)
+        launches.append((value, int(num_passes), int(size), config.grid_dim[0]))
+        if len(launches) == 2:
+            raise throughput.ThroughputDeadlineExceeded("core", None)
+
+        work_ratio = int(num_passes) * int(size) / (calibration.num_passes * batch_size)
+        duration_ms = 30.0 if len(launches) == 1 else value * work_ratio
+        return KernelProfile(duration_ms=duration_ms, clock_frequency_hz=value * 1e9)
+
+    context.copy_to_device.side_effect = copy_inputs
+    context.launch_and_profile.side_effect = profile
+
+    with pytest.raises(throughput.ThroughputDeadlineExceeded):
+        collector.measure_next_round(deadline=monotonic() + 10)
+    with pytest.raises(RuntimeError, match="has not finished"):
+        collector.build_measurement()
+
+    if residency == "replaced":
+        other_batch = _confirmation_generator(batch_size, 99.0, 109.0).batches(
+            batch_size
+        )
+        runner.load_inputs(next(other_batch), extra_batch=next(other_batch))
+    elif residency == "released":
+        runner.release_buffers()
+
+    copies_before_retry = context.copy_to_device.call_count
+    collector.measure_next_round(deadline=monotonic() + 10)
+    assert context.copy_to_device.call_count - copies_before_retry == (
+        residency != "retained"
+    )
+    collector.measure_next_round(deadline=monotonic() + 10)
+    assert context.copy_to_device.call_count - copies_before_retry == 1 + (
+        residency != "retained"
+    )
+    generator.batches.assert_called_once_with(batch_size)
+    stationarity_generator.batches.assert_called_once_with(batch_size)
+
+    ref = (4, batch_size, 1)
+    passes = (8, batch_size, 1)
+    groups = (4, 2 * batch_size, 1)
+    grid = (4, batch_size, 2)
+    assert launches == [
+        (1, *ref),
+        (1, *passes),
+        (1, *ref),
+        (1, *passes),
+        (1, *groups),
+        (1, *grid),
+        (2, *passes),
+        (2, *groups),
+        (2, *grid),
+        (2, *ref),
+    ]
+    measurement = collector.build_measurement()
+    assert measurement.durations_ms == (1.0, 2.0)
+    assert measurement.clock_hz_by_batch == (1e9, 2e9)
+    assert measurement.stationarity.status is ThroughputStationarityStatus.STATIONARY
+    assert measurement.stationarity.num_rounds == measurement.num_observations == 2
+
+    result = analyze(measurement)
+    assert result.aggregate == pytest.approx((2 * 4 * batch_size) / (3 * 1e6))
+    assert result.relative_error_of_mean > 1.0
+    assert result.aggregate_lower_bound == pytest.approx(
+        result.aggregate / (1.0 + result.relative_error_of_mean)
+    )
+    assert result.aggregate_upper_bound == float("inf")
+    assert result.mean_clock_hz == pytest.approx(5e9 / 3)
+    assert result.min == 4 * batch_size / (2 * 1e6)
+    assert result.max == 4 * batch_size / 1e6
+    assert result.stdev == pytest.approx((result.max - result.min) / np.sqrt(2))
+
+
+def test_collector_stays_terminal_after_a_launch_error() -> None:
+    calibration = _confirmation_workload()
+    context = _fake_runner_context(_runner_device_info())
+    spec = _runner_spec()
+    collector = ThroughputCollector(
+        KernelRunner(context, spec),
+        _fake_kernel(spec),
+        calibration=calibration,
+        input_generator=_confirmation_generator(calibration.batch_size, 1.0, 2.0),
+        memory_limit_bytes=1280,
+        stationarity_check=StationarityCheckConfig(
+            enabled=False, confidence_level=0.95, relative_tolerance=0.03
+        ),
+        config=CollectionConfig(
+            min_observations=2,
+            max_observations=2,
+            confidence_level=0.95,
+            max_relative_error_of_mean=0.01,
+        ),
+    )
+    launch_error = RuntimeError("kernel launch failed")
+    context.launch_and_profile.side_effect = launch_error
+    deadline = monotonic() + 10
+
+    with pytest.raises(RuntimeError, match="kernel launch failed") as failure:
+        collector.measure_next_round(deadline=deadline)
+    assert failure.value is launch_error
+    with pytest.raises(RuntimeError, match="collection failed") as retry:
+        collector.measure_next_round(deadline=deadline)
+    with pytest.raises(RuntimeError, match="collection failed") as result:
+        collector.build_measurement()
+    assert retry.value.__cause__ is result.value.__cause__ is launch_error
+    assert not collector.is_finished
+    assert (
+        context.copy_to_device.call_count == context.launch_and_profile.call_count == 1
+    )
+
+
+@pytest.mark.parametrize(
+    ("gain", "expected_rounds", "status"),
+    [
+        (True, 2, ThroughputStationarityStatus.GAIN_DETECTED),
+        (False, 4, ThroughputStationarityStatus.STATIONARY),
+    ],
+)
+def test_collector_stops_for_gain_or_stationarity_with_precision(
+    gain: bool, expected_rounds: int, status: ThroughputStationarityStatus
+) -> None:
+    calibration = _confirmation_workload()
+    batch_size = calibration.batch_size
+    context = _fake_runner_context(_runner_device_info())
+    spec = _runner_spec()
+    collector = ThroughputCollector(
+        KernelRunner(context, spec),
+        _fake_kernel(spec),
+        calibration=calibration,
+        input_generator=_confirmation_generator(batch_size, 1.0, 1.12, 1.0, 1.12),
+        stationarity_generator=_confirmation_generator(batch_size, 3.0, 4.0, 3.0, 4.0),
+        memory_limit_bytes=1280,
+        stationarity_check=StationarityCheckConfig(
+            enabled=True, confidence_level=0.95, relative_tolerance=0.03
+        ),
+        config=CollectionConfig(
+            min_observations=2,
+            max_observations=8,
+            confidence_level=0.90,
+            max_relative_error_of_mean=0.2,
+        ),
+    )
+
+    def profile(
+        kernel, num_passes, mask, size, checksums, device_input, *, config, metrics
+    ):
+        duration_ms = float(context.copy_to_device.call_args.args[1][0])
+        if (num_passes == 8 and not gain) or size == 2 * batch_size:
+            duration_ms *= 2
+        return KernelProfile(duration_ms=duration_ms)
+
+    context.launch_and_profile.side_effect = profile
+    for _ in range(4):
+        collector.measure_next_round(deadline=monotonic() + 10)
+
+    measurement = collector.build_measurement()
+    assert measurement.stage_alpha == pytest.approx(0.05 if gain else 0.025)
+    assert measurement.stationarity.status is status
+    assert measurement.stationarity.num_rounds == expected_rounds
+    assert measurement.num_observations == expected_rounds
+    assert context.copy_to_device.call_count == expected_rounds
+    assert context.launch_and_profile.call_count == 4 * expected_rounds
+    result = analyze(measurement)
+    assert (result.relative_error_of_mean > 0.2) is gain
+    assert result.relative_error_of_mean < 1.0
+    assert result.aggregate_upper_bound == pytest.approx(
+        result.aggregate / (1.0 - result.relative_error_of_mean)
+    )
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_collector_measures_precision_only_without_active_contrasts(
+    enabled: bool,
+) -> None:
+    calibration = _confirmation_workload(num_passes=NUM_PASSES_MAX)
+    batch_size = calibration.batch_size
+    context = _fake_runner_context(_runner_device_info(max_grid_dim=(1, 1, 1)))
+    spec = _runner_spec()
+    stationarity_generator = Mock(spec=InputGenerator)
+    collector = ThroughputCollector(
+        KernelRunner(context, spec),
+        _fake_kernel(spec),
+        calibration=calibration,
+        input_generator=_confirmation_generator(batch_size, 1.0, 2.0),
+        stationarity_generator=stationarity_generator,
+        memory_limit_bytes=(batch_size + calibration.launch_plan.num_threads) * 4,
+        stationarity_check=StationarityCheckConfig(
+            enabled=enabled, confidence_level=0.95, relative_tolerance=0.03
+        ),
+        config=CollectionConfig(
+            min_observations=2,
+            max_observations=4,
+            confidence_level=0.95,
+            max_relative_error_of_mean=0.01,
+        ),
+    )
+    context.launch_and_profile.side_effect = [
+        KernelProfile(duration_ms=1.0, clock_frequency_hz=2e9),
+        KernelProfile(duration_ms=1.0),
+    ]
+    for _ in range(2):
+        collector.measure_next_round(deadline=monotonic() + 10)
+
+    measurement = collector.build_measurement()
+    status = (
+        ThroughputStationarityStatus.INCONCLUSIVE
+        if enabled
+        else ThroughputStationarityStatus.DISABLED
+    )
+    assert measurement.stationarity.status is status
+    assert measurement.stationarity.inconclusive_reason == (
+        "no viable stationarity contrast" if enabled else None
+    )
+    assert measurement.stationarity.num_rounds == 0
+    stationarity_generator.batches.assert_not_called()
+    assert context.launch_and_profile.call_count == measurement.num_observations == 2
+    result = analyze(measurement)
+    assert (
+        result.aggregate_lower_bound == result.aggregate_upper_bound == result.aggregate
+    )
+    assert result.mean_clock_hz is None
+
+
+def test_collector_rejects_reusing_the_reference_stream_for_doubled_groups() -> None:
+    calibration = _confirmation_workload()
+    generator = _confirmation_generator(calibration.batch_size)
+    spec = _runner_spec()
+    with pytest.raises(ValueError, match="requires a separate stationarity stream"):
+        ThroughputCollector(
+            KernelRunner(_fake_runner_context(_runner_device_info()), spec),
+            _fake_kernel(spec),
+            calibration=calibration,
+            input_generator=generator,
+            stationarity_generator=generator,
+            memory_limit_bytes=1280,
+            stationarity_check=StationarityCheckConfig(
+                enabled=True, confidence_level=0.95, relative_tolerance=0.03
+            ),
+            config=CollectionConfig(
+                min_observations=2,
+                max_observations=2,
+                confidence_level=0.95,
+                max_relative_error_of_mean=0.01,
+            ),
+        )
+    generator.batches.assert_not_called()

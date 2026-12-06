@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Launch geometry planning and memory-bounded batch sizing for throughput."""
+"""Throughput launch planning, memory-bounded batch sizing, and probe selection."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -29,14 +29,15 @@ from ._runner import BATCH_SIZE_MAX, parse_throughput_spec
 _GROUPS_MULTIPLE = 4
 _TARGET_GROUPS_PER_THREAD = 16
 _FALLBACK_MEMORY_LIMIT_BYTES = 256 << 20
+_PROBE_UNROLL_FACTOR = 4
+_PROBE_BLOCK_SIZE = 256
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ThroughputGeometry:
+class ThroughputLaunchPlan:
     unroll_factor: int
     block_size: int
     grid_size: int
-    max_resident_blocks_per_multiprocessor: int
     num_groups_per_thread: int
 
     def __post_init__(self) -> None:
@@ -44,7 +45,6 @@ class ThroughputGeometry:
             "unroll_factor",
             "block_size",
             "grid_size",
-            "max_resident_blocks_per_multiprocessor",
             "num_groups_per_thread",
         ):
             value = getattr(self, name)
@@ -76,7 +76,9 @@ class ThroughputGeometry:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ThroughputSearchPlan:
-    candidates: tuple[ThroughputGeometry, ...]
+    candidates: tuple[ThroughputLaunchPlan, ...]
+    # One of the candidates, used for warmup and the initial pass-cost probe.
+    probe_candidate: ThroughputLaunchPlan
     input_tuple_bytes: int
     checksum_bytes_per_thread: int
     memory_limit_bytes: int
@@ -84,7 +86,11 @@ class ThroughputSearchPlan:
     def __post_init__(self) -> None:
         if not self.candidates:
             raise ValueError(
-                "throughput search plan must contain at least one geometry"
+                "throughput search plan must contain at least one candidate"
+            )
+        if self.probe_candidate not in self.candidates:
+            raise ValueError(
+                "probe_candidate must be one of the search plan candidates"
             )
         for name in (
             "input_tuple_bytes",
@@ -114,7 +120,7 @@ class ThroughputSearchPlan:
                     candidate.grid_size,
                 )
                 raise ValueError(
-                    f"candidate geometry {triple} requires {required_bytes} bytes, "
+                    f"candidate launch plan {triple} requires {required_bytes} bytes, "
                     f"exceeding memory_limit_bytes ({self.memory_limit_bytes})"
                 )
 
@@ -166,7 +172,8 @@ def plan_throughput_geometries(
         else _FALLBACK_MEMORY_LIMIT_BYTES
     )
 
-    candidates_by_key: dict[tuple[int, int, int], ThroughputGeometry] = {}
+    candidates_by_key: dict[tuple[int, int, int], ThroughputLaunchPlan] = {}
+    resident_threads_by_block: dict[tuple[int, int], int] = {}
     saw_viable_block = False
     max_grid_size = device_info.launch_limits.max_grid_dim[0]
 
@@ -180,6 +187,9 @@ def plan_throughput_geometries(
         saw_viable_block = True
 
         for block_size, resident_blocks in viable_blocks:
+            resident_threads_by_block[unroll_factor, block_size] = (
+                resident_blocks * block_size
+            )
             for waves in ordered_waves:
                 grid_size = min(
                     waves * device_info.multiprocessor_count * resident_blocks,
@@ -189,18 +199,17 @@ def plan_throughput_geometries(
                 if key in candidates_by_key:
                     continue
 
-                geometry = _build_geometry(
+                candidate = _build_launch_plan(
                     unroll_factor=unroll_factor,
                     block_size=block_size,
                     grid_size=grid_size,
-                    max_resident_blocks_per_multiprocessor=resident_blocks,
                     min_batch_size=min_batch_size,
                     input_tuple_bytes=input_tuple_bytes,
                     checksum_bytes_per_thread=checksum_bytes_per_thread,
                     memory_limit_bytes=memory_limit_bytes,
                 )
-                if geometry is not None:
-                    candidates_by_key[key] = geometry
+                if candidate is not None:
+                    candidates_by_key[key] = candidate
 
     if not candidates_by_key:
         if not saw_viable_block:
@@ -223,6 +232,9 @@ def plan_throughput_geometries(
     )
     return ThroughputSearchPlan(
         candidates=candidates,
+        probe_candidate=_select_probe_candidate(
+            candidates, resident_threads_by_block=resident_threads_by_block
+        ),
         input_tuple_bytes=input_tuple_bytes,
         checksum_bytes_per_thread=checksum_bytes_per_thread,
         memory_limit_bytes=memory_limit_bytes,
@@ -326,17 +338,16 @@ def _find_viable_blocks(
     return []
 
 
-def _build_geometry(
+def _build_launch_plan(
     *,
     unroll_factor: int,
     block_size: int,
     grid_size: int,
-    max_resident_blocks_per_multiprocessor: int,
     min_batch_size: int,
     input_tuple_bytes: int,
     checksum_bytes_per_thread: int,
     memory_limit_bytes: int,
-) -> ThroughputGeometry | None:
+) -> ThroughputLaunchPlan | None:
     num_threads = grid_size * block_size
     # Reserve 2x memory for the 2x_groups and 2x_grid contrasts so batch_size
     # stays invariant whether stationarity checks are enabled or disabled.
@@ -362,10 +373,27 @@ def _build_geometry(
     base_groups = max(_TARGET_GROUPS_PER_THREAD, min_viable_groups)
     num_groups_per_thread = min(base_groups, max_groups)
 
-    return ThroughputGeometry(
+    return ThroughputLaunchPlan(
         unroll_factor=unroll_factor,
         block_size=block_size,
         grid_size=grid_size,
-        max_resident_blocks_per_multiprocessor=max_resident_blocks_per_multiprocessor,
         num_groups_per_thread=num_groups_per_thread,
+    )
+
+
+def _select_probe_candidate(
+    candidates: tuple[ThroughputLaunchPlan, ...],
+    *,
+    resident_threads_by_block: Mapping[tuple[int, int], int],
+) -> ThroughputLaunchPlan:
+    # A complete tie keeps the first candidate in canonical order.
+    return min(
+        candidates,
+        key=lambda candidate: (
+            candidate.unroll_factor > _PROBE_UNROLL_FACTOR,
+            abs(candidate.unroll_factor - _PROBE_UNROLL_FACTOR),
+            -resident_threads_by_block[candidate.unroll_factor, candidate.block_size],
+            abs(candidate.block_size - _PROBE_BLOCK_SIZE),
+            candidate.grid_size,
+        ),
     )

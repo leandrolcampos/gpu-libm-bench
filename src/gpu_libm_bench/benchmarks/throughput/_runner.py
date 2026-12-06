@@ -30,6 +30,7 @@ from gpu_libm_bench.devices import (
     DeviceKernel,
     KernelMetric,
     LaunchConfig,
+    LaunchLimits,
 )
 from gpu_libm_bench.kernels import KernelArgument, KernelSpec
 from gpu_libm_bench.types import Scalar
@@ -74,6 +75,25 @@ class KernelRunner:
         self._checksum_capacity = 0
         self._loaded_domain: str | None = None
         self._loaded_batch_size = 0
+        self._loaded_inputs_token: object | None = None
+
+    @property
+    def launch_limits(self) -> LaunchLimits:
+        return self._context.device_info.launch_limits
+
+    @property
+    def input_tuple_bytes(self) -> int:
+        return sum(
+            np.dtype(argument.dtype).itemsize for argument in self._input_arguments
+        )
+
+    @property
+    def checksum_bytes_per_thread(self) -> int:
+        return self._checksum_dtype.itemsize
+
+    @property
+    def loaded_inputs_token(self) -> object | None:
+        return self._loaded_inputs_token
 
     def validate_launch_parameters(
         self,
@@ -95,7 +115,7 @@ class KernelRunner:
         if not isinstance(launch_config, LaunchConfig):
             raise TypeError("launch_config must be a LaunchConfig")
 
-        limits = self._context.device_info.launch_limits
+        limits = self.launch_limits
         for axis, (size, limit) in enumerate(
             zip(launch_config.grid_dim, limits.max_grid_dim, strict=True)
         ):
@@ -135,13 +155,13 @@ class KernelRunner:
         total_size = arrays[0].size
         buffers = self._ensure_input_buffers(total_size)
 
-        self._loaded_domain = None
-        self._loaded_batch_size = 0
+        self._invalidate_loaded_inputs()
         for destination, source in zip(buffers, arrays, strict=True):
             self._context.copy_to_device(destination, source)
 
         self._loaded_domain = batch.domain
         self._loaded_batch_size = total_size
+        self._loaded_inputs_token = object()
         return total_size
 
     def release_buffers(self) -> None:
@@ -151,8 +171,7 @@ class KernelRunner:
         self._input_capacity = 0
         self._checksum_buffer = None
         self._checksum_capacity = 0
-        self._loaded_domain = None
-        self._loaded_batch_size = 0
+        self._invalidate_loaded_inputs()
 
     def warmup(
         self,
@@ -314,8 +333,7 @@ class KernelRunner:
         # Avoid overlapping the old and new input allocations during growth.
         self._input_buffers = None
         self._input_capacity = 0
-        self._loaded_domain = None
-        self._loaded_batch_size = 0
+        self._invalidate_loaded_inputs()
 
         buffers = tuple(
             self._context.create_buffer(required_size, dtype=argument.dtype)
@@ -341,6 +359,11 @@ class KernelRunner:
         self._checksum_buffer = buffer
         self._checksum_capacity = required_size
         return buffer
+
+    def _invalidate_loaded_inputs(self) -> None:
+        self._loaded_domain = None
+        self._loaded_batch_size = 0
+        self._loaded_inputs_token = None
 
     def _require_loaded_inputs(self, *, domain: str, batch_size: int) -> None:
         if self._input_buffers is None or self._loaded_domain is None:
