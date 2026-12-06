@@ -26,14 +26,14 @@ from gpu_libm_bench import inputs
 from gpu_libm_bench.configs import CollectionConfig
 from gpu_libm_bench.devices import DeviceInfo, DeviceKernel
 
+from .._batch_stream import next_checked_batch
+from .._config_validation import validate_collection_config
 from .._statistics import (
     compute_relative_error_of_mean,
     plan_doubling_stages,
     spend_stage_alphas,
 )
-from ._batch_stream import next_checked_batch
 from ._calibration import LatencyCalibration
-from ._config_validation import validate_collection_config
 from ._observations import (
     DependencyCostDiscount,
     compute_latencies,
@@ -156,6 +156,7 @@ class LatencyCollector:
                     self._batches,
                     domain=self._domain,
                     expected_size=self._calibration.batch_size,
+                    metric="latency",
                 )
                 remaining = self._stages[-1] - self._total_measured
                 self._pending_batch = (

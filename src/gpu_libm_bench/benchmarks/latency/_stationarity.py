@@ -27,6 +27,8 @@ from gpu_libm_bench import inputs
 from gpu_libm_bench.configs import StationarityCheckConfig
 from gpu_libm_bench.devices import DeviceKernel
 
+from .._batch_stream import next_checked_batch
+from .._config_validation import validate_stationarity_config
 from .._statistics import (
     RatioBounds,
     compute_paired_ratio_bounds,
@@ -34,9 +36,7 @@ from .._statistics import (
     rotate_latin_square,
     spend_stage_alphas,
 )
-from ._batch_stream import next_checked_batch
 from ._calibration import LatencyCalibration
-from ._config_validation import validate_stationarity_config
 from ._observations import DependencyCostDiscount, compute_latencies
 from ._runner import KernelRunner
 
@@ -176,7 +176,10 @@ class LatencyStationarityChecker:
         try:
             if self._pending_batch is None:
                 self._pending_batch = next_checked_batch(
-                    self._batches, domain=self._domain, expected_size=_BATCH_SIZE
+                    self._batches,
+                    domain=self._domain,
+                    expected_size=_BATCH_SIZE,
+                    metric="latency",
                 )
 
             # A timeout retries the whole round, including variants already measured.

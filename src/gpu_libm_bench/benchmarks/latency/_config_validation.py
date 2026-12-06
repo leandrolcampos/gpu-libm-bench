@@ -18,21 +18,23 @@
 
 from math import isfinite, lcm
 
-from gpu_libm_bench.configs import (
-    CollectionConfig,
-    LatencyChainConfig,
-    LatencyConfig,
-    StationarityCheckConfig,
-)
+from gpu_libm_bench.configs import LatencyChainConfig, LatencyConfig
 from gpu_libm_bench.kernels import KernelKind
 
+from .._config_validation import (
+    require_open_unit_interval,
+    require_positive,
+    validate_collection_config,
+    validate_stationarity_config,
+    validate_warmup_config,
+)
 from .._throttle import ThrottlePolicy
 from ._calibration import round_up_to_multiple
 from ._runner import CHAIN_PARAMETER_MAX
 
 
 def validate_latency_config(config: LatencyConfig) -> None:
-    _require_positive(config.case_timeout_s, "metric.case_timeout_s")
+    require_positive(config.case_timeout_s, "metric.case_timeout_s")
 
     batch = config.batch
     if batch.min_size < 1:
@@ -44,7 +46,7 @@ def validate_latency_config(config: LatencyConfig) -> None:
             f"metric.batch.max_size is {batch.max_size} and must be at least "
             f"metric.batch.min_size ({batch.min_size})"
         )
-    _require_positive(batch.min_duration_ms, "metric.batch.min_duration_ms")
+    require_positive(batch.min_duration_ms, "metric.batch.min_duration_ms")
     if (
         not isfinite(batch.max_duration_ms)
         or batch.max_duration_ms < batch.min_duration_ms
@@ -61,57 +63,10 @@ def validate_latency_config(config: LatencyConfig) -> None:
 
     validate_collection_config(config.collection)
     validate_stationarity_config(config.stationarity_check)
-
-    if config.warmup.initial_launches < 0:
-        raise ValueError(
-            "metric.warmup.initial_launches must be nonnegative "
-            f"(got {config.warmup.initial_launches})"
-        )
-    if config.warmup.between_kernel_launches < 0:
-        raise ValueError(
-            "metric.warmup.between_kernel_launches must be nonnegative "
-            f"(got {config.warmup.between_kernel_launches})"
-        )
+    validate_warmup_config(config.warmup)
 
     # Reuse ThrottlePolicy's validation for the configuration values.
     ThrottlePolicy.from_config(config.throttle)
-
-
-def validate_collection_config(collection: CollectionConfig) -> None:
-    if type(collection.min_observations) is not int or collection.min_observations < 2:
-        raise ValueError(
-            "metric.collection.min_observations must be an integer of at least 2 "
-            f"(got {collection.min_observations!r})"
-        )
-    if type(collection.max_observations) is not int:
-        raise ValueError(
-            "metric.collection.max_observations must be an integer "
-            f"(got {collection.max_observations!r})"
-        )
-    if collection.max_observations < collection.min_observations:
-        raise ValueError(
-            f"metric.collection.max_observations is {collection.max_observations} "
-            "and must be at least metric.collection.min_observations "
-            f"({collection.min_observations})"
-        )
-    _require_open_unit_interval(
-        collection.confidence_level, "metric.collection.confidence_level"
-    )
-    _require_positive(
-        collection.max_relative_error_of_mean,
-        "metric.collection.max_relative_error_of_mean",
-    )
-
-
-def validate_stationarity_config(stationarity_check: StationarityCheckConfig) -> None:
-    _require_open_unit_interval(
-        stationarity_check.confidence_level,
-        "metric.stationarity_check.confidence_level",
-    )
-    _require_positive(
-        stationarity_check.relative_tolerance,
-        "metric.stationarity_check.relative_tolerance",
-    )
 
 
 def _validate_chain_config(
@@ -201,7 +156,7 @@ def _validate_chain_config(
                 f"metric.chain length range [{chain.min_length}, {chain.max_length}] "
                 f"contains no multiple of unroll factor {factor}. {correction}."
             )
-    _require_positive(chain.min_pass_duration_us, "metric.chain.min_pass_duration_us")
+    require_positive(chain.min_pass_duration_us, "metric.chain.min_pass_duration_us")
     if (
         not isfinite(chain.max_pass_duration_us)
         or chain.max_pass_duration_us < chain.min_pass_duration_us
@@ -211,19 +166,9 @@ def _validate_chain_config(
             "must be finite and at least metric.chain.min_pass_duration_us "
             f"({chain.min_pass_duration_us})"
         )
-    _require_open_unit_interval(
+    require_open_unit_interval(
         chain.max_fixed_cost_ratio, "metric.chain.max_fixed_cost_ratio"
     )
-    _require_open_unit_interval(
+    require_open_unit_interval(
         chain.max_quantization_error, "metric.chain.max_quantization_error"
     )
-
-
-def _require_positive(value: float, name: str) -> None:
-    if not isfinite(value) or value <= 0.0:
-        raise ValueError(f"{name} must be finite and positive (got {value!r})")
-
-
-def _require_open_unit_interval(value: float, name: str) -> None:
-    if not isfinite(value) or not (0.0 < value < 1.0):
-        raise ValueError(f"{name} must be strictly between 0 and 1 (got {value!r})")
