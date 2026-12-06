@@ -44,12 +44,14 @@ def print_result(
         return
 
     metric = result.config.metric
+    observations, domain_tables = _metric_report(result)
     report = Group(
         Text(f"{metric.name.title()} ({metric.unit})", style="bold"),
+        Text(observations),
         Indented(
             Group(
                 Text(_device_label(result.device_info), style="bold"),
-                _metric_report(result),
+                domain_tables,
             ),
             top=1,
         ),
@@ -80,7 +82,7 @@ def _device_label(device_info: DeviceInfo) -> str:
     )
 
 
-def _metric_report(experiment: ExperimentResult) -> Group:
+def _metric_report(experiment: ExperimentResult) -> tuple[str, Group]:
     match experiment.config.metric.name:
         case "latency":
             return _latency.build_report(experiment)
@@ -150,7 +152,7 @@ def _device_details(device_info: DeviceInfo, *, metric: str) -> Group:
         label,
         memory,
         Text(
-            f"Timer: {timer_info.source}, {timer_info.counter_bits} bits, "
+            f"Timer: {timer_info.source}; {timer_info.counter_bits} bits; "
             f"{timer_info.frequency_hz:,} Hz"
         ),
     )
@@ -173,7 +175,7 @@ def _image_details(image_build_info: DeviceImageBuildInfo) -> Group:
         Text(f"Bitcode: {image_build_info.bitcode_path}"),
     ]
     if image_build_info.nvvm_reflect:
-        values = ", ".join(
+        values = "; ".join(
             f"{symbol}={value}" for symbol, value in image_build_info.nvvm_reflect
         )
         lines.append(Text(f"NVVM reflection: {values}"))

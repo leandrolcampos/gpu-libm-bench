@@ -79,14 +79,15 @@ def test_cli_prints_experiment_results_and_optional_details(
         assert "cuda — 0:" in result.stdout
         assert "Domain: core" in result.stdout
         assert "llvm-libm" in result.stdout
-        assert "Observations" in result.stdout
+        assert result.stdout.count("Observations:") == 1
         assert "Stationarity" in result.stdout
         assert ("Configuration and Provenance" in result.stdout) == show_details
         if metric == "latency":
             assert ("Instrumental dependency cost:" in result.stdout) == show_details
-            assert ("float32," in result.stdout) == show_details
+            assert ("float32;" in result.stdout) == show_details
         else:
             assert "Aggregate" in result.stdout
             assert ("Precision of aggregate: CI [" in result.stdout) == show_details
+            assert ("calls/observation" in result.stdout) == show_details
             assert ("Estimates:" in result.stdout) == show_details
             assert "L2 cache" not in result.stdout

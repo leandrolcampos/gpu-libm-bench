@@ -33,7 +33,7 @@ from gpu_libm_bench.experiment import ExperimentResult, LatencyResults
 from ._layout import Indented, build_domain_report, format_number
 
 
-def build_report(experiment: ExperimentResult) -> Group:
+def build_report(experiment: ExperimentResult) -> tuple[str, Group]:
     libraries = experiment.results_for(LatencyResults)
     rows = {
         domain: tuple(
@@ -42,11 +42,12 @@ def build_report(experiment: ExperimentResult) -> Group:
         )
         for domain in libraries[0]
     }
-    return build_domain_report(
+    tables = build_domain_report(
         ("Library", "Mean", "StDev", "Min", "Max", "Observations", "Stationarity"),
         rows,
         experiment.generator_descriptions,
     )
+    return "Observations: one per input tuple (dependent chain, final pass)", tables
 
 
 def build_details(results: Sequence[LatencyResults], config: LatencyConfig) -> Group:
@@ -106,7 +107,7 @@ def _methodology(config: LatencyConfig) -> Text:
         lower = format_number(1.0 / (1.0 + check.relative_tolerance))
         upper = format_number(1.0 + check.relative_tolerance)
         stationarity = (
-            f"{stationarity_confidence}% confidence, relative tolerance {tolerance}%, "
+            f"{stationarity_confidence}% confidence; relative tolerance {tolerance}%; "
             f"equivalence bounds [{lower}, {upper}]"
         )
 
@@ -114,10 +115,10 @@ def _methodology(config: LatencyConfig) -> Text:
     launches = "launch" if warmup.initial_launches == 1 else "launches"
     return Text(
         "Method: dependent-call chain\n"
-        f"Collection: {confidence}% confidence, "
+        f"Collection: {confidence}% confidence; "
         f"target relative error ≤ {target_error}% ({observations} observations)\n"
         f"Stationarity check: {stationarity}\n"
-        f"Warmup: {warmup.initial_launches:,} initial {launches}, "
+        f"Warmup: {warmup.initial_launches:,} initial {launches}; "
         f"{warmup.between_kernel_launches:,} on library switch\n"
         f"Throttle: min clock ratio {format_number(config.throttle.min_clock_ratio)}"
     )
@@ -132,10 +133,10 @@ def _dependency_cost_details(estimate: DependencyCostEstimate) -> Text:
             cost += f": {estimate.failure_reason}"
     else:
         cost = f"{format_number(estimate.cycles_per_call)} cycles/call"
-    control = f"{estimate.control_dtype}, " if estimate.control_dtype else ""
+    control = f"{estimate.control_dtype}; " if estimate.control_dtype else ""
     return Text(
         f"Instrumental dependency cost: {cost} "
-        f"({control}estimated timer quantum {quantum} ns, lengths {lengths})"
+        f"({control}estimated timer quantum {quantum} ns; lengths {lengths})"
     )
 
 
@@ -147,11 +148,11 @@ def _case_details(result: LatencyResult) -> Text:
     batches = "batch" if measurement.num_batches == 1 else "batches"
     passes = "pass" if calibration.num_passes == 1 else "passes"
     lines = [
-        f"Precision of mean: standard error {standard_error} ns/call, "
+        f"Precision of mean: standard error {standard_error} ns/call; "
         f"relative error ±{relative_error}%",
-        f"Calibration: unroll factor {calibration.unroll_factor}, "
-        f"chain length {calibration.chain_length:,}, "
-        f"{calibration.num_passes:,} {passes}, "
+        f"Calibration: unroll factor {calibration.unroll_factor}; "
+        f"chain length {calibration.chain_length:,}; "
+        f"{calibration.num_passes:,} {passes}; "
         f"batch size {calibration.batch_size:,} "
         f"({measurement.num_batches:,} {batches})",
     ]
@@ -165,7 +166,7 @@ def _case_details(result: LatencyResult) -> Text:
             f"p90 fixed cost {format_number(calibration.fixed_cost_ns)} ns"
         )
     if estimates:
-        lines.append(f"  Estimates: {', '.join(estimates)}")
+        lines.append(f"  Estimates: {'; '.join(estimates)}")
     if result.mean_clock_hz is not None:
         lines.append(
             f"Mean clock frequency: {format_number(result.mean_clock_hz / 1e9)} GHz"
@@ -202,6 +203,6 @@ def _stationarity_lines(stationarity: LatencyStationarityResult) -> list[str]:
         if stationarity.status is LatencyStationarityStatus.DRIFT_DETECTED:
             drift_lower = format_number(contrast.drift_bounds.lower_bound)
             drift_upper = format_number(contrast.drift_bounds.upper_bound)
-            line += f", drift bounds [{drift_lower}, {drift_upper}]"
+            line += f"; drift bounds [{drift_lower}, {drift_upper}]"
         lines.append(line)
     return lines
