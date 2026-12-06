@@ -864,7 +864,7 @@ def test_run_latency_handles_persistent_unavailable_clock(
 
     module = Mock()
     module.get_kernel.side_effect = lambda symbol, *, spec: DeviceKernel(
-        Mock(), spec, backend=experiment_result.device_info.backend, symbol=symbol
+        Mock(), spec=spec, backend=experiment_result.device_info.backend, symbol=symbol
     )
     stream = Mock(spec=DeviceStream)
     stream.get_device.return_value.load_module.return_value = module

@@ -62,10 +62,9 @@ private:
   KernelProfiler(CUcontext Context, CUstream Stream,
                  const DeviceModule &SupportModule);
 
+  Expected<KernelProfile> readProfile(MetricSelection Metrics) const;
   Error prepareClockFrequency();
   Error prepareDuration();
-
-  Expected<KernelProfile> readProfile(MetricSelection Metrics) const;
 
   Error block();
   Error recordClockCounters(CUdeviceptr Destination);

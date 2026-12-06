@@ -134,7 +134,7 @@ class DeviceInfo:
 
 
 class Device:
-    def __init__(self, native: "NativeDevice", *, backend: Backend) -> None:
+    def __init__(self, native: "NativeDevice", /, *, backend: Backend) -> None:
         self._native = native
         self._backend = backend
 
@@ -183,7 +183,7 @@ class Device:
 
         resolved = normalize_buffer_dtype(dtype)
         return DeviceBuffer(
-            self._native.create_buffer(num_elements * resolved.itemsize), resolved
+            self._native.create_buffer(num_elements * resolved.itemsize), dtype=resolved
         )
 
     def load_module(self, image: "DeviceImage") -> DeviceModule:
@@ -192,7 +192,7 @@ class Device:
         if not image.image_path.is_file():
             raise FileNotFoundError(f"device image was not found: {image.image_path}")
 
-        return DeviceModule(self._native.load_module(image.image_path), image)
+        return DeviceModule(self._native.load_module(image.image_path), image=image)
 
     def create_stream(self) -> "DeviceStream":
         from .stream import DeviceStream

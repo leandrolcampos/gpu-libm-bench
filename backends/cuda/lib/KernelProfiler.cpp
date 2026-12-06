@@ -109,6 +109,10 @@ struct KernelProfiler::DurationResources {
 // Profiler lifecycle
 //===----------------------------------------------------------------------===//
 
+KernelProfiler::KernelProfiler(CUcontext Context, CUstream Stream,
+                               const DeviceModule &SupportModule)
+    : Context(Context), Stream(Stream), SupportModule(SupportModule.Storage) {}
+
 Expected<std::unique_ptr<KernelProfiler>>
 KernelProfiler::create(CUcontext Context, CUstream Stream,
                        const DeviceModule &SupportModule) {
@@ -266,10 +270,6 @@ KernelProfiler::readProfile(MetricSelection Metrics) const {
 //===----------------------------------------------------------------------===//
 // Resource preparation
 //===----------------------------------------------------------------------===//
-
-KernelProfiler::KernelProfiler(CUcontext Context, CUstream Stream,
-                               const DeviceModule &SupportModule)
-    : Context(Context), Stream(Stream), SupportModule(SupportModule.Storage) {}
 
 Error KernelProfiler::prepareClockFrequency() {
   if (CachedClockFrequency)

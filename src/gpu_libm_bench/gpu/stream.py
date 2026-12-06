@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
 
 class DeviceStream:
-    def __init__(self, native: "NativeDeviceStream", *, backend: Backend) -> None:
+    def __init__(self, native: "NativeDeviceStream", /, *, backend: Backend) -> None:
         self._native = native
         self._backend = backend
 
@@ -126,9 +126,9 @@ class DeviceStream:
         self._native.launch(
             kernel._native,
             native_kernel_arguments,
-            config.grid_dim,
-            config.block_dim,
-            config.dynamic_shared_memory_bytes,
+            grid_dim=config.grid_dim,
+            block_dim=config.block_dim,
+            dynamic_shared_memory_bytes=config.dynamic_shared_memory_bytes,
         )
 
     def launch_and_profile(
@@ -154,10 +154,10 @@ class DeviceStream:
         result = self._native.launch_and_profile(
             kernel._native,
             native_kernel_arguments,
-            config.grid_dim,
-            config.block_dim,
-            config.dynamic_shared_memory_bytes,
-            native_metrics,
+            grid_dim=config.grid_dim,
+            block_dim=config.block_dim,
+            dynamic_shared_memory_bytes=config.dynamic_shared_memory_bytes,
+            metrics=native_metrics,
             profiling_image_resolver=self._resolve_profiling_image,
         )
 

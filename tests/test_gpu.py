@@ -178,7 +178,7 @@ def test_kernel_attributes_are_queried_and_cached_individually(
     native = Mock()
     native.get_attribute.side_effect = (256, 1 << 40, 0)
     kernel = DeviceKernel(
-        native, KernelSpec(arguments=()), backend=Backend.CUDA, symbol="testKernel"
+        native, spec=KernelSpec(arguments=()), backend=Backend.CUDA, symbol="testKernel"
     )
 
     native.get_attribute.assert_not_called()
@@ -202,7 +202,7 @@ def test_kernel_occupancy_is_cached_by_launch_configuration() -> None:
     native = Mock()
     native.get_max_active_blocks_per_multiprocessor.return_value = 0
     kernel = DeviceKernel(
-        native, KernelSpec(arguments=()), backend=Backend.CUDA, symbol="testKernel"
+        native, spec=KernelSpec(arguments=()), backend=Backend.CUDA, symbol="testKernel"
     )
 
     assert kernel.symbol == "testKernel"
@@ -243,14 +243,14 @@ def test_kernel_occupancy_is_cached_by_launch_configuration() -> None:
 def test_device_kernel_rejects_blank_symbol(symbol: str) -> None:
     with pytest.raises(ValueError, match="kernel symbol"):
         DeviceKernel(
-            Mock(), KernelSpec(arguments=()), backend=Backend.CUDA, symbol=symbol
+            Mock(), spec=KernelSpec(arguments=()), backend=Backend.CUDA, symbol=symbol
         )
 
 
 def test_device_kernel_rejects_missing_symbol() -> None:
     with pytest.raises(TypeError, match="kernel symbol must be a string"):
         DeviceKernel(
-            Mock(), KernelSpec(arguments=()), backend=Backend.CUDA, symbol=None
+            Mock(), spec=KernelSpec(arguments=()), backend=Backend.CUDA, symbol=None
         )
 
 

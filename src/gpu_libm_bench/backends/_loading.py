@@ -113,17 +113,6 @@ def resolve_profiling_image(*, backend: Backend | str, architecture: str) -> Pat
     )
 
 
-def _find_profiling_image(path: Path) -> Path | None:
-    try:
-        mode = path.stat().st_mode
-    except FileNotFoundError:
-        return None
-
-    if not S_ISREG(mode):
-        raise ValueError(f"profiling image path is not a regular file: {path}")
-    return path.resolve(strict=True)
-
-
 def _load_backend_module(path: Path, *, module_name: str) -> ModuleType:
     path = path.resolve(strict=True)
 
@@ -142,3 +131,14 @@ def _load_backend_module(path: Path, *, module_name: str) -> ModuleType:
     sys.modules[module_name] = module
 
     return module
+
+
+def _find_profiling_image(path: Path) -> Path | None:
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return None
+
+    if not S_ISREG(mode):
+        raise ValueError(f"profiling image path is not a regular file: {path}")
+    return path.resolve(strict=True)

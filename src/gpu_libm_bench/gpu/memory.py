@@ -30,7 +30,7 @@ T = TypeVar("T", bound=Scalar)
 
 
 class DeviceBuffer(Generic[T]):  # noqa: UP046 -- Keep the scalar type invariant.
-    def __init__(self, native: "NativeDeviceBuffer", dtype: np.dtype[T]) -> None:
+    def __init__(self, native: "NativeDeviceBuffer", /, *, dtype: np.dtype[T]) -> None:
         self._native = native
         self._dtype = dtype
 

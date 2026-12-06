@@ -70,7 +70,7 @@ def test_profile_converts_arguments_metrics_and_result(
     stream: DeviceStream, native_stream: Mock, backend: Mock, metrics: set[KernelMetric]
 ) -> None:
     kernel = Mock()
-    buffer = DeviceBuffer(Mock(), np.dtype(np.float32))
+    buffer = DeviceBuffer(Mock(), dtype=np.dtype(np.float32))
     scalar = np.uint64(1)
     config = LaunchConfig(block_dim=(32, 1, 1))
     native_stream.launch_and_profile.return_value = {
@@ -89,10 +89,10 @@ def test_profile_converts_arguments_metrics_and_result(
     native_stream.launch_and_profile.assert_called_once_with(
         kernel._native,
         (buffer._native, scalar),
-        config.grid_dim,
-        config.block_dim,
-        config.dynamic_shared_memory_bytes,
-        {backend.KernelMetric[metric.name] for metric in metrics},
+        grid_dim=config.grid_dim,
+        block_dim=config.block_dim,
+        dynamic_shared_memory_bytes=config.dynamic_shared_memory_bytes,
+        metrics={backend.KernelMetric[metric.name] for metric in metrics},
         profiling_image_resolver=stream._resolve_profiling_image,
     )
     kernel._validate_arguments.assert_called_once_with((buffer, scalar))

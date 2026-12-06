@@ -37,6 +37,12 @@ namespace gpu_libm_bench::cuda {
 // Stream lifecycle
 //===----------------------------------------------------------------------===//
 
+DeviceStream::DeviceStream(Device SelectedDevice,
+                           std::shared_ptr<detail::DeviceStateTy> DeviceState,
+                           void *Stream)
+    : SelectedDevice(SelectedDevice), DeviceState(std::move(DeviceState)),
+      Stream(Stream) {}
+
 DeviceStream::DeviceStream(DeviceStream &&Other) noexcept
     : SelectedDevice(Other.SelectedDevice),
       DeviceState(std::move(Other.DeviceState)),
@@ -201,12 +207,6 @@ Expected<KernelProfile> DeviceStream::launchAndProfile(
 //===----------------------------------------------------------------------===//
 // Internal helpers
 //===----------------------------------------------------------------------===//
-
-DeviceStream::DeviceStream(Device SelectedDevice,
-                           std::shared_ptr<detail::DeviceStateTy> DeviceState,
-                           void *Stream)
-    : SelectedDevice(SelectedDevice), DeviceState(std::move(DeviceState)),
-      Stream(Stream) {}
 
 Expected<DeviceStream::PreparedKernelLaunch> DeviceStream::prepareKernelLaunch(
     const DeviceKernel &Kernel,

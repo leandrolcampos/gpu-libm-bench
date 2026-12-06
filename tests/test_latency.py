@@ -169,7 +169,7 @@ class _FakeStream:
         resolved = np.dtype(dtype)
         array = np.zeros(size, dtype=resolved)
         native = SimpleNamespace(num_bytes=size * resolved.itemsize)
-        buffer = DeviceBuffer(native, resolved)
+        buffer = DeviceBuffer(native, dtype=resolved)
         self._storage[id(buffer)] = array
         self.created_buffers.append((size, resolved))
         return buffer

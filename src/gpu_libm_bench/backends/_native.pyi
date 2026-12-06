@@ -98,6 +98,7 @@ class DeviceStream:
         self,
         kernel: DeviceKernel,
         kernel_arguments: tuple[DeviceBuffer | np.generic, ...],
+        *,
         grid_dim: tuple[int, int, int],
         block_dim: tuple[int, int, int],
         dynamic_shared_memory_bytes: int,
@@ -106,11 +107,11 @@ class DeviceStream:
         self,
         kernel: DeviceKernel,
         kernel_arguments: tuple[DeviceBuffer | np.generic, ...],
+        *,
         grid_dim: tuple[int, int, int],
         block_dim: tuple[int, int, int],
         dynamic_shared_memory_bytes: int,
         metrics: Set[KernelMetric],
-        *,
         profiling_image_resolver: Callable[[], Path],
     ) -> KernelProfile: ...
 

@@ -564,10 +564,10 @@ def test_native_launch_and_profile_reject_invalid_arguments(
         native.launch_and_profile(
             kernel,
             kernel_arguments,
-            (1, 1, 1),
-            (1, 1, 1),
-            0,
-            {get_backend_module("cuda").KernelMetric.DURATION},
+            grid_dim=(1, 1, 1),
+            block_dim=(1, 1, 1),
+            dynamic_shared_memory_bytes=0,
+            metrics={get_backend_module("cuda").KernelMetric.DURATION},
             profiling_image_resolver=partial(
                 resolve_profiling_image,
                 backend=image.target.backend,
@@ -584,12 +584,29 @@ def test_native_launch_and_profile_reject_invalid_arguments(
         options["metrics"] = {get_backend_module("cuda").KernelMetric.DURATION}
         options["profiling_image_resolver"] = image_resolver
 
+    with pytest.raises(TypeError, match="incompatible function arguments"):
+        operation(kernel, kernel_arguments, (1, 1, 1), (1, 1, 1), 0, **options)
+
     with pytest.raises(TypeError, match="NumPy scalars"):
-        operation(kernel, (1, buffer, buffer), (1, 1, 1), (1, 1, 1), 0, **options)
+        operation(
+            kernel,
+            (1, buffer, buffer),
+            grid_dim=(1, 1, 1),
+            block_dim=(1, 1, 1),
+            dynamic_shared_memory_bytes=0,
+            **options,
+        )
 
     object_scalar = np.zeros((), dtype=[("value", object)])[()]
     with pytest.raises(TypeError, match="Python objects"):
-        operation(kernel, (object_scalar,), (1, 1, 1), (1, 1, 1), 0, **options)
+        operation(
+            kernel,
+            (object_scalar,),
+            grid_dim=(1, 1, 1),
+            block_dim=(1, 1, 1),
+            dynamic_shared_memory_bytes=0,
+            **options,
+        )
 
     def four_then_fail() -> Iterator[int]:
         yield from (1, 1, 1, 1)
@@ -626,9 +643,9 @@ def test_native_launch_and_profile_reject_invalid_arguments(
             operation(
                 kernel,
                 kernel_arguments,
-                grid_dim,
-                block_dim,
-                dynamic_shared_memory_bytes,
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                dynamic_shared_memory_bytes=dynamic_shared_memory_bytes,
                 **options,
             )
 
@@ -637,9 +654,9 @@ def test_native_launch_and_profile_reject_invalid_arguments(
             operation(
                 kernel,
                 kernel_arguments,
-                (1, 1, 1),
-                (1, 1, 1),
-                0,
+                grid_dim=(1, 1, 1),
+                block_dim=(1, 1, 1),
+                dynamic_shared_memory_bytes=0,
                 **{**options, "metrics": set()},
             )
 
@@ -680,17 +697,17 @@ def test_native_launch_accepts_uint32_upper_bound_and_index_protocol(
             native.launch(
                 kernel,
                 kernel_arguments,
-                grid_dim,
-                block_dim,
-                dynamic_shared_memory_bytes,
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                dynamic_shared_memory_bytes=dynamic_shared_memory_bytes,
             )
 
     native.launch(
         kernel,
         kernel_arguments,
-        (IndexValue(1), 1, 1),
-        (IndexValue(1), 1, 1),
-        IndexValue(0),
+        grid_dim=(IndexValue(1), 1, 1),
+        block_dim=(IndexValue(1), 1, 1),
+        dynamic_shared_memory_bytes=IndexValue(0),
     )
     native.copy_from_device(destination=destination, source=buffer)
     np.testing.assert_allclose(destination, np.exp(source), rtol=4e-7)
@@ -716,10 +733,10 @@ def test_native_profile_rejects_stream_released_by_image_resolver(
         stream._native.launch_and_profile(
             kernel,
             (np.uint64(1), buffer, buffer),
-            (1, 1, 1),
-            (1, 1, 1),
-            0,
-            {backend.KernelMetric.DURATION},
+            grid_dim=(1, 1, 1),
+            block_dim=(1, 1, 1),
+            dynamic_shared_memory_bytes=0,
+            metrics={backend.KernelMetric.DURATION},
             profiling_image_resolver=release_stream_and_resolve_image,
         )
 

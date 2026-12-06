@@ -210,9 +210,9 @@ static std::size_t parseDynamicSharedMemoryBytes(py::handle Value,
 namespace {
 
 struct LaunchArguments {
+  std::vector<py::array> ScalarStorages;
   std::vector<KernelArgument> KernelArguments;
   LaunchConfig Config;
-  std::vector<py::array> ScalarStorages;
 
   LaunchArguments(const py::tuple &Values, py::handle GridDim,
                   py::handle BlockDim, py::handle DynamicSharedMemoryBytes) {
@@ -453,14 +453,14 @@ PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
             unwrap(Stream.launch(Kernel, Arguments.KernelArguments,
                                  Arguments.Config));
           },
-          py::arg("kernel"), py::arg("kernel_arguments"), py::arg("grid_dim"),
-          py::arg("block_dim"), py::arg("dynamic_shared_memory_bytes"))
+          py::arg("kernel"), py::arg("kernel_arguments"), py::kw_only(),
+          py::arg("grid_dim"), py::arg("block_dim"),
+          py::arg("dynamic_shared_memory_bytes"))
 
       .def("launch_and_profile", &launchAndProfile, py::arg("kernel"),
-           py::arg("kernel_arguments"), py::arg("grid_dim"),
+           py::arg("kernel_arguments"), py::kw_only(), py::arg("grid_dim"),
            py::arg("block_dim"), py::arg("dynamic_shared_memory_bytes"),
-           py::arg("metrics"), py::kw_only(),
-           py::arg("profiling_image_resolver"));
+           py::arg("metrics"), py::arg("profiling_image_resolver"));
 
   Module.def("get_device_count", [] { return unwrap(getDeviceCount()); });
   Module.def(

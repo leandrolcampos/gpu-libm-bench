@@ -45,8 +45,9 @@ class DeviceKernel:
     def __init__(
         self,
         native: "NativeDeviceKernel",
-        spec: KernelSpec,
+        /,
         *,
+        spec: KernelSpec,
         backend: "Backend",
         symbol: str,
     ) -> None:
@@ -129,7 +130,9 @@ class DeviceKernel:
 
 
 class DeviceModule:
-    def __init__(self, native: "NativeDeviceModule", image: "DeviceImage") -> None:
+    def __init__(
+        self, native: "NativeDeviceModule", /, *, image: "DeviceImage"
+    ) -> None:
         self._native = native
         self._image = image
 
@@ -140,7 +143,7 @@ class DeviceModule:
     def get_kernel(self, symbol: str, *, spec: KernelSpec) -> DeviceKernel:
         return DeviceKernel(
             self._native.get_kernel(symbol),
-            spec,
+            spec=spec,
             backend=self.image.target.backend,
             symbol=symbol,
         )
