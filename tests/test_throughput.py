@@ -653,14 +653,16 @@ def test_runner_warmup_skips_zero_launches_and_uses_loaded_inputs() -> None:
     context.launch_and_profile.assert_not_called()
     input_buffer = context.copy_to_device.call_args.args[0]
     for launch in context.launch.call_args_list:
-        launched_kernel, num_passes, mask, batch_size, checksums, loaded_input = (
+        launched_kernel, num_passes, mask, batch_size, checksum_buffer, loaded_input = (
             launch.args
         )
         assert launched_kernel is kernel
         assert type(num_passes) is np.uint32 and num_passes == 8
         assert type(mask) is np.uint32 and mask == 0
         assert type(batch_size) is np.uint64 and batch_size == 4
-        assert checksums.dtype == np.dtype("uint32") and checksums.size == 64
+        assert (
+            checksum_buffer.dtype == np.dtype("uint32") and checksum_buffer.size == 64
+        )
         assert loaded_input is input_buffer
         assert launch.kwargs == {"config": launch_config}
 
@@ -1006,6 +1008,81 @@ def test_runner_rejects_launch_outside_loaded_batch(
     context.launch_and_profile.assert_not_called()
 
 
+def test_runner_accepts_launch_at_device_limits() -> None:
+    from gpu_libm_bench.benchmarks.throughput._runner import KernelRunner
+
+    device_info = _runner_device_info(
+        max_grid_dim=(4, 2, 2),
+        max_block_dim=(64, 4, 4),
+        max_threads_per_block=1024,
+    )
+    context = _fake_runner_context(device_info)
+    runner = KernelRunner(context, _runner_spec())
+    limits = device_info.launch_limits
+
+    runner.validate_launch_parameters(
+        num_passes=8,
+        batch_size=4,
+        launch_config=LaunchConfig(
+            grid_dim=limits.max_grid_dim,
+            block_dim=limits.max_block_dim,
+            shared_memory_bytes=limits.max_shared_memory_bytes_per_block,
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("launch_config", "match"),
+    [
+        (LaunchConfig(grid_dim=(5, 1, 1), block_dim=(32, 1, 1)), r"grid_dim\[0\]"),
+        (LaunchConfig(grid_dim=(1, 3, 1), block_dim=(32, 1, 1)), r"grid_dim\[1\]"),
+        (LaunchConfig(grid_dim=(1, 1, 1), block_dim=(1, 1, 5)), r"block_dim\[2\]"),
+        (
+            LaunchConfig(grid_dim=(1, 1, 1), block_dim=(32, 32, 2)),
+            "max_threads_per_block",
+        ),
+        (
+            LaunchConfig(
+                grid_dim=(1, 1, 1),
+                block_dim=(32, 1, 1),
+                shared_memory_bytes=48 * 1024 + 1,
+            ),
+            "shared_memory_bytes",
+        ),
+    ],
+)
+def test_runner_rejects_launch_above_device_limits_before_allocating_checksums(
+    launch_config: LaunchConfig, match: str
+) -> None:
+    from gpu_libm_bench.benchmarks.throughput._runner import KernelRunner
+
+    spec = _runner_spec()
+    device_info = _runner_device_info(
+        max_grid_dim=(4, 2, 2),
+        max_block_dim=(64, 64, 4),
+        max_threads_per_block=1024,
+    )
+    context = _fake_runner_context(device_info)
+    kernel = _fake_kernel(spec)
+    runner = KernelRunner(context, spec)
+    runner.load_inputs(
+        InputBatch(domain="core", inputs={"x": np.ones(4, dtype=np.float32)})
+    )
+    context.create_buffer.reset_mock()
+
+    with pytest.raises(ValueError, match=match):
+        runner.measure_launch(
+            kernel,
+            num_passes=8,
+            batch_size=4,
+            launch_config=launch_config,
+            domain="core",
+            deadline=monotonic() + 10.0,
+        )
+    context.create_buffer.assert_not_called()
+    context.launch_and_profile.assert_not_called()
+
+
 # ===----------------------------------------------------------------------=== #
 # Geometry planning
 # ===----------------------------------------------------------------------=== #
@@ -1287,16 +1364,6 @@ def test_throughput_geometry_and_plan_dataclasses_enforce_invariants() -> None:
             grid_size=2,
             max_resident_blocks_per_multiprocessor=1,
             num_groups_per_thread=6,
-            batch_size=6 * 256 * 4,
-        )
-    with pytest.raises(ValueError, match="must equal"):
-        ThroughputGeometry(
-            unroll_factor=4,
-            block_size=128,
-            grid_size=2,
-            max_resident_blocks_per_multiprocessor=1,
-            num_groups_per_thread=16,
-            batch_size=100,
         )
     geometry = ThroughputGeometry(
         unroll_factor=4,
@@ -1304,12 +1371,33 @@ def test_throughput_geometry_and_plan_dataclasses_enforce_invariants() -> None:
         grid_size=2,
         max_resident_blocks_per_multiprocessor=1,
         num_groups_per_thread=16,
-        batch_size=16 * 256 * 4,
     )
+    assert geometry.batch_size == 16 * 256 * 4
+
     with pytest.raises(ValueError, match="duplicate triples"):
         ThroughputSearchPlan(
             candidates=(geometry, geometry),
             input_tuple_bytes=4,
             checksum_bytes_per_thread=4,
             memory_limit_bytes=1 << 20,
+        )
+
+    required_bytes = 2 * geometry.batch_size * 4 + 2 * geometry.num_threads * 4
+    exact_plan = ThroughputSearchPlan(
+        candidates=(geometry,),
+        input_tuple_bytes=4,
+        checksum_bytes_per_thread=4,
+        memory_limit_bytes=required_bytes,
+    )
+    assert exact_plan.memory_limit_bytes == required_bytes
+
+    smaller_geometry = replace(geometry, grid_size=1)
+    with pytest.raises(
+        ValueError,
+        match=r"candidate geometry \(4, 128, 2\).*exceeding memory_limit_bytes",
+    ):
+        replace(
+            exact_plan,
+            candidates=(smaller_geometry, geometry),
+            memory_limit_bytes=required_bytes - 1,
         )

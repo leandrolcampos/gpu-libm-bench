@@ -38,7 +38,6 @@ class ThroughputGeometry:
     grid_size: int
     max_resident_blocks_per_multiprocessor: int
     num_groups_per_thread: int
-    batch_size: int
 
     def __post_init__(self) -> None:
         for name in (
@@ -47,7 +46,6 @@ class ThroughputGeometry:
             "grid_size",
             "max_resident_blocks_per_multiprocessor",
             "num_groups_per_thread",
-            "batch_size",
         ):
             value = getattr(self, name)
             if type(value) is not int or value <= 0:
@@ -59,19 +57,13 @@ class ThroughputGeometry:
                 f"(got {self.num_groups_per_thread})"
             )
 
-        expected_batch_size = (
-            self.num_groups_per_thread * self.num_threads * self.unroll_factor
-        )
-        if self.batch_size != expected_batch_size:
-            raise ValueError(
-                f"batch_size ({self.batch_size}) must equal "
-                f"num_groups_per_thread * num_threads * unroll_factor "
-                f"({expected_batch_size})"
-            )
-
     @property
     def num_threads(self) -> int:
         return self.grid_size * self.block_size
+
+    @property
+    def batch_size(self) -> int:
+        return self.num_groups_per_thread * self.num_threads * self.unroll_factor
 
     @property
     def launch_config(self) -> LaunchConfig:
@@ -110,6 +102,22 @@ class ThroughputSearchPlan:
         if len(set(keys)) != len(keys):
             raise ValueError("throughput search plan cannot contain duplicate triples")
 
+        for candidate in self.candidates:
+            required_bytes = (
+                2 * candidate.batch_size * self.input_tuple_bytes
+                + 2 * candidate.num_threads * self.checksum_bytes_per_thread
+            )
+            if required_bytes > self.memory_limit_bytes:
+                triple = (
+                    candidate.unroll_factor,
+                    candidate.block_size,
+                    candidate.grid_size,
+                )
+                raise ValueError(
+                    f"candidate geometry {triple} requires {required_bytes} bytes, "
+                    f"exceeding memory_limit_bytes ({self.memory_limit_bytes})"
+                )
+
     @property
     def max_batch_size(self) -> int:
         return max(candidate.batch_size for candidate in self.candidates)
@@ -147,11 +155,11 @@ def plan_throughput_geometries(
                 f"{factor} differs from {ordered_unrolls[0]})"
             )
 
-    dtypes, input_arguments = parse_throughput_spec(first_spec)
+    checksum_dtype, input_arguments = parse_throughput_spec(first_spec)
     input_tuple_bytes = sum(
         np.dtype(argument.dtype).itemsize for argument in input_arguments
     )
-    checksum_bytes_per_thread = dtypes["checksums"].itemsize
+    checksum_bytes_per_thread = checksum_dtype.itemsize
     memory_limit_bytes = (
         floor(max_memory_ratio * device_info.total_memory_bytes)
         if device_info.total_memory_bytes > 0
@@ -185,7 +193,7 @@ def plan_throughput_geometries(
                     unroll_factor=unroll_factor,
                     block_size=block_size,
                     grid_size=grid_size,
-                    resident_blocks=resident_blocks,
+                    max_resident_blocks_per_multiprocessor=resident_blocks,
                     min_batch_size=min_batch_size,
                     input_tuple_bytes=input_tuple_bytes,
                     checksum_bytes_per_thread=checksum_bytes_per_thread,
@@ -323,7 +331,7 @@ def _build_geometry(
     unroll_factor: int,
     block_size: int,
     grid_size: int,
-    resident_blocks: int,
+    max_resident_blocks_per_multiprocessor: int,
     min_batch_size: int,
     input_tuple_bytes: int,
     checksum_bytes_per_thread: int,
@@ -358,7 +366,6 @@ def _build_geometry(
         unroll_factor=unroll_factor,
         block_size=block_size,
         grid_size=grid_size,
-        max_resident_blocks_per_multiprocessor=resident_blocks,
+        max_resident_blocks_per_multiprocessor=max_resident_blocks_per_multiprocessor,
         num_groups_per_thread=num_groups_per_thread,
-        batch_size=num_groups_per_thread * step,
     )

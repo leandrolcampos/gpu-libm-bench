@@ -66,7 +66,7 @@ class KernelRunner:
         throttle: ThrottlePolicy | None = None,
     ) -> None:
         self._context = context
-        self._dtypes, self._input_arguments = parse_throughput_spec(spec)
+        self._checksum_dtype, self._input_arguments = parse_throughput_spec(spec)
         self._throttle = ThrottlePolicy() if throttle is None else throttle
         self._input_buffers: tuple[DeviceBuffer[Scalar], ...] | None = None
         self._input_capacity = 0
@@ -94,6 +94,36 @@ class KernelRunner:
             )
         if not isinstance(launch_config, LaunchConfig):
             raise TypeError("launch_config must be a LaunchConfig")
+
+        limits = self._context.device_info.launch_limits
+        for axis, (size, limit) in enumerate(
+            zip(launch_config.grid_dim, limits.max_grid_dim, strict=True)
+        ):
+            if size > limit:
+                raise ValueError(
+                    f"launch_config.grid_dim[{axis}] ({size}) exceeds device limit "
+                    f"({limit})"
+                )
+        for axis, (size, limit) in enumerate(
+            zip(launch_config.block_dim, limits.max_block_dim, strict=True)
+        ):
+            if size > limit:
+                raise ValueError(
+                    f"launch_config.block_dim[{axis}] ({size}) exceeds device limit "
+                    f"({limit})"
+                )
+        threads_per_block = prod(launch_config.block_dim)
+        if threads_per_block > limits.max_threads_per_block:
+            raise ValueError(
+                f"launch_config block size ({threads_per_block}) exceeds device "
+                f"max_threads_per_block ({limits.max_threads_per_block})"
+            )
+        if launch_config.shared_memory_bytes > limits.max_shared_memory_bytes_per_block:
+            raise ValueError(
+                f"launch_config.shared_memory_bytes "
+                f"({launch_config.shared_memory_bytes}) exceeds device limit "
+                f"({limits.max_shared_memory_bytes_per_block})"
+            )
 
     def load_inputs(
         self,
@@ -143,9 +173,11 @@ class KernelRunner:
         )
         self._require_loaded_inputs(domain=domain, batch_size=batch_size)
 
-        checksums = self._ensure_checksum_buffer(_num_threads(launch_config))
+        checksum_buffer = self._ensure_checksum_buffer(_num_threads(launch_config))
         arguments = self._kernel_arguments(
-            num_passes=num_passes, batch_size=batch_size, checksums=checksums
+            num_passes=num_passes,
+            batch_size=batch_size,
+            checksum_buffer=checksum_buffer,
         )
 
         for _ in range(launches):
@@ -169,9 +201,11 @@ class KernelRunner:
         )
         self._require_loaded_inputs(domain=domain, batch_size=batch_size)
 
-        checksums = self._ensure_checksum_buffer(_num_threads(launch_config))
+        checksum_buffer = self._ensure_checksum_buffer(_num_threads(launch_config))
         arguments = self._kernel_arguments(
-            num_passes=num_passes, batch_size=batch_size, checksums=checksums
+            num_passes=num_passes,
+            batch_size=batch_size,
+            checksum_buffer=checksum_buffer,
         )
         min_clock_hz = self._throttle.minimum_clock_hz(self._context.device_info)
 
@@ -291,12 +325,10 @@ class KernelRunner:
         self._input_capacity = required_size
         return buffers
 
-    def _ensure_checksum_buffer(
-        self, required_num_threads: int
-    ) -> DeviceBuffer[Scalar]:
+    def _ensure_checksum_buffer(self, required_size: int) -> DeviceBuffer[Scalar]:
         if (
             self._checksum_buffer is not None
-            and self._checksum_capacity >= required_num_threads
+            and self._checksum_capacity >= required_size
         ):
             return self._checksum_buffer
 
@@ -305,11 +337,9 @@ class KernelRunner:
         self._checksum_buffer = None
         self._checksum_capacity = 0
 
-        buffer = self._context.create_buffer(
-            required_num_threads, dtype=self._dtypes["checksums"]
-        )
+        buffer = self._context.create_buffer(required_size, dtype=self._checksum_dtype)
         self._checksum_buffer = buffer
-        self._checksum_capacity = required_num_threads
+        self._checksum_capacity = required_size
         return buffer
 
     def _require_loaded_inputs(self, *, domain: str, batch_size: int) -> None:
@@ -334,14 +364,14 @@ class KernelRunner:
         *,
         num_passes: int,
         batch_size: int,
-        checksums: DeviceBuffer[Scalar],
+        checksum_buffer: DeviceBuffer[Scalar],
     ) -> tuple[DeviceBuffer[Any] | Scalar, ...]:
         assert self._input_buffers is not None
         return (
             np.uint32(num_passes),
             np.uint32(0),
             np.uint64(batch_size),
-            checksums,
+            checksum_buffer,
             *self._input_buffers,
         )
 
@@ -359,9 +389,9 @@ def check_deadline(deadline: float, domain: str, *, detail: str | None = None) -
 
 def parse_throughput_spec(
     spec: KernelSpec,
-) -> tuple[dict[str, np.dtype[Any]], tuple[KernelArgument, ...]]:
+) -> tuple[np.dtype[Any], tuple[KernelArgument, ...]]:
     arguments = iter(spec.arguments)
-    dtypes: dict[str, np.dtype[Any]] = {}
+    checksum_dtype: np.dtype[Any] | None = None
 
     for name, is_pointer, expected_dtype in _THROUGHPUT_ARGUMENTS:
         argument = next(arguments, None)
@@ -386,9 +416,10 @@ def parse_throughput_spec(
             raise ValueError(
                 f"{name} must have dtype {expected_dtype} (got {actual_dtype})"
             )
-        dtypes[name] = actual_dtype
+        if name == "checksums":
+            checksum_dtype = actual_dtype
 
-    checksum_dtype = dtypes["checksums"]
+    assert checksum_dtype is not None
     if checksum_dtype.kind != "u" or checksum_dtype.itemsize not in (2, 4, 8):
         raise ValueError(
             "checksums must have dtype uint16, uint32, or uint64 "
@@ -401,7 +432,7 @@ def parse_throughput_spec(
     if not all(argument.is_pointer for argument in input_arguments):
         raise ValueError("throughput kernel input arguments must be pointers")
 
-    return dtypes, input_arguments
+    return checksum_dtype, input_arguments
 
 
 def _num_threads(launch_config: LaunchConfig) -> int:
