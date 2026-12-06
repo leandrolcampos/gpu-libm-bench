@@ -1728,6 +1728,41 @@ def test_calibration_skips_input_generation_and_launches_for_fixed_workload(
 
 
 @pytest.mark.parametrize(
+    ("outside_plan", "error"),
+    [
+        (True, "calibrated launch plan is outside the search plan"),
+        (False, r"calibrated num_passes must be in \[32, 32\] \(got 33\)"),
+    ],
+)
+def test_benchmark_rejects_calibration_outside_its_workload(
+    throughput_config: ThroughputConfig, outside_plan: bool, error: str
+) -> None:
+    config = replace(
+        throughput_config,
+        geometry=replace(throughput_config.geometry, block_sizes=[32]),
+        passes=replace(throughput_config.passes, min_passes=32, max_passes=32),
+    )
+    context = _fake_runner_context(_runner_device_info())
+    kernel = _fake_kernel(_runner_spec(), symbol="expfThroughput1")
+    benchmark = throughput.ThroughputBenchmark(context, {1: kernel}, config=config)
+    generator = Mock(spec=InputGenerator, domain="core")
+    calibration = benchmark.calibrate_workload(generator, deadline=monotonic() + 10)
+    incompatible = (
+        replace(calibration, launch_plan=replace(calibration.launch_plan, grid_size=1))
+        if outside_plan
+        else replace(calibration, num_passes=33)
+    )
+
+    with pytest.raises(ValueError, match=error):
+        benchmark.create_collector(
+            incompatible, generator, stationarity_generator=generator
+        )
+
+    generator.batches.assert_not_called()
+    context.create_buffer.assert_not_called()
+
+
+@pytest.mark.parametrize(
     ("max_duration_ms", "min_duration_ms", "max_fixed_cost_ratio", "expected"),
     [
         (2.9, 2.0, 0.01, 2),  # Even the minimum pass count exceeds the ceiling.

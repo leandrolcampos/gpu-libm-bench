@@ -88,9 +88,23 @@ class ThroughputBenchmark:
         *,
         stationarity_generator: InputGenerator,
     ) -> ThroughputCollector:
+        launch_plan = calibration.launch_plan
+        if launch_plan not in self._search_plan.candidates:
+            raise ValueError(
+                f"calibrated launch plan is outside the search plan: {launch_plan}"
+            )
+
+        passes = self._config.passes
+        if not passes.min_passes <= calibration.num_passes <= passes.max_passes:
+            raise ValueError(
+                f"calibrated num_passes must be in "
+                f"[{passes.min_passes}, {passes.max_passes}] "
+                f"(got {calibration.num_passes})"
+            )
+
         return ThroughputCollector(
             self._runner,
-            self._kernels[calibration.launch_plan.unroll_factor],
+            self._kernels[launch_plan.unroll_factor],
             calibration=calibration,
             input_generator=input_generator,
             stationarity_generator=stationarity_generator,
