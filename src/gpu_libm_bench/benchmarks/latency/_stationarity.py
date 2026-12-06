@@ -324,3 +324,28 @@ def stationarity_contrasts(
             chain_length=calibration.chain_length,
         ),
     )
+
+
+def validate_stationarity_contrasts(
+    calibration: LatencyCalibration,
+    contrasts: tuple[LatencyContrastResult, ...],
+) -> None:
+    if not contrasts:
+        return
+
+    expected_by_name = {
+        variant.name: variant for variant in stationarity_contrasts(calibration)
+    }
+    for contrast in contrasts:
+        expected = expected_by_name.get(contrast.name)
+        if expected is None:
+            raise ValueError(f"unknown latency stationarity contrast {contrast.name!r}")
+        if (contrast.num_passes, contrast.chain_length) != (
+            expected.num_passes,
+            expected.chain_length,
+        ):
+            raise ValueError(
+                f"stationarity contrast {contrast.name!r} must use "
+                f"num_passes={expected.num_passes} and "
+                f"chain_length={expected.chain_length} for this calibration"
+            )

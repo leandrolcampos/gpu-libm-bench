@@ -27,6 +27,7 @@ from numpy.typing import NDArray
 from gpu_libm_bench import inputs
 from gpu_libm_bench.configs import ThrottleConfig
 from gpu_libm_bench.devices import DeviceContext, DeviceInfo, DeviceKernel
+from gpu_libm_bench.kernels import KernelArgument
 
 from .._throttle import ThrottlePolicy
 from ._observations import DependencyCostDiscount
@@ -98,19 +99,9 @@ def estimate_dependency_cost(
         None if throttle_config is None else ThrottlePolicy.from_config(throttle_config)
     )
     runner = KernelRunner(context, control_unroll16.spec, throttle=throttle)
-    if len(runner.input_specs) != 1:
-        raise ValueError("identity control kernels must declare a single input")
-
-    (input_spec,) = runner.input_specs
-    control_dtype = _normalize_control_dtype(input_spec.dtype)
-    identity_name = _IDENTITY_NAMES[control_dtype]
-    for unroll, control in ((16, control_unroll16), (64, control_unroll64)):
-        expected = f"{identity_name}Latency{unroll}"
-        if control.symbol != expected:
-            raise ValueError(
-                f"control_unroll{unroll} must have symbol {expected!r}, "
-                f"got {control.symbol!r}"
-            )
+    input_spec, control_dtype = _validate_identity_controls(
+        runner, control_unroll16=control_unroll16, control_unroll64=control_unroll64
+    )
 
     lengths = _LENGTHS
     runner.validate_chain_parameters(num_passes=_NUM_PASSES, chain_length=_SHORT_LENGTH)
@@ -212,6 +203,29 @@ def resolve_dependency_discount(
             )
 
     return DependencyCostDiscount(dependency_cost.cycles_per_call)
+
+
+def _validate_identity_controls(
+    runner: KernelRunner,
+    *,
+    control_unroll16: DeviceKernel,
+    control_unroll64: DeviceKernel,
+) -> tuple[KernelArgument, str]:
+    if len(runner.input_specs) != 1:
+        raise ValueError("identity control kernels must declare a single input")
+
+    (input_spec,) = runner.input_specs
+    control_dtype = _normalize_control_dtype(input_spec.dtype)
+    identity_name = _IDENTITY_NAMES[control_dtype]
+    for unroll, control in ((16, control_unroll16), (64, control_unroll64)):
+        expected = f"{identity_name}Latency{unroll}"
+        if control.symbol != expected:
+            raise ValueError(
+                f"control_unroll{unroll} must have symbol {expected!r}, "
+                f"got {control.symbol!r}"
+            )
+
+    return input_spec, control_dtype
 
 
 def _normalize_control_dtype(value: str) -> str:
