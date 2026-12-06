@@ -17,13 +17,11 @@
 name: libdevice
 
 backends:
-  cuda:
-    bitcode_path: null
+  cuda: {}
 
 nvvm_reflect:
   cuda-arch:
     symbol: __CUDA_ARCH
-    value: null
   cuda-ftz:
     symbol: __CUDA_FTZ
     value: false

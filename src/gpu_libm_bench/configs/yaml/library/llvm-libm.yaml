@@ -17,8 +17,7 @@
 name: llvm-libm
 
 backends:
-  cuda:
-    bitcode_path: null
+  cuda: {}
 
 functions:
   exp2f: {}

@@ -147,7 +147,7 @@ def _build_config(backend: str, library: str | None) -> BuildConfig:
     register_config_schema()
     overrides = [f"backend={backend}"]
     if library is not None:
-        overrides.append(f"library={library}")
+        overrides.append(f"+library={library}")
     with initialize_config_module(config_module="gpu_libm_bench.configs.yaml"):
         return validate_build_config(
             compose(config_name="build_config", overrides=overrides)

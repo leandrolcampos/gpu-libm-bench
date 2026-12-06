@@ -25,11 +25,8 @@ defaults:
 
 run:
   seed: 42
-  domains: null
-  libraries: null
 
-llvm:
-  root: null
+llvm: {}
 
 hydra:
   help:

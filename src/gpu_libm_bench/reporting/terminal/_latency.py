@@ -49,14 +49,12 @@ def build_report(experiment: ExperimentResult) -> Group:
     )
 
 
-def build_details(
-    results: Sequence[LatencyResults], config: LatencyConfig, *, return_type: str
-) -> Group:
+def build_details(results: Sequence[LatencyResults], config: LatencyConfig) -> Group:
     sections: list[Text | Indented] = [_methodology(config)]
 
     estimate = results[0].dependency_cost
     if estimate is not None:
-        sections.append(_dependency_cost_details(estimate, return_type=return_type))
+        sections.append(_dependency_cost_details(estimate))
 
     for domain in results[0]:
         for library in results:
@@ -125,9 +123,7 @@ def _methodology(config: LatencyConfig) -> Text:
     )
 
 
-def _dependency_cost_details(
-    estimate: DependencyCostEstimate, *, return_type: str
-) -> Text:
+def _dependency_cost_details(estimate: DependencyCostEstimate) -> Text:
     lengths = ", ".join(map(str, estimate.lengths))
     quantum = format_number(estimate.timer_quantum_ns)
     if estimate.cycles_per_call is None:
@@ -136,9 +132,10 @@ def _dependency_cost_details(
             cost += f": {estimate.failure_reason}"
     else:
         cost = f"{format_number(estimate.cycles_per_call)} cycles/call"
+    control = f"{estimate.control_dtype}, " if estimate.control_dtype else ""
     return Text(
         f"Instrumental dependency cost: {cost} "
-        f"({return_type}, estimated timer quantum {quantum} ns, lengths {lengths})"
+        f"({control}estimated timer quantum {quantum} ns, lengths {lengths})"
     )
 
 

@@ -191,19 +191,19 @@ class ThroughputConfig(MetricConfig):
 class BackendConfig:
     name: str
     target_triple: str
-    architecture: str | None
-    device_id: int
-    sdk_root: str | None
+    architecture: str | None = None
+    device_id: int = 0
+    sdk_root: str | None = None
 
 
 @dataclass
 class LLVMConfig:
-    root: str | None
+    root: str | None = None
 
 
 @dataclass
 class LibraryBitcodeConfig:
-    bitcode_path: str | None
+    bitcode_path: str | None = None
 
 
 @dataclass
@@ -244,7 +244,7 @@ class BuildConfig:
 @dataclass
 class RunConfig:
     seed: int
-    domains: list[str] | None
+    domains: list[str] | None = None
     libraries: list[str] | None = None
 
 

@@ -43,7 +43,7 @@ def build_config() -> DictConfig:
     with initialize_config_module(config_module="gpu_libm_bench.configs.yaml"):
         return compose(
             config_name="build_config",
-            overrides=["backend=cuda", "library=llvm-libm"],
+            overrides=["backend=cuda", "+library=llvm-libm"],
         )
 
 
@@ -205,7 +205,7 @@ def test_nvvm_reflect_accepts_hydra_overrides() -> None:
             config_name="build_config",
             overrides=[
                 "backend=cuda",
-                "library=libdevice",
+                "+library=libdevice",
                 "library.nvvm_reflect.cuda-prec-sqrt.value=false",
             ],
         )
@@ -215,9 +215,12 @@ def test_nvvm_reflect_accepts_hydra_overrides() -> None:
     assert library.nvvm_reflect["cuda-prec-sqrt"].value is False
 
 
-def test_build_configuration_allows_no_library(build_config: DictConfig) -> None:
-    build_config.library = None
-    assert validate_build_config(build_config).library is None
+def test_build_configuration_allows_no_library() -> None:
+    register_config_schema()
+    with initialize_config_module(config_module="gpu_libm_bench.configs.yaml"):
+        config = compose(config_name="build_config", overrides=["backend=cuda"])
+
+    assert validate_build_config(config).library is None
 
 
 @pytest.mark.parametrize("field", ["backend.name", "library.name"])

@@ -90,7 +90,7 @@ class KernelRunner:
         return self._context.device_info
 
     @property
-    def input_arguments(self) -> tuple[KernelArgument, ...]:
+    def input_specs(self) -> tuple[KernelArgument, ...]:
         return self._input_arguments
 
     def validate_chain_parameters(self, *, num_passes: int, chain_length: int) -> None:
@@ -209,7 +209,7 @@ class KernelRunner:
         if actual_names != expected_names:
             raise ValueError(
                 f"latency inputs for domain {batch.domain!r} must match the kernel "
-                f"arguments (missing {sorted(expected_names - actual_names)}, "
+                f"input names (missing {sorted(expected_names - actual_names)}, "
                 f"unexpected {sorted(actual_names - expected_names)})"
             )
         if batch.size == 0:

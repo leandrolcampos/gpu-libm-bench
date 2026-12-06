@@ -321,7 +321,12 @@ def test_domain_tables_preserve_widths_and_values(experiment: ExperimentResult) 
     ("estimate", "expected"),
     [
         (
-            DependencyCostEstimate((8192, 32768, 131072), 32.0, cycles_per_call=6.0),
+            DependencyCostEstimate(
+                (8192, 32768, 131072),
+                32.0,
+                cycles_per_call=6.0,
+                control_dtype="float32",
+            ),
             "6 cycles/call",
         ),
         (
@@ -361,8 +366,9 @@ def test_dependency_cost_is_reported_once_in_details(experiment, estimate, expec
     output = _render(experiment, show_details=True)
     assert output.count(label) == 1
     assert output.count("timer quantum") == 1
+    control = "float32, " if estimate.control_dtype is not None else ""
     assert (
-        f"{label}: {expected} (float, estimated timer quantum 32 ns, "
+        f"{label}: {expected} ({control}estimated timer quantum 32 ns, "
         "lengths 8192, 32768, 131072)\n\n  Domain: core"
     ) in output
 

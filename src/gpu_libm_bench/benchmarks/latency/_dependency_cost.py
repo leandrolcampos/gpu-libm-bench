@@ -98,11 +98,11 @@ def estimate_dependency_cost(
         None if throttle_config is None else ThrottlePolicy.from_config(throttle_config)
     )
     runner = KernelRunner(context, control_unroll16.spec, throttle=throttle)
-    if len(runner.input_arguments) != 1:
+    if len(runner.input_specs) != 1:
         raise ValueError("identity control kernels must declare a single input")
 
-    (input_argument,) = runner.input_arguments
-    control_dtype = _normalize_control_dtype(input_argument.dtype)
+    (input_spec,) = runner.input_specs
+    control_dtype = _normalize_control_dtype(input_spec.dtype)
     identity_name = _IDENTITY_NAMES[control_dtype]
     for unroll, control in ((16, control_unroll16), (64, control_unroll64)):
         expected = f"{identity_name}Latency{unroll}"
@@ -119,8 +119,8 @@ def estimate_dependency_cost(
     timer_hz = device_info.timer_info.frequency_hz
     deadline = monotonic() + timeout_s
     batch = inputs.InputBatch(
-        "identity",
-        {input_argument.name: np.zeros(_BATCH_SIZE, dtype=input_argument.dtype)},
+        domain="identity",
+        inputs={input_spec.name: np.zeros(_BATCH_SIZE, dtype=input_spec.dtype)},
     )
 
     observed_ticks: list[NDArray[np.uint64]] = []
@@ -204,7 +204,7 @@ def resolve_dependency_discount(
 
     control_dtype = dependency_cost.control_dtype
     if control_dtype is not None:
-        workload_dtype = np.dtype(runner.input_arguments[0].dtype).name
+        workload_dtype = np.dtype(runner.input_specs[0].dtype).name
         if control_dtype != workload_dtype:
             raise ValueError(
                 f"dependency cost control dtype {control_dtype!r} does not match "

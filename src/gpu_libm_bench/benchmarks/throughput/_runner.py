@@ -302,7 +302,7 @@ class KernelRunner:
         if actual_names != expected_names:
             raise ValueError(
                 f"throughput inputs for domain {batch.domain!r} must match the kernel "
-                f"arguments (missing {sorted(expected_names - actual_names)}, "
+                f"input names (missing {sorted(expected_names - actual_names)}, "
                 f"unexpected {sorted(actual_names - expected_names)})"
             )
         if batch.size == 0:
