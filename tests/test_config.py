@@ -25,6 +25,7 @@ from hydra import compose, initialize_config_module
 from hydra.core.config_store import ConfigStore
 from omegaconf import DictConfig, OmegaConf
 
+from gpu_libm_bench.benchmarks.throughput import validate_throughput_config
 from gpu_libm_bench.configs import (
     ArgumentConfig,
     LatencyConfig,
@@ -104,10 +105,67 @@ def test_latency_metric_config_loads_packaged_defaults(
     assert metric.chain.discount_dependency_cost is True
     assert metric.collection.min_observations == 2048
     assert metric.collection.max_observations == 32768
-    assert metric.collection.max_relative_error_of_mean == pytest.approx(0.015)
+    assert metric.collection.max_relative_error == pytest.approx(0.015)
     assert metric.stationarity_check.enabled is True
     assert metric.warmup.initial_launches == 4
     assert metric.warmup.between_kernel_launches == 1
+
+
+@pytest.mark.parametrize(
+    ("metric_overrides", "error"),
+    [
+        ((), None),
+        (("metric.geometry.unroll_factors=[3]",), r"metric\.geometry\.unroll_factors"),
+        (("metric.geometry.block_sizes=[128,128]",), r"metric\.geometry\.block_sizes"),
+        (("metric.batch.min_size=0",), r"metric\.batch\.min_size"),
+        (("metric.batch.max_memory_ratio=1.1",), r"metric\.batch\.max_memory_ratio"),
+        (
+            (
+                "metric.passes.min_passes=4294967295",
+                "metric.passes.max_passes=4294967295",
+            ),
+            r"metric\.passes\.min_passes must be an integer in \[1, 2147483647\]",
+        ),
+        (("metric.passes.max_passes=2147483648",), r"metric\.passes\.max_passes"),
+        (
+            ("metric.search.max_screening_duration_ms=0.1",),
+            r"metric\.search\.max_screening_duration_ms",
+        ),
+        (
+            ("metric.collection.min_observations=1",),
+            r"metric\.collection\.min_observations",
+        ),
+    ],
+)
+def test_throughput_metric_loads_and_validates_its_schema(
+    metric_overrides: tuple[str, ...], error: str | None
+) -> None:
+    from gpu_libm_bench.configs import ThroughputConfig
+
+    register_config_schema()
+    overrides = [
+        "function=expf",
+        "metric=throughput",
+        "backend=cuda",
+        *metric_overrides,
+    ]
+    with initialize_config_module(config_module="gpu_libm_bench.configs.yaml"):
+        metric = validate_experiment_config(
+            compose(config_name="experiment_config", overrides=overrides)
+        ).metric
+
+    assert isinstance(metric, ThroughputConfig)
+    if error is not None:
+        with pytest.raises(ValueError, match=error):
+            validate_throughput_config(metric)
+    else:
+        validate_throughput_config(metric)
+        assert metric.case_timeout_s == 60.0
+        assert metric.batch.min_size == 1 << 20
+        assert metric.geometry.unroll_factors == [1, 2, 4, 8]
+        assert metric.passes.max_passes == 65536
+        assert metric.search.num_finalists == 4
+        assert metric.collection.max_observations == 64
 
 
 def test_other_metrics_use_their_own_schema() -> None:

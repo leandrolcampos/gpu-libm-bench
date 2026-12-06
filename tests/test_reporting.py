@@ -608,3 +608,113 @@ def test_report_stationarity_details(
     assert "2x_chain" not in details and "plus_1_pass" not in details
     if reason is not None:
         assert f"      Reason: {reason}\n" in details
+
+
+@pytest.mark.parametrize("calibrated", [False, True])
+def test_throughput_report_renders_aggregate_and_details(
+    experiment: ExperimentResult, calibrated: bool
+) -> None:
+    from hydra import compose, initialize_config_module
+
+    from gpu_libm_bench.benchmarks.throughput import (
+        ThroughputCalibration,
+        ThroughputContrastResult,
+        ThroughputMeasurement,
+        ThroughputStationarityResult,
+        ThroughputStationarityStatus,
+        analyze,
+    )
+    from gpu_libm_bench.benchmarks.throughput._planning import ThroughputLaunchPlan
+    from gpu_libm_bench.configs import (
+        register_config_schema,
+        validate_experiment_config,
+    )
+    from gpu_libm_bench.experiment import ThroughputResults
+
+    register_config_schema()
+    overrides = ["function=expf", "metric=throughput", "backend=cuda"]
+    if not calibrated:
+        overrides.extend(
+            [
+                "metric.stationarity_check.enabled=false",
+                "metric.passes.min_passes=16",
+                "metric.passes.max_passes=16",
+            ]
+        )
+    with initialize_config_module(config_module="gpu_libm_bench.configs.yaml"):
+        metric = validate_experiment_config(
+            compose(config_name="experiment_config", overrides=overrides)
+        ).metric
+
+    plan = ThroughputLaunchPlan(
+        unroll_factor=4, block_size=128, grid_size=16, num_groups_per_thread=4
+    )
+    calibration = ThroughputCalibration(
+        launch_plan=plan,
+        num_passes=16,
+        fixed_cost_ms=0.01 if calibrated else None,
+        pass_step_ms=0.1 if calibrated else None,
+    )
+    stationarity = (
+        ThroughputStationarityResult(
+            status=ThroughputStationarityStatus.INCONCLUSIVE,
+            num_rounds=2,
+            contrasts=(
+                ThroughputContrastResult(
+                    name="2x_passes",
+                    num_passes=32,
+                    batch_size=plan.batch_size,
+                    launch_config=plan.launch_config,
+                    bounds=RatioBounds(estimate=1.0, lower_bound=0.9, upper_bound=1.2),
+                ),
+            ),
+            inconclusive_reason=(
+                "maximum observations reached without a stationarity decision"
+            ),
+        )
+        if calibrated
+        else ThroughputStationarityResult(
+            status=ThroughputStationarityStatus.DISABLED, num_rounds=0
+        )
+    )
+    library = experiment.results_for(LatencyResults)[0]
+    measurement = ThroughputMeasurement(
+        domain=next(iter(library)),
+        device_info=experiment.device_info,
+        calibration=calibration,
+        durations_ms=(1.0, 2.0) if calibrated else (1.0, 1.0),
+        clock_hz_by_batch=(2e9, 2e9),
+        stage_alpha=0.05,
+        stationarity=stationarity,
+    )
+    report = replace(
+        experiment,
+        config=replace(experiment.config, metric=metric),
+        results=(ThroughputResults(library.image_build_info, (analyze(measurement),)),),
+    )
+
+    summary = _render(report)
+    assert "Throughput (Gcall/s)" in summary
+    assert "Aggregate" in summary
+    assert ("0.34953" if calibrated else "0.52429") in summary
+    assert "Observations" in summary and "Stationarity" in summary
+    assert "Precision of aggregate" not in summary
+
+    details = _render(report, show_details=True)
+    assert "total calls / total GPU time" in details
+    assert "Precision of aggregate: CI [" in details
+    assert "16 blocks/grid, batch size 32768, 4 groups/thread, 16 passes" in details
+    assert "Mean clock frequency: 2 GHz" in details
+    assert "L2 cache" not in details
+    if calibrated:
+        assert ", inf] Gcall/s" in details
+        assert "approx. standard error 0.11651 Gcall/s" in details
+        assert "max relative error unbounded" in details
+        assert "Estimates: fixed cost 0.01 ms, pass step 0.1 ms/pass" in details
+        assert "Stationarity: inconclusive (maximum observations reached" in details
+        assert "2x_passes: [0.9, 1.2]" in details
+    else:
+        assert "CI [0.52429, 0.52429] Gcall/s" in details
+        assert "approx. standard error 0 Gcall/s, max relative error 0%" in details
+        assert "Estimates:" not in details
+        assert "Stationarity: disabled" in details

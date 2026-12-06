@@ -124,7 +124,7 @@ class LatencyCollector:
         self._domain = input_generator.domain
         self._batches = input_generator.batches(calibration.batch_size)
         self._discount = DependencyCostDiscount() if discount is None else discount
-        self._max_relative_error_of_mean = config.max_relative_error_of_mean
+        self._max_relative_error = config.max_relative_error
 
         self._stages = plan_doubling_stages(
             config.min_observations, config.max_observations
@@ -215,8 +215,7 @@ class LatencyCollector:
             at_observation_limit = self._stage_index == len(self._stages) - 1
             if (
                 at_observation_limit
-                or self._compute_relative_error_of_mean()
-                <= self._max_relative_error_of_mean
+                or self._compute_relative_error_of_mean() <= self._max_relative_error
             ):
                 self._finished = True
                 return

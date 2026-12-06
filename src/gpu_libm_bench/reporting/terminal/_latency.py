@@ -98,7 +98,7 @@ def _methodology(config: LatencyConfig) -> Text:
     if min_observations != max_observations:
         observations += f"–{max_observations}"
     confidence = format_number(100 * collection.confidence_level)
-    target_error = format_number(100 * collection.max_relative_error_of_mean)
+    target_error = format_number(100 * collection.max_relative_error)
 
     check = config.stationarity_check
     stationarity = "disabled"

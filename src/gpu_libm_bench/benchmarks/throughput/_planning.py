@@ -241,16 +241,16 @@ def plan_throughput_geometries(
     )
 
 
-def _validate_planning_inputs(
-    device_info: DeviceInfo,
-    kernels: Mapping[int, DeviceKernel],
+def validate_planning_parameters(
     *,
     unroll_factors: Sequence[int],
     block_sizes: Sequence[int],
     waves_per_grid: Sequence[int],
     min_batch_size: int,
     max_memory_ratio: float,
+    diagnostic_names: Mapping[str, str] | None = None,
 ) -> None:
+    names = {} if diagnostic_names is None else diagnostic_names
     for name, values in (
         ("unroll_factors", unroll_factors),
         ("block_sizes", block_sizes),
@@ -262,17 +262,14 @@ def _validate_planning_inputs(
             or len(set(values)) != len(values)
         ):
             raise ValueError(
-                f"{name} must contain one or more distinct positive integers "
-                f"(got {values!r})"
+                f"{names.get(name, name)} must contain one or more distinct positive "
+                f"integers (got {values!r})"
             )
-
-    missing = [factor for factor in unroll_factors if factor not in kernels]
-    if missing:
-        raise ValueError(f"missing throughput kernels for unroll factors: {missing}")
 
     if type(min_batch_size) is not int or min_batch_size <= 0:
         raise ValueError(
-            f"min_batch_size must be a positive integer (got {min_batch_size!r})"
+            f"{names.get('min_batch_size', 'min_batch_size')} must be a positive "
+            f"integer (got {min_batch_size!r})"
         )
     if (
         isinstance(max_memory_ratio, bool)
@@ -280,8 +277,37 @@ def _validate_planning_inputs(
         or not (0.0 < max_memory_ratio <= 1.0)
     ):
         raise ValueError(
-            f"max_memory_ratio must be in (0, 1] (got {max_memory_ratio!r})"
+            f"{names.get('max_memory_ratio', 'max_memory_ratio')} must be in (0, 1] "
+            f"(got {max_memory_ratio!r})"
         )
+
+
+def validate_kernel_availability(
+    kernels: Mapping[int, DeviceKernel], *, unroll_factors: Sequence[int]
+) -> None:
+    missing = [factor for factor in unroll_factors if factor not in kernels]
+    if missing:
+        raise ValueError(f"missing throughput kernels for unroll factors: {missing}")
+
+
+def _validate_planning_inputs(
+    device_info: DeviceInfo,
+    kernels: Mapping[int, DeviceKernel],
+    *,
+    unroll_factors: Sequence[int],
+    block_sizes: Sequence[int],
+    waves_per_grid: Sequence[int],
+    min_batch_size: int,
+    max_memory_ratio: float,
+) -> None:
+    validate_planning_parameters(
+        unroll_factors=unroll_factors,
+        block_sizes=block_sizes,
+        waves_per_grid=waves_per_grid,
+        min_batch_size=min_batch_size,
+        max_memory_ratio=max_memory_ratio,
+    )
+    validate_kernel_availability(kernels, unroll_factors=unroll_factors)
 
     if device_info.multiprocessor_count <= 0:
         raise ValueError("device_info.multiprocessor_count must be positive")

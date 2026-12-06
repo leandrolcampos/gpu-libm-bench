@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 from gpu_libm_bench import inputs
 from gpu_libm_bench.configs import CollectionConfig, StationarityCheckConfig
-from gpu_libm_bench.devices import DeviceKernel
+from gpu_libm_bench.devices import DeviceInfo, DeviceKernel
 
 from .._batch_stream import next_checked_batch
 from .._config_validation import (
@@ -30,7 +30,7 @@ from .._config_validation import (
     validate_stationarity_config,
 )
 from .._statistics import plan_doubling_stages, rotate_latin_square, spend_stage_alphas
-from ._analysis import compute_duration_relative_error
+from ._analysis import compute_relative_error_of_aggregate
 from ._calibration import ThroughputCalibration
 from ._runner import KernelRunner, check_deadline
 from ._stationarity import (
@@ -45,6 +45,7 @@ from ._stationarity import (
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ThroughputMeasurement:
     domain: str
+    device_info: DeviceInfo
     calibration: ThroughputCalibration
     durations_ms: tuple[float, ...]
     clock_hz_by_batch: tuple[float | None, ...]
@@ -101,7 +102,7 @@ class ThroughputCollector:
         self._variants = plan_stationarity_variants(
             calibration,
             enabled=stationarity_check.enabled,
-            launch_limits=runner.launch_limits,
+            launch_limits=runner.device_info.launch_limits,
             input_tuple_bytes=runner.input_tuple_bytes,
             checksum_bytes_per_thread=runner.checksum_bytes_per_thread,
             memory_limit_bytes=memory_limit_bytes,
@@ -132,7 +133,7 @@ class ThroughputCollector:
             self._extra_batches = stationarity_generator.batches(calibration.batch_size)
         self._batches = input_generator.batches(calibration.batch_size)
 
-        self._max_relative_error_of_mean = config.max_relative_error_of_mean
+        self._max_relative_error = config.max_relative_error
         self._relative_tolerance = stationarity_check.relative_tolerance
         self._stages = plan_doubling_stages(
             config.min_observations, config.max_observations
@@ -157,7 +158,7 @@ class ThroughputCollector:
     def is_finished(self) -> bool:
         return self._stationarity is not None
 
-    def measure_next_round(self, *, deadline: float) -> None:
+    def measure_next_round(self, *, deadline: float, warmup_launches: int = 0) -> None:
         if self._terminal_error is not None:
             raise RuntimeError("throughput collection failed") from self._terminal_error
         if self.is_finished:
@@ -169,7 +170,11 @@ class ThroughputCollector:
                 self._pending_round = self._next_round()
 
             try:
-                profiles = self._measure_round(self._pending_round, deadline=deadline)
+                profiles = self._measure_round(
+                    self._pending_round,
+                    deadline=deadline,
+                    warmup_launches=warmup_launches,
+                )
             except TimeoutError:
                 retryable_timeout = True
                 raise
@@ -190,6 +195,7 @@ class ThroughputCollector:
 
         return ThroughputMeasurement(
             domain=self._domain,
+            device_info=self._runner.device_info,
             calibration=self._calibration,
             durations_ms=tuple(self._durations_ms["ref"]),
             clock_hz_by_batch=tuple(self._clock_hz_by_batch),
@@ -215,7 +221,7 @@ class ThroughputCollector:
         return _PendingRound(batch=batch, extra_batch=extra_batch)
 
     def _measure_round(
-        self, pending: _PendingRound, *, deadline: float
+        self, pending: _PendingRound, *, deadline: float, warmup_launches: int
     ) -> dict[str, tuple[float, float | None]]:
         check_deadline(deadline, self._domain)
         if (
@@ -225,6 +231,16 @@ class ThroughputCollector:
             self._runner.load_inputs(pending.batch, extra_batch=pending.extra_batch)
             pending.loaded_inputs_token = self._runner.loaded_inputs_token
 
+        reference = self._variants[0]
+        self._runner.warmup(
+            self._kernel,
+            num_passes=reference.num_passes,
+            batch_size=reference.batch_size,
+            launch_config=reference.launch_config,
+            launches=warmup_launches,
+            domain=self._domain,
+            deadline=deadline,
+        )
         round_index = len(self._clock_hz_by_batch)
         profiles = {}
         for variant in rotate_latin_square(self._variants, round_index):
@@ -258,10 +274,10 @@ class ThroughputCollector:
         if stationarity is not None and (
             at_observation_limit
             or stationarity.status is ThroughputStationarityStatus.GAIN_DETECTED
-            or compute_duration_relative_error(
+            or compute_relative_error_of_aggregate(
                 durations_ms, alpha=self._alphas[self._stage_index]
             )
-            <= self._max_relative_error_of_mean
+            <= self._max_relative_error
         ):
             self._stationarity = stationarity
             return

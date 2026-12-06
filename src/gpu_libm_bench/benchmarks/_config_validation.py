@@ -46,8 +46,8 @@ def validate_collection_config(collection: CollectionConfig) -> None:
         collection.confidence_level, "metric.collection.confidence_level"
     )
     require_positive(
-        collection.max_relative_error_of_mean,
-        "metric.collection.max_relative_error_of_mean",
+        collection.max_relative_error,
+        "metric.collection.max_relative_error",
     )
 
 

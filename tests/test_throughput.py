@@ -28,14 +28,22 @@ from gpu_libm_bench.benchmarks import throughput
 from gpu_libm_bench.benchmarks._statistics import (
     RatioBounds,
     compute_paired_ratio_bounds,
+    compute_relative_error_of_mean,
 )
 from gpu_libm_bench.benchmarks.throughput._analysis import analyze
-from gpu_libm_bench.benchmarks.throughput._calibration import ThroughputCalibration
+from gpu_libm_bench.benchmarks.throughput._calibration import (
+    ThroughputCalibration,
+    _select_num_passes,
+    calibrate_workload,
+)
 from gpu_libm_bench.benchmarks.throughput._measurement import (
     ThroughputCollector,
     ThroughputMeasurement,
 )
-from gpu_libm_bench.benchmarks.throughput._planning import ThroughputLaunchPlan
+from gpu_libm_bench.benchmarks.throughput._planning import (
+    ThroughputLaunchPlan,
+    plan_throughput_geometries,
+)
 from gpu_libm_bench.benchmarks.throughput._runner import NUM_PASSES_MAX, KernelRunner
 from gpu_libm_bench.benchmarks.throughput._stationarity import (
     ThroughputContrastResult,
@@ -46,10 +54,14 @@ from gpu_libm_bench.benchmarks.throughput._stationarity import (
 )
 from gpu_libm_bench.configs import (
     CollectionConfig,
-    FunctionConfig,
     StationarityCheckConfig,
+    ThrottleConfig,
+    ThroughputBatchConfig,
+    ThroughputConfig,
+    ThroughputGeometryConfig,
+    ThroughputPassesConfig,
     ThroughputSearchConfig,
-    load_function_signature_config,
+    WarmupConfig,
 )
 from gpu_libm_bench.devices import (
     DeviceBuffer,
@@ -66,361 +78,8 @@ from gpu_libm_bench.devices import (
 from gpu_libm_bench.inputs import InputBatch, InputGenerator
 from gpu_libm_bench.kernels import (
     KernelArgument,
-    KernelKind,
-    KernelRequest,
     KernelSpec,
 )
-
-
-@pytest.fixture
-def throughput_device() -> tuple[Mock, DeviceKernel, KernelRequest]:
-    context = Mock(spec=DeviceContext)
-    context.device_info = DeviceInfo(
-        "cuda",
-        0,
-        "test device",
-        "sm_120",
-        1,
-        32,
-        2_000_000_000,
-        1 << 24,
-        0,
-        LaunchLimits((1024, 1, 1), (1024, 1, 1), 1024, 0),
-        TimerInfo("test timer", 64, 10**9),
-    )
-    native = Mock()
-    native.info = {
-        "max_threads_per_block": 256,
-        "registers_per_thread": 32,
-        "static_shared_memory_bytes": 0,
-        "local_memory_bytes_per_thread": 0,
-    }
-    native.max_active_blocks_per_multiprocessor.return_value = 1
-    function = FunctionConfig("expf", load_function_signature_config("expf"), {})
-    kernel = DeviceKernel(
-        native, KernelSpec.from_config(function, kind=KernelKind.THROUGHPUT)
-    )
-    return (
-        context,
-        kernel,
-        KernelRequest("llvm-libm", "expf", KernelKind.THROUGHPUT, unroll_factor=4),
-    )
-
-
-@pytest.fixture
-def search() -> ThroughputSearchConfig:
-    return ThroughputSearchConfig(
-        max_candidates=64,
-        batch_volume_to_l2_ratios=[0.75, 2.25],
-        fallback_batch_volumes_mib=[32, 64],
-        warps_per_block=[4, 8, 16, 32],
-        waves_per_grid=[1, 2],
-    )
-
-
-# Measurement and analysis
-
-
-@pytest.mark.parametrize("num_passes", (0, 2**32))
-def test_benchmark_rejects_num_passes_outside_positive_uint32_range(
-    throughput_device: tuple[Mock, DeviceKernel, KernelRequest], num_passes: int
-) -> None:
-    context, kernel, request = throughput_device
-    launch = throughput.try_plan_throughput_launch(
-        context.device_info,
-        kernel,
-        request,
-        batch_size=1024,
-        threads_per_block=256,
-        blocks_in_grid=1,
-    )
-    assert launch is not None
-    with pytest.raises(ValueError, match="num_passes must"):
-        throughput.ThroughputBenchmark(
-            context, kernel, launch, sample_size=2, num_passes=num_passes, warmup_runs=0
-        )
-
-
-def test_measure_retries_throttled_batches_and_analyze_uses_accepted_gpu_time(
-    throughput_device: tuple[Mock, DeviceKernel, KernelRequest],
-) -> None:
-    context, kernel, request = throughput_device
-    num_passes = 64
-    launch = throughput.try_plan_throughput_launch(
-        context.device_info,
-        kernel,
-        request,
-        batch_size=1024,
-        threads_per_block=256,
-        blocks_in_grid=1,
-    )
-    assert launch is not None
-    benchmark = throughput.ThroughputBenchmark(
-        context,
-        kernel,
-        launch,
-        sample_size=2,
-        num_passes=num_passes,
-        warmup_runs=1,
-        min_clock_ratio=0.75,
-    )
-    context.launch_and_profile.side_effect = [
-        KernelProfile(clock_frequency_hz=1e9, duration_ms=7.0),
-        KernelProfile(clock_frequency_hz=1.5e9, duration_ms=1.0),
-        KernelProfile(clock_frequency_hz=2e9, duration_ms=3.0),
-    ]
-    first = np.ones(1024, dtype=np.float32)
-    second = np.full(1024, 2, dtype=np.float32)
-    batches = [InputBatch("core", {"x": array}) for array in (first, second)]
-
-    measurement = benchmark.measure("core", batches)
-
-    context.launch.assert_called_once()
-    copies = [transfer.args[1] for transfer in context.copy_to_device.call_args_list]
-    assert [array[0] for array in copies] == [1, 1, 1, 2]
-    assert [attempt.discard_reason for attempt in measurement.attempts] == [
-        "clock below threshold",
-        None,
-        None,
-    ]
-    assert context.launch_and_profile.call_args.kwargs["metrics"] == {
-        KernelMetric.DURATION,
-        KernelMetric.CLOCK_FREQUENCY,
-    }
-    assert context.launch_and_profile.call_args.args[1:3] == (
-        np.uint32(num_passes),
-        np.uint32(0),
-    )
-
-    result = throughput.analyze(measurement)
-    assert result is not None
-    assert result.aggregate == pytest.approx(2048 * num_passes / (4 * 1e6))
-    assert result.min == pytest.approx(1024 * num_passes / (3 * 1e6))
-    assert result.max == pytest.approx(1024 * num_passes / 1e6)
-    assert result.stdev == pytest.approx((result.max - result.min) / np.sqrt(2))
-
-
-def test_measure_keeps_partial_sample_and_analyze_rejects_it_on_timeout(
-    throughput_device: tuple[Mock, DeviceKernel, KernelRequest],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    context, kernel, request = throughput_device
-    launch = throughput.try_plan_throughput_launch(
-        context.device_info,
-        kernel,
-        request,
-        batch_size=1024,
-        threads_per_block=256,
-        blocks_in_grid=1,
-    )
-    assert launch is not None
-    benchmark = throughput.ThroughputBenchmark(
-        context, kernel, launch, sample_size=3, timeout_s=1, warmup_runs=0
-    )
-    elapsed = 0.0
-    monkeypatch.setattr(throughput, "monotonic", lambda: elapsed)
-
-    def profile(*args, **kwargs) -> KernelProfile:
-        nonlocal elapsed
-        elapsed += 0.6
-        return KernelProfile(duration_ms=1)
-
-    context.launch_and_profile.side_effect = profile
-    batch = InputBatch("core", {"x": np.zeros(1024, dtype=np.float32)})
-    measurement = benchmark.measure("core", (batch, batch))
-
-    assert measurement.timed_out
-    assert measurement.num_observations == 1
-    assert measurement.attempts[-1].discard_reason == "timeout"
-    assert context.launch_and_profile.call_args.kwargs["metrics"] == {
-        KernelMetric.DURATION
-    }
-    assert throughput.analyze(measurement) is None
-
-
-# Launch geometry
-
-
-@pytest.mark.parametrize(
-    ("occupancy", "batch_size", "expected"),
-    [
-        ((2, 4), 2048, (256, 2)),
-        ((2, 4), 1023, (128, 1)),
-        ((2, 4), 511, None),
-        ((1, 3), 8192, (128, 3)),
-    ],
-)
-def test_launch_planner_prioritizes_residency_and_checks_batch_capacity(
-    throughput_device: tuple[Mock, DeviceKernel, KernelRequest],
-    search: ThroughputSearchConfig,
-    monkeypatch: pytest.MonkeyPatch,
-    occupancy: tuple[int, int],
-    batch_size: int,
-    expected: tuple[int, int] | None,
-) -> None:
-    context, kernel, request = throughput_device
-    monkeypatch.setattr(
-        kernel, "max_active_blocks_per_multiprocessor", Mock(side_effect=occupancy)
-    )
-
-    device_info = context.device_info
-    planner = throughput._LaunchPlanner(
-        device_info, kernel, request, warps_per_block=search.warps_per_block
-    )
-    budget = throughput._LaunchBufferBudget.from_device(kernel.spec, device_info)
-    launches, exclusions = planner.plan_launches(
-        (batch_size,), budget, waves_per_grid=search.waves_per_grid
-    )
-    if expected is None:
-        assert not launches
-        assert exclusions
-        assert all(
-            item.reason.endswith("too few input tuples for a full group per thread")
-            for item in exclusions
-        )
-    else:
-        block_size, grid_size = expected
-        assert launches[0].config == LaunchConfig(
-            grid_dim=(grid_size, 1, 1), block_dim=(block_size, 1, 1)
-        )
-
-
-def test_try_increase_throughput_batch_caps_growth_at_input_and_checksum_budget(
-    throughput_device: tuple[Mock, DeviceKernel, KernelRequest],
-    search: ThroughputSearchConfig,
-) -> None:
-    context, kernel, request = throughput_device
-    native = kernel._native
-    native.info["max_threads_per_block"] = 512
-    cache_bytes = 256 << 20
-    device_info = replace(
-        context.device_info,
-        l2_cache_size_bytes=cache_bytes,
-        total_memory_bytes=8 << 30,
-    )
-
-    plan = throughput.plan_throughput_search(
-        device_info, {request: kernel}, search=replace(search, max_candidates=80)
-    )
-
-    largest = max(plan.candidates, key=lambda launch: launch.batch_size)
-    larger_batch = throughput.try_increase_throughput_batch(
-        largest, device_info, kernel, batch_volume_growth_ratio=0.5
-    )
-    assert larger_batch is not None and larger_batch.batch_size > largest.batch_size
-    assert larger_batch.config == largest.config
-    assert (larger_batch.batch_size + larger_batch.num_threads) * 4 == 512 << 20
-
-
-# Search planning
-
-
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("max_candidates", 3),
-        ("batch_volume_to_l2_ratios", [float("inf")]),
-        ("fallback_batch_volumes_mib", [0]),
-        ("warps_per_block", [8, 8]),
-        ("waves_per_grid", []),
-    ],
-)
-def test_plan_throughput_search_rejects_invalid_parameters(
-    throughput_device: tuple[Mock, DeviceKernel, KernelRequest],
-    search: ThroughputSearchConfig,
-    field: str,
-    value: int | list[int] | list[float],
-) -> None:
-    context, kernel, request = throughput_device
-    with pytest.raises(ValueError, match=f"{field} must"):
-        throughput.plan_throughput_search(
-            context.device_info,
-            {request: kernel},
-            search=replace(search, **{field: value}),
-        )
-
-
-def test_plan_throughput_search_falls_back_to_largest_resident_block(
-    throughput_device: tuple[Mock, DeviceKernel, KernelRequest],
-    search: ThroughputSearchConfig,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    context, kernel, request = throughput_device
-    monkeypatch.setattr(
-        kernel,
-        "max_active_blocks_per_multiprocessor",
-        lambda *, threads_per_block: 2 if threads_per_block in (224, 192) else 0,
-    )
-
-    device_info = replace(context.device_info, total_memory_bytes=1 << 30)
-    plan = throughput.plan_throughput_search(
-        device_info, {request: kernel}, search=replace(search, max_candidates=4)
-    )
-
-    assert plan.candidates
-    assert {launch.config.block_dim[0] for launch in plan.candidates} == {224}
-
-
-def test_plan_throughput_search_interleaves_unroll_factors_within_budget(
-    throughput_device: tuple[Mock, DeviceKernel, KernelRequest],
-    search: ThroughputSearchConfig,
-) -> None:
-    context, kernel, request = throughput_device
-    device_info = replace(
-        context.device_info,
-        total_memory_bytes=1 << 30,
-        l2_cache_size_bytes=48 << 20,
-        launch_limits=replace(
-            context.device_info.launch_limits, max_grid_dim=(2, 1, 1)
-        ),
-    )
-    kernels = {
-        replace(request, unroll_factor=factor): kernel for factor in (8, 4, 2, 1)
-    }
-
-    plan = throughput.plan_throughput_search(
-        device_info, kernels, search=replace(search, max_candidates=24)
-    )
-    short = throughput.plan_throughput_search(
-        device_info,
-        dict(reversed(tuple(kernels.items()))),
-        search=replace(search, max_candidates=4),
-    )
-
-    assert len(plan.candidates) == 24
-    assert short.candidates == plan.candidates[:4]
-    assert [launch.request.unroll_factor for launch in short.candidates] == [1, 2, 4, 8]
-    assert {launch.batch_size for launch in plan.eligible} == {9 << 20, 15 << 20}
-    assert {
-        (launch.config.block_dim[0], launch.config.grid_dim[0])
-        for launch in plan.eligible
-    } == {(256, 1), (128, 1), (256, 2), (128, 2)}
-    assert len(plan.eligible) == len(set(plan.eligible))
-
-
-def test_plan_throughput_search_preserves_fallback_volume_order_without_l2_size(
-    throughput_device: tuple[Mock, DeviceKernel, KernelRequest],
-    search: ThroughputSearchConfig,
-) -> None:
-    context, kernel, request = throughput_device
-    device_info = replace(context.device_info, total_memory_bytes=12 << 30)
-    fallback_volumes_mib = [48, 16]
-
-    plan = throughput.plan_throughput_search(
-        device_info,
-        {request: kernel},
-        search=replace(
-            search, max_candidates=4, fallback_batch_volumes_mib=fallback_volumes_mib
-        ),
-    )
-
-    assert plan.batch_source == "fallback batch volumes (L2 cache size unavailable)"
-    assert [launch.batch_size for launch in plan.candidates] == [
-        volume * (1 << 20) // np.dtype(np.float32).itemsize
-        for volume in fallback_volumes_mib
-        for _ in range(2)
-    ]
-
 
 # ===----------------------------------------------------------------------=== #
 # KernelRunner
@@ -479,7 +138,7 @@ def _runner_device_info(
 def _fake_kernel(
     spec: KernelSpec,
     *,
-    symbol: str = "expfThroughput4",
+    symbol: str | None = "expfThroughput4",
     max_threads_per_block: int = 1024,
     resident_blocks_by_size: dict[int, int] | None = None,
 ) -> Mock:
@@ -1624,6 +1283,7 @@ def test_measurement_requires_contrasts_to_match_its_calibration() -> None:
     )
     measurement = ThroughputMeasurement(
         domain="core",
+        device_info=_runner_device_info(),
         calibration=calibration,
         durations_ms=(1.0, 1.0),
         clock_hz_by_batch=(None, None),
@@ -1677,7 +1337,7 @@ def test_collector_retries_whole_round_with_its_original_inputs(residency: str) 
             min_observations=2,
             max_observations=2,
             confidence_level=0.95,
-            max_relative_error_of_mean=0.01,
+            max_relative_error=0.01,
         ),
     )
 
@@ -1754,11 +1414,18 @@ def test_collector_retries_whole_round_with_its_original_inputs(residency: str) 
 
     result = analyze(measurement)
     assert result.aggregate == pytest.approx((2 * 4 * batch_size) / (3 * 1e6))
-    assert result.relative_error_of_mean > 1.0
+    duration_relative_error = compute_relative_error_of_mean(
+        sample_mean=1.5,
+        sample_stdev=np.sqrt(0.5),
+        num_observations=2,
+        alpha=measurement.stage_alpha,
+    )
+    assert result.standard_error_of_aggregate == pytest.approx(result.aggregate / 3)
     assert result.aggregate_lower_bound == pytest.approx(
-        result.aggregate / (1.0 + result.relative_error_of_mean)
+        result.aggregate / (1.0 + duration_relative_error)
     )
     assert result.aggregate_upper_bound == float("inf")
+    assert result.relative_error_of_aggregate == float("inf")
     assert result.mean_clock_hz == pytest.approx(5e9 / 3)
     assert result.min == 4 * batch_size / (2 * 1e6)
     assert result.max == 4 * batch_size / 1e6
@@ -1782,7 +1449,7 @@ def test_collector_stays_terminal_after_a_launch_error() -> None:
             min_observations=2,
             max_observations=2,
             confidence_level=0.95,
-            max_relative_error_of_mean=0.01,
+            max_relative_error=0.01,
         ),
     )
     launch_error = RuntimeError("kernel launch failed")
@@ -1821,7 +1488,7 @@ def test_collector_stops_for_gain_or_stationarity_with_precision(
         KernelRunner(context, spec),
         _fake_kernel(spec),
         calibration=calibration,
-        input_generator=_confirmation_generator(batch_size, 1.0, 1.12, 1.0, 1.12),
+        input_generator=_confirmation_generator(batch_size, 0.986, 1.014, 0.986, 1.014),
         stationarity_generator=_confirmation_generator(batch_size, 3.0, 4.0, 3.0, 4.0),
         memory_limit_bytes=1280,
         stationarity_check=StationarityCheckConfig(
@@ -1831,7 +1498,7 @@ def test_collector_stops_for_gain_or_stationarity_with_precision(
             min_observations=2,
             max_observations=8,
             confidence_level=0.90,
-            max_relative_error_of_mean=0.2,
+            max_relative_error=0.2,
         ),
     )
 
@@ -1844,7 +1511,23 @@ def test_collector_stops_for_gain_or_stationarity_with_precision(
         return KernelProfile(duration_ms=duration_ms)
 
     context.launch_and_profile.side_effect = profile
-    for _ in range(4):
+    for _ in range(2):
+        collector.measure_next_round(deadline=monotonic() + 10)
+
+    # At stage one, the duration interval meets 20% while the inverted CI does not.
+    duration_relative_error = compute_relative_error_of_mean(
+        sample_mean=1.0,
+        sample_stdev=0.014 * np.sqrt(2),
+        num_observations=2,
+        alpha=0.05,
+    )
+    assert (
+        duration_relative_error
+        < 0.2
+        < (duration_relative_error / (1.0 - duration_relative_error))
+    )
+    assert collector.is_finished is gain
+    for _ in range(2):
         collector.measure_next_round(deadline=monotonic() + 10)
 
     measurement = collector.build_measurement()
@@ -1855,10 +1538,9 @@ def test_collector_stops_for_gain_or_stationarity_with_precision(
     assert context.copy_to_device.call_count == expected_rounds
     assert context.launch_and_profile.call_count == 4 * expected_rounds
     result = analyze(measurement)
-    assert (result.relative_error_of_mean > 0.2) is gain
-    assert result.relative_error_of_mean < 1.0
-    assert result.aggregate_upper_bound == pytest.approx(
-        result.aggregate / (1.0 - result.relative_error_of_mean)
+    assert (result.relative_error_of_aggregate > 0.2) is gain
+    assert result.relative_error_of_aggregate == pytest.approx(
+        (result.aggregate_upper_bound - result.aggregate) / result.aggregate
     )
 
 
@@ -1885,7 +1567,7 @@ def test_collector_measures_precision_only_without_active_contrasts(
             min_observations=2,
             max_observations=4,
             confidence_level=0.95,
-            max_relative_error_of_mean=0.01,
+            max_relative_error=0.01,
         ),
     )
     context.launch_and_profile.side_effect = [
@@ -1912,6 +1594,9 @@ def test_collector_measures_precision_only_without_active_contrasts(
     assert (
         result.aggregate_lower_bound == result.aggregate_upper_bound == result.aggregate
     )
+    assert (
+        result.standard_error_of_aggregate == result.relative_error_of_aggregate == 0.0
+    )
     assert result.mean_clock_hz is None
 
 
@@ -1934,7 +1619,245 @@ def test_collector_rejects_reusing_the_reference_stream_for_doubled_groups() -> 
                 min_observations=2,
                 max_observations=2,
                 confidence_level=0.95,
-                max_relative_error_of_mean=0.01,
+                max_relative_error=0.01,
             ),
         )
     generator.batches.assert_not_called()
+
+
+# ===----------------------------------------------------------------------=== #
+# Workload calibration
+# ===----------------------------------------------------------------------=== #
+
+
+@pytest.fixture
+def throughput_config() -> ThroughputConfig:
+    return ThroughputConfig(
+        name="throughput",
+        unit="Gcall/s",
+        case_timeout_s=60.0,
+        batch=ThroughputBatchConfig(min_size=128, max_memory_ratio=0.05),
+        geometry=ThroughputGeometryConfig(
+            unroll_factors=[1], block_sizes=[32, 64, 96], waves_per_grid=[1]
+        ),
+        passes=ThroughputPassesConfig(
+            min_passes=1,
+            max_passes=256,
+            min_launch_duration_ms=1.0,
+            max_launch_duration_ms=10.0,
+            max_fixed_cost_ratio=0.01,
+        ),
+        search=ThroughputSearchConfig(
+            num_finalists=2,
+            screening_launches=3,
+            min_screening_duration_ms=0.35,
+            max_screening_duration_ms=2.0,
+        ),
+        collection=CollectionConfig(
+            min_observations=2,
+            max_observations=2,
+            confidence_level=0.95,
+            max_relative_error=0.01,
+        ),
+        stationarity_check=StationarityCheckConfig(
+            enabled=False, confidence_level=0.95, relative_tolerance=0.03
+        ),
+        warmup=WarmupConfig(initial_launches=1, between_kernel_launches=1),
+        throttle=ThrottleConfig(min_clock_ratio=0.0, initial_delay_s=0.0),
+    )
+
+
+@pytest.mark.parametrize(
+    ("symbols", "error"),
+    [
+        (
+            {1: "expfThroughput1"},
+            r"missing throughput kernels for unroll factors: \[4\]",
+        ),
+        ({1: None, 4: "expfThroughput4"}, r"kernel symbol None must match"),
+        (
+            {1: "expfThroughput2", 4: "expfThroughput4"},
+            r"must match <function>Throughput1",
+        ),
+        ({1: "expfThroughput1", 4: "sinfThroughput4"}, r"must name the same function"),
+    ],
+)
+def test_benchmark_rejects_invalid_kernel_mappings_before_querying_occupancy(
+    throughput_config: ThroughputConfig, symbols: dict[int, str | None], error: str
+) -> None:
+    config = replace(
+        throughput_config,
+        geometry=replace(throughput_config.geometry, unroll_factors=[1, 4]),
+    )
+    context = _fake_runner_context(_runner_device_info())
+    spec = _runner_spec()
+    kernels = {
+        factor: _fake_kernel(spec, symbol=symbol) for factor, symbol in symbols.items()
+    }
+    with pytest.raises(ValueError, match=error):
+        throughput.ThroughputBenchmark(context, kernels, config=config)
+    for kernel in kernels.values():
+        kernel.max_active_blocks_per_multiprocessor.assert_not_called()
+
+
+def test_calibration_skips_input_generation_and_launches_for_fixed_workload(
+    throughput_config: ThroughputConfig,
+) -> None:
+    config = replace(
+        throughput_config,
+        geometry=replace(throughput_config.geometry, block_sizes=[32]),
+        passes=replace(throughput_config.passes, min_passes=32, max_passes=32),
+    )
+    context = _fake_runner_context(_runner_device_info())
+    kernel = _fake_kernel(_runner_spec(), symbol="expfThroughput1")
+    benchmark = throughput.ThroughputBenchmark(context, {1: kernel}, config=config)
+    generator = Mock(spec=InputGenerator, domain="core")
+
+    calibration = benchmark.calibrate_workload(generator, deadline=monotonic() + 10)
+
+    assert benchmark.is_fixed_workload
+    assert calibration.launch_plan.block_size == 32
+    assert calibration.num_passes == 32
+    assert calibration.fixed_cost_ms is calibration.pass_step_ms is None
+    generator.batches.assert_not_called()
+    generator.batch.assert_not_called()
+    context.create_buffer.assert_not_called()
+    context.copy_to_device.assert_not_called()
+    context.launch.assert_not_called()
+    context.launch_and_profile.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("max_duration_ms", "min_duration_ms", "max_fixed_cost_ratio", "expected"),
+    [
+        (2.9, 2.0, 0.01, 2),  # Even the minimum pass count exceeds the ceiling.
+        (6.9, 2.0, 0.01, 5),  # The ceiling takes precedence over amortization.
+        (8.0, 5.0, None, 4),  # Round up to a power of two within the ceiling.
+        (8.0, 6.5, None, 6),  # Retain the integer minimum if that rounding exceeds it.
+        (14.0, 3.0, 0.2, 4),  # The fixed-cost term dominates the minimum duration.
+    ],
+)
+def test_calibration_pass_selection_precedence(
+    max_duration_ms: float,
+    min_duration_ms: float,
+    max_fixed_cost_ratio: float | None,
+    expected: int,
+) -> None:
+    assert (
+        _select_num_passes(
+            min_passes=2,
+            max_passes=32,
+            min_duration_ms=min_duration_ms,
+            max_duration_ms=max_duration_ms,
+            fixed_cost_ms=1.0,
+            pass_step_ms=1.0,
+            max_fixed_cost_ratio=max_fixed_cost_ratio,
+        )
+        == expected
+    )
+
+
+def test_calibration_screens_and_remeasures_finalists_by_median(
+    throughput_config: ThroughputConfig,
+) -> None:
+    config = throughput_config
+    context = _fake_runner_context(_runner_device_info(multiprocessor_count=1))
+    spec = _runner_spec()
+    kernel = _fake_kernel(
+        spec, symbol="expfThroughput1", resident_blocks_by_size={32: 1, 64: 1, 96: 1}
+    )
+    benchmark = throughput.ThroughputBenchmark(context, {1: kernel}, config=config)
+    generator = _confirmation_generator(1536, 1.0)
+    launches: list[tuple[int, int]] = []
+    pass_steps = {32: 0.01, 64: 0.04, 96: 0.1}
+
+    def profile(
+        kernel, num_passes, mask, size, checksums, device_input, *, config, metrics
+    ):
+        block_size = config.block_dim[0]
+        duration_ms = 0.05 + pass_steps[block_size] * int(num_passes)
+        if block_size == 32 and len(launches) % 3 == 0:
+            duration_ms += 100.0
+        launches.append((block_size, int(num_passes)))
+        return KernelProfile(duration_ms=duration_ms)
+
+    context.launch_and_profile.side_effect = profile
+
+    calibration = benchmark.calibrate_workload(generator, deadline=monotonic() + 10)
+
+    assert calibration.launch_plan.block_size == 32
+    assert calibration.num_passes == 256
+    assert calibration.fixed_cost_ms == pytest.approx(0.05)
+    assert calibration.pass_step_ms == pytest.approx(0.01)
+    context.copy_to_device.assert_called_once()
+    generator.batches.assert_called_once_with(1536, num_batches=1)
+    context.launch.assert_called_once()
+    assert context.launch.call_args.kwargs["config"].block_dim == (96, 1, 1)
+    assert launches[::3] == [
+        (96, 2),
+        (96, 16),
+        (96, 4),
+        (64, 8),
+        (32, 16),
+        (64, 2),
+        (64, 64),
+        (64, 128),
+        (32, 2),
+        (32, 64),
+        (32, 256),
+    ]
+
+
+def test_calibration_releases_loaded_inputs_on_timeout(
+    throughput_config: ThroughputConfig,
+) -> None:
+    context = _fake_runner_context(_runner_device_info(multiprocessor_count=1))
+    spec = _runner_spec()
+    kernel = _fake_kernel(spec, resident_blocks_by_size={32: 1})
+    runner = KernelRunner(context, spec)
+    plan = plan_throughput_geometries(
+        context.device_info,
+        {1: kernel},
+        unroll_factors=[1],
+        block_sizes=[32],
+        waves_per_grid=[1],
+        min_batch_size=128,
+        max_memory_ratio=0.05,
+    )
+    context.launch_and_profile.side_effect = throughput.ThroughputDeadlineExceeded(
+        "core", "during profiling"
+    )
+    with pytest.raises(throughput.ThroughputDeadlineExceeded, match="during profiling"):
+        calibrate_workload(
+            runner,
+            {1: kernel},
+            search_plan=plan,
+            input_generator=_confirmation_generator(plan.max_batch_size, 1.0),
+            deadline=monotonic() + 10,
+            config=throughput_config,
+        )
+    context.copy_to_device.assert_called_once()
+    assert runner.loaded_inputs_token is None
+
+
+def test_calibration_rejects_a_probe_with_nonpositive_pass_step(
+    throughput_config: ThroughputConfig,
+) -> None:
+    config = replace(
+        throughput_config,
+        geometry=replace(throughput_config.geometry, block_sizes=[32]),
+    )
+    context = _fake_runner_context(_runner_device_info(multiprocessor_count=1))
+    kernel = _fake_kernel(
+        _runner_spec(), symbol="expfThroughput1", resident_blocks_by_size={32: 1}
+    )
+    benchmark = throughput.ThroughputBenchmark(context, {1: kernel}, config=config)
+    generator = _confirmation_generator(512, 1.0)
+    context.launch_and_profile.return_value = KernelProfile(duration_ms=1.0)
+
+    with pytest.raises(
+        RuntimeError, match=r"domain 'core'.*invalid pass step of 0.0 ms.*P1=2, P2=16"
+    ):
+        benchmark.calibrate_workload(generator, deadline=monotonic() + 10)
+
+    assert context.launch_and_profile.call_count == 2 * config.search.screening_launches

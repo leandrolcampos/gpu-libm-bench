@@ -18,7 +18,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from math import inf
+from math import inf, sqrt
 from statistics import mean, stdev
 from typing import TYPE_CHECKING, ClassVar
 
@@ -36,7 +36,8 @@ class ThroughputResult:
     aggregate: float
     aggregate_lower_bound: float
     aggregate_upper_bound: float
-    relative_error_of_mean: float
+    standard_error_of_aggregate: float
+    relative_error_of_aggregate: float
     stdev: float
     min: float
     max: float
@@ -49,10 +50,20 @@ def analyze(measurement: "ThroughputMeasurement") -> ThroughputResult:
     durations_ms = measurement.durations_ms
     calibration = measurement.calibration
     calls = calibration.num_passes * calibration.batch_size
-    aggregate = calls / mean(durations_ms) / 1e6
+    mean_duration_ms = mean(durations_ms)
+    duration_stdev_ms = stdev(durations_ms)
+    num_observations = measurement.num_observations
+    aggregate = calls / mean_duration_ms / 1e6
     rates = tuple(calls / duration_ms / 1e6 for duration_ms in durations_ms)
-    relative_error = compute_duration_relative_error(
-        durations_ms, alpha=measurement.stage_alpha
+    relative_error_of_duration = compute_relative_error_of_mean(
+        sample_mean=mean_duration_ms,
+        sample_stdev=duration_stdev_ms,
+        num_observations=num_observations,
+        alpha=measurement.stage_alpha,
+    )
+    # The delta method estimates the standard error of the reciprocal.
+    standard_error = (
+        aggregate * (duration_stdev_ms / mean_duration_ms) / sqrt(num_observations)
     )
 
     mean_clock_hz = None
@@ -63,25 +74,34 @@ def analyze(measurement: "ThroughputMeasurement") -> ThroughputResult:
     return ThroughputResult(
         measurement=measurement,
         aggregate=aggregate,
-        aggregate_lower_bound=aggregate / (1.0 + relative_error),
-        aggregate_upper_bound=aggregate / (1.0 - relative_error)
-        if relative_error < 1.0
+        aggregate_lower_bound=aggregate / (1.0 + relative_error_of_duration),
+        aggregate_upper_bound=aggregate / (1.0 - relative_error_of_duration)
+        if relative_error_of_duration < 1.0
         else inf,
-        relative_error_of_mean=relative_error,
+        standard_error_of_aggregate=standard_error,
+        relative_error_of_aggregate=_invert_relative_error(relative_error_of_duration),
         stdev=stdev(rates),
         min=min(rates),
         max=max(rates),
-        num_observations=measurement.num_observations,
+        num_observations=num_observations,
         mean_clock_hz=mean_clock_hz,
     )
 
 
-def compute_duration_relative_error(
+def compute_relative_error_of_aggregate(
     durations_ms: Sequence[float], *, alpha: float
 ) -> float:
-    return compute_relative_error_of_mean(
+    relative_error_of_duration = compute_relative_error_of_mean(
         sample_mean=mean(durations_ms),
         sample_stdev=stdev(durations_ms),
         num_observations=len(durations_ms),
         alpha=alpha,
     )
+    return _invert_relative_error(relative_error_of_duration)
+
+
+def _invert_relative_error(relative_error_of_duration: float) -> float:
+    # The upper endpoint is farther from the estimate in the inverted interval.
+    if relative_error_of_duration >= 1.0:
+        return inf
+    return relative_error_of_duration / (1.0 - relative_error_of_duration)

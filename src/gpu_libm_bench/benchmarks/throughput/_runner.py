@@ -27,10 +27,10 @@ from gpu_libm_bench import inputs
 from gpu_libm_bench.devices import (
     DeviceBuffer,
     DeviceContext,
+    DeviceInfo,
     DeviceKernel,
     KernelMetric,
     LaunchConfig,
-    LaunchLimits,
 )
 from gpu_libm_bench.kernels import KernelArgument, KernelSpec
 from gpu_libm_bench.types import Scalar
@@ -78,8 +78,8 @@ class KernelRunner:
         self._loaded_inputs_token: object | None = None
 
     @property
-    def launch_limits(self) -> LaunchLimits:
-        return self._context.device_info.launch_limits
+    def device_info(self) -> DeviceInfo:
+        return self._context.device_info
 
     @property
     def input_tuple_bytes(self) -> int:
@@ -115,7 +115,7 @@ class KernelRunner:
         if not isinstance(launch_config, LaunchConfig):
             raise TypeError("launch_config must be a LaunchConfig")
 
-        limits = self.launch_limits
+        limits = self.device_info.launch_limits
         for axis, (size, limit) in enumerate(
             zip(launch_config.grid_dim, limits.max_grid_dim, strict=True)
         ):
@@ -165,8 +165,6 @@ class KernelRunner:
         return total_size
 
     def release_buffers(self) -> None:
-        # Drop search-phase buffers before confirmation so a large search grid
-        # cannot combine with doubled confirmation inputs to exceed the budget.
         self._input_buffers = None
         self._input_capacity = 0
         self._checksum_buffer = None

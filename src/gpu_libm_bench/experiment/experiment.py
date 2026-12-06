@@ -191,6 +191,7 @@ class Experiment:
                         image_build_infos,
                         self._input_generators,
                         metric,
+                        ordering_rng=self.ordering_rng,
                     )
                 case _:
                     raise ValueError(f"unsupported experiment metric: {metric.name!r}")
