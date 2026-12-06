@@ -42,6 +42,7 @@ from gpu_libm_bench.benchmarks.throughput._measurement import (
 )
 from gpu_libm_bench.benchmarks.throughput._planning import (
     ThroughputLaunchPlan,
+    ThroughputSearchPlan,
     plan_throughput_geometries,
 )
 from gpu_libm_bench.benchmarks.throughput._runner import NUM_PASSES_MAX, KernelRunner
@@ -1811,9 +1812,10 @@ def test_calibration_screens_and_remeasures_finalists_by_median(
     ):
         block_size = config.block_dim[0]
         duration_ms = 0.05 + pass_steps[block_size] * int(num_passes)
-        if block_size == 32 and len(launches) % 3 == 0:
+        launch = (block_size, int(num_passes))
+        if block_size == 32 and launches.count(launch) % 3 == 0:
             duration_ms += 100.0
-        launches.append((block_size, int(num_passes)))
+        launches.append(launch)
         return KernelProfile(duration_ms=duration_ms)
 
     context.launch_and_profile.side_effect = profile
@@ -1828,7 +1830,7 @@ def test_calibration_screens_and_remeasures_finalists_by_median(
     generator.batches.assert_called_once_with(1536, num_batches=1)
     context.launch.assert_called_once()
     assert context.launch.call_args.kwargs["config"].block_dim == (96, 1, 1)
-    assert launches[::3] == [
+    contiguous_launches = [
         (96, 2),
         (96, 16),
         (96, 4),
@@ -1836,11 +1838,80 @@ def test_calibration_screens_and_remeasures_finalists_by_median(
         (32, 16),
         (64, 2),
         (64, 64),
-        (64, 128),
         (32, 2),
         (32, 64),
+    ]
+    assert launches[:-6] == [launch for launch in contiguous_launches for _ in range(3)]
+    assert launches[-6:] == [
+        (64, 128),
+        (32, 256),
+        (32, 256),
+        (64, 128),
+        (64, 128),
         (32, 256),
     ]
+
+
+@pytest.mark.parametrize(
+    ("smaller_rate", "smaller_unroll", "expected_block_size"),
+    [
+        (0.9975, 1, 32),
+        (0.995, 1, 32),
+        (0.9925, 1, 64),
+        (0.9975, 2, 32),  # Equal batch sizes favor the smaller checksum buffer.
+    ],
+)
+def test_calibration_prefers_smaller_finalist_within_rate_tolerance(
+    throughput_config: ThroughputConfig,
+    smaller_rate: float,
+    smaller_unroll: int,
+    expected_block_size: int,
+) -> None:
+    config = replace(
+        throughput_config,
+        passes=replace(throughput_config.passes, min_passes=32, max_passes=32),
+    )
+    context = _fake_runner_context(_runner_device_info(multiprocessor_count=1))
+    spec = _runner_spec()
+    runner = KernelRunner(context, spec)
+    larger = ThroughputLaunchPlan(
+        unroll_factor=1, block_size=64, grid_size=1, num_groups_per_thread=16
+    )
+    smaller = ThroughputLaunchPlan(
+        unroll_factor=smaller_unroll,
+        block_size=32,
+        grid_size=1,
+        num_groups_per_thread=16,
+    )
+    plan = ThroughputSearchPlan(
+        candidates=(larger, smaller),
+        probe_candidate=larger,
+        input_tuple_bytes=4,
+        checksum_bytes_per_thread=4,
+        memory_limit_bytes=1 << 20,
+    )
+    kernels = {
+        factor: _fake_kernel(spec, symbol=f"expfThroughput{factor}")
+        for factor in {1, smaller_unroll}
+    }
+
+    def profile(
+        kernel, num_passes, mask, size, checksums, device_input, *, config, metrics
+    ):
+        rate = smaller_rate if config.block_dim[0] == 32 else 1.0
+        return KernelProfile(duration_ms=int(num_passes) * int(size) / (rate * 1e6))
+
+    context.launch_and_profile.side_effect = profile
+    calibration = calibrate_workload(
+        runner,
+        kernels,
+        search_plan=plan,
+        input_generator=_confirmation_generator(plan.max_batch_size, 1.0),
+        deadline=monotonic() + 10,
+        config=config,
+    )
+
+    assert calibration.launch_plan.block_size == expected_block_size
 
 
 def test_calibration_releases_loaded_inputs_on_timeout(

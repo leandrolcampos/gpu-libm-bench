@@ -27,8 +27,11 @@ from gpu_libm_bench.inputs import InputGenerator
 
 from .._batch_stream import next_checked_batch
 from .._config_validation import require_positive
+from .._statistics import rotate_latin_square
 from ._planning import ThroughputLaunchPlan, ThroughputSearchPlan
 from ._runner import BATCH_SIZE_MAX, NUM_PASSES_MAX, KernelRunner, check_deadline
+
+_TIE_TOLERANCE = 0.005
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -124,35 +127,27 @@ def calibrate_workload(
             deadline=deadline,
             config=config,
         )
-        best: ThroughputCalibration | None = None
-        best_rate = 0.0
-        for candidate in finalists:
-            kernel = kernels[candidate.unroll_factor]
-            calibration = _calibrate_candidate(
+        calibrations = tuple(
+            _calibrate_candidate(
                 runner,
-                kernel,
+                kernels[candidate.unroll_factor],
                 candidate,
                 domain=domain,
                 deadline=deadline,
                 config=config,
             )
-            if len(finalists) == 1:
-                return calibration
-            duration_ms = _measure_median_duration(
-                runner,
-                kernel,
-                candidate,
-                num_passes=calibration.num_passes,
-                launches=config.search.screening_launches,
-                domain=domain,
-                deadline=deadline,
-            )
-            rate = calibration.num_passes * candidate.batch_size / duration_ms
-            if rate > best_rate:
-                best = calibration
-                best_rate = rate
-        assert best is not None
-        return best
+            for candidate in finalists
+        )
+        if len(calibrations) == 1:
+            return calibrations[0]
+        return _select_finalist(
+            runner,
+            kernels,
+            calibrations,
+            num_rounds=config.search.screening_launches,
+            domain=domain,
+            deadline=deadline,
+        )
     finally:
         # Search and confirmation can retain buffers sized for different geometries.
         runner.release_buffers()
@@ -215,7 +210,7 @@ def _screen_candidates(
     selected = set(
         sorted(rates, key=rates.__getitem__, reverse=True)[: search.num_finalists]
     )
-    # The final comparison also breaks ties by the original canonical order.
+    # Start the final comparison in canonical order.
     return tuple(candidate for candidate in candidates if candidate in selected)
 
 
@@ -258,6 +253,54 @@ def _calibrate_candidate(
         num_passes=num_passes,
         fixed_cost_ms=fixed_cost_ms,
         pass_step_ms=pass_step_ms,
+    )
+
+
+def _select_finalist(
+    runner: KernelRunner,
+    kernels: Mapping[int, DeviceKernel],
+    calibrations: tuple[ThroughputCalibration, ...],
+    *,
+    num_rounds: int,
+    domain: str,
+    deadline: float,
+) -> ThroughputCalibration:
+    durations: dict[ThroughputCalibration, list[float]] = {
+        calibration: [] for calibration in calibrations
+    }
+    for round_index in range(num_rounds):
+        for calibration in rotate_latin_square(calibrations, round_index):
+            launch_plan = calibration.launch_plan
+            duration_ms, _ = runner.measure_launch(
+                kernels[launch_plan.unroll_factor],
+                num_passes=calibration.num_passes,
+                batch_size=launch_plan.batch_size,
+                launch_config=launch_plan.launch_config,
+                domain=domain,
+                deadline=deadline,
+            )
+            durations[calibration].append(duration_ms)
+
+    rates = {
+        calibration: calibration.num_passes
+        * calibration.batch_size
+        / (median(durations_ms) * 1e6)
+        for calibration, durations_ms in durations.items()
+    }
+    minimum_tied_rate = (1.0 - _TIE_TOLERANCE) * max(rates.values())
+    return min(
+        (
+            calibration
+            for calibration, rate in rates.items()
+            if rate >= minimum_tied_rate
+        ),
+        key=lambda calibration: (
+            calibration.batch_size,
+            calibration.launch_plan.num_threads,
+            calibration.launch_plan.unroll_factor,
+            -calibration.launch_plan.block_size,
+            calibration.launch_plan.grid_size,
+        ),
     )
 
 
