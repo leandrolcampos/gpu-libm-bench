@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Calibrated reference workload for throughput confirmation."""
+"""Throughput workload calibration."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -22,7 +22,7 @@ from math import ceil, floor, isfinite
 from statistics import median
 
 from gpu_libm_bench.configs import ThroughputConfig, ThroughputPassesConfig
-from gpu_libm_bench.devices import DeviceKernel
+from gpu_libm_bench.gpu import DeviceKernel
 from gpu_libm_bench.inputs import InputGenerator
 
 from .._batch_stream import next_checked_batch
@@ -31,7 +31,9 @@ from .._statistics import rotate_latin_square
 from ._planning import ThroughputLaunchPlan, ThroughputSearchPlan
 from ._runner import BATCH_SIZE_MAX, NUM_PASSES_MAX, KernelRunner, check_deadline
 
-_TIE_TOLERANCE = 0.0075
+# ===----------------------------------------------------------------------=== #
+# Calibration model
+# ===----------------------------------------------------------------------=== #
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -73,6 +75,11 @@ def is_fixed_workload(
     search_plan: ThroughputSearchPlan, *, passes: ThroughputPassesConfig
 ) -> bool:
     return len(search_plan.candidates) == 1 and passes.min_passes == passes.max_passes
+
+
+# ===----------------------------------------------------------------------=== #
+# Workload calibration
+# ===----------------------------------------------------------------------=== #
 
 
 def calibrate_workload(
@@ -151,6 +158,11 @@ def calibrate_workload(
     finally:
         # Search and confirmation can retain buffers sized for different geometries.
         runner.release_buffers()
+
+
+# ===----------------------------------------------------------------------=== #
+# Geometry screening
+# ===----------------------------------------------------------------------=== #
 
 
 def _screen_candidates(
@@ -287,7 +299,8 @@ def _select_finalist(
         / (median(durations_ms) * 1e6)
         for calibration, durations_ms in durations.items()
     }
-    minimum_tied_rate = (1.0 - _TIE_TOLERANCE) * max(rates.values())
+    tie_tolerance = 0.0075
+    minimum_tied_rate = (1.0 - tie_tolerance) * max(rates.values())
     return min(
         (
             calibration
@@ -302,6 +315,11 @@ def _select_finalist(
             calibration.launch_plan.grid_size,
         ),
     )
+
+
+# ===----------------------------------------------------------------------=== #
+# Pass-count calibration
+# ===----------------------------------------------------------------------=== #
 
 
 def _measure_median_duration(

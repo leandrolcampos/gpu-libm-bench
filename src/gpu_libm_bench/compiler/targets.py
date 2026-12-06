@@ -18,9 +18,9 @@
 
 import re
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from gpu_libm_bench.backends import Backend
-from gpu_libm_bench.devices import DeviceInfo
 
 from ._commands import run_tool
 from .toolchains import (
@@ -30,10 +30,8 @@ from .toolchains import (
     validate_backend_sdk_compatibility,
 )
 
-_TARGET_TRIPLES = {
-    Backend.CUDA: "nvptx64-nvidia-cuda",
-    Backend.HIP: "amdgcn-amd-amdhsa",
-}
+if TYPE_CHECKING:
+    from gpu_libm_bench.gpu import DeviceInfo
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,12 +54,16 @@ def resolve_target(
     target_triple: str,
     architecture: str | None,
     llvm: LLVMToolchain,
-    device_info: DeviceInfo | None = None,
+    device_info: "DeviceInfo | None" = None,
     backend_sdk: BackendSDK | None = None,
 ) -> CompilationTarget:
     backend = Backend(backend)
 
-    if target_triple != _TARGET_TRIPLES[backend]:
+    target_triples = {
+        Backend.CUDA: "nvptx64-nvidia-cuda",
+        Backend.HIP: "amdgcn-amd-amdhsa",
+    }
+    if target_triple != target_triples[backend]:
         raise ValueError(
             f"target triple {target_triple!r} does not match backend {backend!r}"
         )

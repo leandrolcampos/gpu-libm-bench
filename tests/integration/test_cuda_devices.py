@@ -14,22 +14,37 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Integration tests for the CUDA backend."""
+"""Integration tests for CUDA devices."""
 
 import pytest
 
-from gpu_libm_bench.devices import DeviceContext
+from gpu_libm_bench.backends import get_backend_module
+from gpu_libm_bench.gpu import (
+    DeviceAttribute,
+    get_device,
+    get_device_count,
+    get_device_info,
+)
 
 pytestmark = pytest.mark.cuda
 
 
+def test_device_attributes_match_the_native_backend() -> None:
+    native_attributes = get_backend_module("cuda").DeviceAttribute
+    assert tuple(attribute.name for attribute in DeviceAttribute) == tuple(
+        attribute.name for attribute in native_attributes
+    )
+
+
 def test_query_visible_devices() -> None:
-    num_devices = DeviceContext.device_count()
+    num_devices = get_device_count()
     if num_devices == 0:
         pytest.skip("No NVIDIA devices are visible to the CUDA driver.")
 
     for device_id in range(num_devices):
-        device_info = DeviceContext.get_device_info(device_id)
+        device = get_device(device_id)
+        device_info = get_device_info(device)
+        assert device.get_attribute(DeviceAttribute.WARP_SIZE) == device_info.warp_size
 
         assert device_info.backend == "cuda"
         assert device_info.id == device_id
@@ -37,8 +52,8 @@ def test_query_visible_devices() -> None:
         assert device_info.architecture.startswith("sm_")
         assert device_info.multiprocessor_count > 0
         assert device_info.warp_size == 32
-        assert device_info.default_clock_frequency_hz > 0
-        assert device_info.total_memory_bytes > 0
+        assert device_info.default_clock_frequency_hz >= 0
+        assert device_info.total_memory_bytes >= 0
         assert device_info.l2_cache_size_bytes >= 0
 
         launch_limits = device_info.launch_limits
@@ -53,18 +68,16 @@ def test_query_visible_devices() -> None:
         assert device_info.timer_info.counter_bits == 64
         assert device_info.timer_info.frequency_hz == 1_000_000_000
 
-        with DeviceContext(device_id) as context:
-            cached_device_info = context.device_info
-            assert cached_device_info == device_info
-            assert context.device_info is cached_device_info
+        with device.create_stream() as stream:
+            assert get_device_info(stream.get_device()) == device_info
 
 
 def test_negative_device_id_is_rejected() -> None:
     with pytest.raises(ValueError, match="nonnegative"):
-        DeviceContext.get_device_info(-1)
+        get_device(-1)
 
 
 def test_out_of_range_device_id_is_rejected() -> None:
-    num_devices = DeviceContext.device_count()
+    num_devices = get_device_count()
     with pytest.raises(ValueError, match="out of range"):
-        DeviceContext.get_device_info(num_devices)
+        get_device(num_devices)

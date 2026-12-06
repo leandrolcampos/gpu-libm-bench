@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Tests for independent-call throughput measurement, analysis, and launch planning."""
+"""Tests for independent-call throughput benchmarks."""
 
 import weakref
 from dataclasses import replace
@@ -64,12 +64,13 @@ from gpu_libm_bench.configs import (
     ThroughputSearchConfig,
     WarmupConfig,
 )
-from gpu_libm_bench.devices import (
+from gpu_libm_bench.gpu import (
+    Device,
     DeviceBuffer,
-    DeviceContext,
     DeviceInfo,
     DeviceKernel,
-    KernelInfo,
+    DeviceStream,
+    KernelAttribute,
     KernelMetric,
     KernelProfile,
     LaunchConfig,
@@ -132,32 +133,31 @@ def _runner_device_info(
             max_threads_per_block=max_threads_per_block,
             max_shared_memory_bytes_per_block=48 * 1024,
         ),
-        timer_info=TimerInfo("%globaltimer", 64, 10**9),
+        timer_info=TimerInfo(
+            source="%globaltimer", counter_bits=64, frequency_hz=10**9
+        ),
     )
 
 
 def _fake_kernel(
     spec: KernelSpec,
     *,
-    symbol: str | None = "expfThroughput4",
+    symbol: str = "expfThroughput4",
     max_threads_per_block: int = 1024,
     resident_blocks_by_size: dict[int, int] | None = None,
 ) -> Mock:
     kernel = Mock(spec=DeviceKernel)
     kernel.spec = spec
     kernel.symbol = symbol
-    kernel.info = KernelInfo(
-        max_threads_per_block=max_threads_per_block,
-        registers_per_thread=32,
-        static_shared_memory_bytes=0,
-        local_memory_bytes_per_thread=0,
-    )
+    kernel.get_attribute.side_effect = {
+        KernelAttribute.MAX_THREADS_PER_BLOCK: max_threads_per_block
+    }.__getitem__
     if resident_blocks_by_size is None:
-        kernel.max_active_blocks_per_multiprocessor.side_effect = (
+        kernel.get_max_active_blocks_per_multiprocessor.side_effect = (
             lambda *, threads_per_block: 2
         )
     else:
-        kernel.max_active_blocks_per_multiprocessor.side_effect = (
+        kernel.get_max_active_blocks_per_multiprocessor.side_effect = (
             lambda *, threads_per_block: resident_blocks_by_size.get(
                 threads_per_block, 0
             )
@@ -169,27 +169,30 @@ def _make_buffer(size: int, dtype: str) -> Mock:
     resolved = np.dtype(dtype)
     buffer = Mock(spec=DeviceBuffer)
     buffer.dtype = resolved
-    buffer.size = size
+    buffer.num_elements = size
     buffer.num_bytes = size * resolved.itemsize
     return buffer
 
 
-def _fake_runner_context(device_info: DeviceInfo) -> Mock:
-    context = Mock(spec=DeviceContext)
-    context.device_info = device_info
-    context.create_buffer.side_effect = lambda size, *, dtype: _make_buffer(size, dtype)
-    context.copy_to_device.side_effect = lambda destination, source: None
-    return context
+def _fake_runner_stream(device_info: DeviceInfo) -> Mock:
+    stream = Mock(spec=DeviceStream)
+    stream.device_info = device_info
+    stream.get_device.return_value = Mock(spec=Device)
+    stream.get_device.return_value.create_buffer.side_effect = lambda size, *, dtype: (
+        _make_buffer(size, dtype)
+    )
+    stream.copy_to_device.side_effect = lambda destination, source: None
+    return stream
 
 
 class _TrackedBuffer:
     def __init__(self, size: int, *, dtype: np.dtype[np.generic]) -> None:
         self.dtype = dtype
-        self.size = size
+        self.num_elements = size
         self.num_bytes = size * dtype.itemsize
 
 
-class _BufferTrackingContext:
+class _BufferTrackingStream:
     def __init__(self, *, device_info: DeviceInfo) -> None:
         self.device_info = device_info
         self.num_allocations = 0
@@ -198,7 +201,10 @@ class _BufferTrackingContext:
         self.copied_inputs: list[np.ndarray] = []
         self.profiled_metrics: list[set[KernelMetric]] = []
 
-    def create_buffer(self, size: int, *, dtype: str) -> _TrackedBuffer:
+    def get_device(self) -> Mock:
+        return Mock(create_buffer=self._create_buffer)
+
+    def _create_buffer(self, size: int, *, dtype: str) -> _TrackedBuffer:
         buffer = _TrackedBuffer(size, dtype=np.dtype(dtype))
         self.num_allocations += 1
         self.live_bytes += buffer.num_bytes
@@ -206,7 +212,9 @@ class _BufferTrackingContext:
         weakref.finalize(buffer, self._release_bytes, buffer.num_bytes)
         return buffer
 
-    def copy_to_device(self, destination: _TrackedBuffer, source: np.ndarray) -> None:
+    def copy_to_device(
+        self, *, destination: _TrackedBuffer, source: np.ndarray
+    ) -> None:
         self.copied_inputs.append(source.copy())
 
     def launch_and_profile(
@@ -280,8 +288,8 @@ def test_runner_rejects_invalid_input_batches_before_copying(
             KernelArgument("y", "float32", True),
         ),
     )
-    context = _fake_runner_context(_runner_device_info())
-    runner = KernelRunner(context, spec)
+    stream = _fake_runner_stream(_runner_device_info())
+    runner = KernelRunner(spec, stream=stream, device_info=stream.device_info)
     arrays = {name: np.ones(size, dtype=dtype) for name, dtype in input_dtypes.items()}
     batch = InputBatch(domain="core", inputs=arrays)
     extra_batch = (
@@ -290,17 +298,17 @@ def test_runner_rejects_invalid_input_batches_before_copying(
 
     with pytest.raises(ValueError, match=match):
         runner.load_inputs(batch, extra_batch=extra_batch)
-    context.create_buffer.assert_not_called()
-    context.copy_to_device.assert_not_called()
+    stream.get_device.return_value.create_buffer.assert_not_called()
+    stream.copy_to_device.assert_not_called()
 
 
 def test_runner_warmup_skips_zero_launches_and_uses_loaded_inputs() -> None:
     from gpu_libm_bench.benchmarks.throughput._runner import KernelRunner
 
     spec = _runner_spec()
-    context = _fake_runner_context(_runner_device_info())
+    stream = _fake_runner_stream(_runner_device_info())
     kernel = _fake_kernel(spec)
-    runner = KernelRunner(context, spec)
+    runner = KernelRunner(spec, stream=stream, device_info=stream.device_info)
     launch_config = LaunchConfig(grid_dim=(2, 1, 1), block_dim=(32, 1, 1))
 
     runner.warmup(
@@ -312,8 +320,8 @@ def test_runner_warmup_skips_zero_launches_and_uses_loaded_inputs() -> None:
         domain="core",
         deadline=monotonic() - 1.0,
     )
-    context.create_buffer.assert_not_called()
-    context.launch.assert_not_called()
+    stream.get_device.return_value.create_buffer.assert_not_called()
+    stream.launch.assert_not_called()
 
     runner.load_inputs(
         InputBatch(domain="core", inputs={"x": np.ones(4, dtype=np.float32)})
@@ -328,12 +336,12 @@ def test_runner_warmup_skips_zero_launches_and_uses_loaded_inputs() -> None:
         deadline=monotonic() + 10.0,
     )
 
-    assert context.copy_to_device.call_count == 1
-    assert context.create_buffer.call_count == 2
-    assert context.launch.call_count == 2
-    context.launch_and_profile.assert_not_called()
-    input_buffer = context.copy_to_device.call_args.args[0]
-    for launch in context.launch.call_args_list:
+    assert stream.copy_to_device.call_count == 1
+    assert stream.get_device.return_value.create_buffer.call_count == 2
+    assert stream.launch.call_count == 2
+    stream.launch_and_profile.assert_not_called()
+    input_buffer = stream.copy_to_device.call_args.kwargs["destination"]
+    for launch in stream.launch.call_args_list:
         launched_kernel, num_passes, mask, batch_size, checksum_buffer, loaded_input = (
             launch.args
         )
@@ -342,7 +350,8 @@ def test_runner_warmup_skips_zero_launches_and_uses_loaded_inputs() -> None:
         assert type(mask) is np.uint32 and mask == 0
         assert type(batch_size) is np.uint64 and batch_size == 4
         assert (
-            checksum_buffer.dtype == np.dtype("uint32") and checksum_buffer.size == 64
+            checksum_buffer.dtype == np.dtype("uint32")
+            and checksum_buffer.num_elements == 64
         )
         assert loaded_input is input_buffer
         assert launch.kwargs == {"config": launch_config}
@@ -353,8 +362,8 @@ def test_runner_releases_old_buffers_before_growing_and_reuses_capacity() -> Non
 
     spec = _runner_spec()
     kernel = _fake_kernel(spec)
-    context = _BufferTrackingContext(device_info=_runner_device_info())
-    runner = KernelRunner(context, spec)  # type: ignore[arg-type]
+    stream = _BufferTrackingStream(device_info=_runner_device_info())
+    runner = KernelRunner(spec, stream=stream, device_info=stream.device_info)  # type: ignore[arg-type]
     primary = InputBatch(
         domain="core", inputs={"x": np.array([1.0, 2.0], dtype=np.float32)}
     )
@@ -375,14 +384,14 @@ def test_runner_releases_old_buffers_before_growing_and_reuses_capacity() -> Non
     )
     assert duration_ms == pytest.approx(2.5)
     assert clock_hz == pytest.approx(2_500_000_000.0)
-    assert context.live_bytes == 2 * 4 + 32 * 4
+    assert stream.live_bytes == 2 * 4 + 32 * 4
 
     runner.load_inputs(primary, extra_batch=extra)
     # Check the input peak before checksum growth can mask overlapping inputs.
-    assert context.peak_live_bytes == 4 * 4 + 32 * 4
-    assert context.live_bytes == 4 * 4 + 32 * 4
+    assert stream.peak_live_bytes == 4 * 4 + 32 * 4
+    assert stream.live_bytes == 4 * 4 + 32 * 4
     np.testing.assert_array_equal(
-        context.copied_inputs[-1], np.array([1.0, 2.0, 3.0, 4.0])
+        stream.copied_inputs[-1], np.array([1.0, 2.0, 3.0, 4.0])
     )
 
     runner.measure_launch(
@@ -402,18 +411,18 @@ def test_runner_releases_old_buffers_before_growing_and_reuses_capacity() -> Non
         deadline=monotonic() + 10.0,
     )
 
-    assert context.peak_live_bytes == 4 * 4 + 64 * 4
-    assert context.live_bytes == 4 * 4 + 64 * 4
-    assert len(context.copied_inputs) == 2
-    assert context.num_allocations == 4
-    assert context.profiled_metrics == [
+    assert stream.peak_live_bytes == 4 * 4 + 64 * 4
+    assert stream.live_bytes == 4 * 4 + 64 * 4
+    assert len(stream.copied_inputs) == 2
+    assert stream.num_allocations == 4
+    assert stream.profiled_metrics == [
         {KernelMetric.DURATION, KernelMetric.CLOCK_FREQUENCY},
         {KernelMetric.DURATION, KernelMetric.CLOCK_FREQUENCY},
         {KernelMetric.DURATION, KernelMetric.CLOCK_FREQUENCY},
     ]
 
     runner.release_buffers()
-    assert context.live_bytes == 0
+    assert stream.live_bytes == 0
     with pytest.raises(RuntimeError, match="must be loaded before launching"):
         runner.measure_launch(
             kernel,
@@ -453,8 +462,8 @@ def test_runner_release_buffers_keeps_phase_transition_within_memory_budget() ->
     assert larger_grid.num_threads > 2 * smaller_grid.num_threads
     assert smaller_grid.batch_size > larger_grid.batch_size
 
-    context = _BufferTrackingContext(device_info=device_info)
-    runner = KernelRunner(context, spec)  # type: ignore[arg-type]
+    stream = _BufferTrackingStream(device_info=device_info)
+    runner = KernelRunner(spec, stream=stream, device_info=stream.device_info)  # type: ignore[arg-type]
     search_batch = InputBatch(
         domain="core", inputs={"x": np.zeros(plan.max_batch_size, dtype=np.float32)}
     )
@@ -467,7 +476,7 @@ def test_runner_release_buffers_keeps_phase_transition_within_memory_budget() ->
         domain="core",
         deadline=monotonic() + 10.0,
     )
-    assert context.peak_live_bytes < plan.memory_limit_bytes
+    assert stream.peak_live_bytes < plan.memory_limit_bytes
 
     runner.release_buffers()
     ref_batch = InputBatch(
@@ -485,7 +494,7 @@ def test_runner_release_buffers_keeps_phase_transition_within_memory_budget() ->
         domain="core",
         deadline=monotonic() + 10.0,
     )
-    assert context.peak_live_bytes <= plan.memory_limit_bytes
+    assert stream.peak_live_bytes <= plan.memory_limit_bytes
 
 
 def test_runner_retries_throttled_and_missing_clock_without_recopying_inputs(
@@ -495,20 +504,21 @@ def test_runner_retries_throttled_and_missing_clock_without_recopying_inputs(
     from gpu_libm_bench.benchmarks.throughput import _runner
 
     spec = _runner_spec()
-    context = _fake_runner_context(_runner_device_info())
+    stream = _fake_runner_stream(_runner_device_info())
     kernel = _fake_kernel(spec)
     sleeps: list[float] = []
     monkeypatch.setattr(_runner, "sleep", sleeps.append)
 
-    context.launch_and_profile.side_effect = [
+    stream.launch_and_profile.side_effect = [
         KernelProfile(clock_frequency_hz=None, duration_ms=1.0),
         KernelProfile(clock_frequency_hz=1_000_000_000.0, duration_ms=1.2),
         KernelProfile(clock_frequency_hz=1_900_000_000.0, duration_ms=1.5),
     ]
 
     runner = _runner.KernelRunner(
-        context,
         spec,
+        stream=stream,
+        device_info=stream.device_info,
         throttle=ThrottlePolicy(min_clock_ratio=0.75, initial_delay_s=0.05),
     )
     runner.load_inputs(
@@ -526,8 +536,8 @@ def test_runner_retries_throttled_and_missing_clock_without_recopying_inputs(
 
     assert duration_ms == pytest.approx(1.5)
     assert clock_hz == pytest.approx(1_900_000_000.0)
-    assert context.copy_to_device.call_count == 1
-    assert context.launch_and_profile.call_count == 3
+    assert stream.copy_to_device.call_count == 1
+    assert stream.launch_and_profile.call_count == 3
     assert sleeps == [0.05, 0.05]
 
 
@@ -537,15 +547,15 @@ def test_runner_accepts_missing_clock_without_throttle_and_rejects_bad_duration(
     from gpu_libm_bench.benchmarks.throughput._runner import KernelRunner
 
     spec = _runner_spec()
-    context = _fake_runner_context(_runner_device_info())
+    stream = _fake_runner_stream(_runner_device_info())
     kernel = _fake_kernel(spec)
-    runner = KernelRunner(context, spec)
+    runner = KernelRunner(spec, stream=stream, device_info=stream.device_info)
     runner.load_inputs(
         InputBatch(domain="core", inputs={"x": np.ones(4, dtype=np.float32)})
     )
     launch_config = LaunchConfig(grid_dim=(1, 1, 1), block_dim=(32, 1, 1))
 
-    context.launch_and_profile.return_value = KernelProfile(
+    stream.launch_and_profile.return_value = KernelProfile(
         clock_frequency_hz=None, duration_ms=1.25
     )
     duration_ms, clock_hz = runner.measure_launch(
@@ -559,7 +569,7 @@ def test_runner_accepts_missing_clock_without_throttle_and_rejects_bad_duration(
     assert duration_ms == pytest.approx(1.25)
     assert clock_hz is None
 
-    context.launch_and_profile.return_value = KernelProfile(
+    stream.launch_and_profile.return_value = KernelProfile(
         clock_frequency_hz=2_000_000_000.0, duration_ms=0.0
     )
     with pytest.raises(RuntimeError, match="invalid GPU duration"):
@@ -580,18 +590,19 @@ def test_runner_timeout_includes_discard_summary_and_warmup_detail(
     from gpu_libm_bench.benchmarks.throughput import _runner
 
     spec = _runner_spec()
-    context = _fake_runner_context(_runner_device_info())
+    stream = _fake_runner_stream(_runner_device_info())
     kernel = _fake_kernel(spec)
     clock = iter([0.0, 0.0, 0.0, 1.0, 1.0])
     monkeypatch.setattr(_runner, "monotonic", lambda: next(clock))
     monkeypatch.setattr(_runner, "sleep", lambda _: None)
-    context.launch_and_profile.return_value = KernelProfile(
+    stream.launch_and_profile.return_value = KernelProfile(
         clock_frequency_hz=1_000_000_000.0, duration_ms=1.0
     )
 
     runner = _runner.KernelRunner(
-        context,
         spec,
+        stream=stream,
+        device_info=stream.device_info,
         throttle=ThrottlePolicy(min_clock_ratio=0.75, initial_delay_s=0.01),
     )
     batch = InputBatch(domain="core", inputs={"x": np.ones(4, dtype=np.float32)})
@@ -629,9 +640,9 @@ def test_runner_validates_launch_parameters_and_loaded_state() -> None:
     )
 
     spec = _runner_spec()
-    context = _fake_runner_context(_runner_device_info())
+    stream = _fake_runner_stream(_runner_device_info())
     kernel = _fake_kernel(spec)
-    runner = KernelRunner(context, spec)
+    runner = KernelRunner(spec, stream=stream, device_info=stream.device_info)
     launch_config = LaunchConfig(grid_dim=(1, 1, 1), block_dim=(32, 1, 1))
 
     with pytest.raises(ValueError, match="must be finite"):
@@ -670,9 +681,9 @@ def test_runner_rejects_launch_outside_loaded_batch(
     from gpu_libm_bench.benchmarks.throughput._runner import KernelRunner
 
     spec = _runner_spec()
-    context = _fake_runner_context(_runner_device_info())
+    stream = _fake_runner_stream(_runner_device_info())
     kernel = _fake_kernel(spec)
-    runner = KernelRunner(context, spec)
+    runner = KernelRunner(spec, stream=stream, device_info=stream.device_info)
     batch = InputBatch(domain="core", inputs={"x": np.ones(8, dtype=np.float32)})
     runner.load_inputs(batch)
     runner.load_inputs(batch[:4])
@@ -686,7 +697,7 @@ def test_runner_rejects_launch_outside_loaded_batch(
             domain=domain,
             deadline=monotonic() + 10.0,
         )
-    context.launch_and_profile.assert_not_called()
+    stream.launch_and_profile.assert_not_called()
 
 
 def test_runner_accepts_launch_at_device_limits() -> None:
@@ -697,8 +708,8 @@ def test_runner_accepts_launch_at_device_limits() -> None:
         max_block_dim=(64, 4, 4),
         max_threads_per_block=1024,
     )
-    context = _fake_runner_context(device_info)
-    runner = KernelRunner(context, _runner_spec())
+    stream = _fake_runner_stream(device_info)
+    runner = KernelRunner(_runner_spec(), stream=stream, device_info=stream.device_info)
     limits = device_info.launch_limits
 
     runner.validate_launch_parameters(
@@ -707,7 +718,7 @@ def test_runner_accepts_launch_at_device_limits() -> None:
         launch_config=LaunchConfig(
             grid_dim=limits.max_grid_dim,
             block_dim=limits.max_block_dim,
-            shared_memory_bytes=limits.max_shared_memory_bytes_per_block,
+            dynamic_shared_memory_bytes=limits.max_shared_memory_bytes_per_block,
         ),
     )
 
@@ -726,9 +737,9 @@ def test_runner_accepts_launch_at_device_limits() -> None:
             LaunchConfig(
                 grid_dim=(1, 1, 1),
                 block_dim=(32, 1, 1),
-                shared_memory_bytes=48 * 1024 + 1,
+                dynamic_shared_memory_bytes=48 * 1024 + 1,
             ),
-            "shared_memory_bytes",
+            "dynamic_shared_memory_bytes",
         ),
     ],
 )
@@ -743,13 +754,13 @@ def test_runner_rejects_launch_above_device_limits_before_allocating_checksums(
         max_block_dim=(64, 64, 4),
         max_threads_per_block=1024,
     )
-    context = _fake_runner_context(device_info)
+    stream = _fake_runner_stream(device_info)
     kernel = _fake_kernel(spec)
-    runner = KernelRunner(context, spec)
+    runner = KernelRunner(spec, stream=stream, device_info=stream.device_info)
     runner.load_inputs(
         InputBatch(domain="core", inputs={"x": np.ones(4, dtype=np.float32)})
     )
-    context.create_buffer.reset_mock()
+    stream.get_device.return_value.create_buffer.reset_mock()
 
     with pytest.raises(ValueError, match=match):
         runner.measure_launch(
@@ -760,8 +771,8 @@ def test_runner_rejects_launch_above_device_limits_before_allocating_checksums(
             domain="core",
             deadline=monotonic() + 10.0,
         )
-    context.create_buffer.assert_not_called()
-    context.launch_and_profile.assert_not_called()
+    stream.get_device.return_value.create_buffer.assert_not_called()
+    stream.launch_and_profile.assert_not_called()
 
 
 # ===----------------------------------------------------------------------=== #
@@ -840,13 +851,14 @@ def test_throughput_plans_and_loads_heterogeneous_inputs() -> None:
     values = np.arange(plan.max_batch_size, dtype=np.float64)
     exponents = np.arange(plan.max_batch_size, dtype=np.int32)
     batch = InputBatch(domain="core", inputs={"exponent": exponents, "x": values})
-    context = _fake_runner_context(device_info)
-    runner = KernelRunner(context, spec)
+    stream = _fake_runner_stream(device_info)
+    runner = KernelRunner(spec, stream=stream, device_info=stream.device_info)
 
     runner.load_inputs(batch)
-    x_copy, exponent_copy = context.copy_to_device.call_args_list
+    x_copy, exponent_copy = stream.copy_to_device.call_args_list
     for transfer, expected in ((x_copy, values), (exponent_copy, exponents)):
-        buffer, source = transfer.args
+        buffer = transfer.kwargs["destination"]
+        source = transfer.kwargs["source"]
         assert buffer.dtype == source.dtype == expected.dtype
         np.testing.assert_array_equal(source, expected)
 
@@ -1319,9 +1331,9 @@ def test_measurement_requires_contrasts_to_match_its_calibration() -> None:
 def test_collector_retries_whole_round_with_its_original_inputs(residency: str) -> None:
     calibration = _confirmation_workload()
     batch_size = calibration.batch_size
-    context = _fake_runner_context(_runner_device_info())
+    stream = _fake_runner_stream(_runner_device_info())
     spec = _runner_spec()
-    runner = KernelRunner(context, spec)
+    runner = KernelRunner(spec, stream=stream, device_info=stream.device_info)
     generator = _confirmation_generator(batch_size, 1.0, 2.0)
     stationarity_generator = _confirmation_generator(batch_size, 11.0, 12.0)
     collector = ThroughputCollector(
@@ -1363,8 +1375,8 @@ def test_collector_retries_whole_round_with_its_original_inputs(residency: str) 
         duration_ms = 30.0 if len(launches) == 1 else value * work_ratio
         return KernelProfile(duration_ms=duration_ms, clock_frequency_hz=value * 1e9)
 
-    context.copy_to_device.side_effect = copy_inputs
-    context.launch_and_profile.side_effect = profile
+    stream.copy_to_device.side_effect = copy_inputs
+    stream.launch_and_profile.side_effect = profile
 
     with pytest.raises(throughput.ThroughputDeadlineExceeded):
         collector.measure_next_round(deadline=monotonic() + 10)
@@ -1379,13 +1391,13 @@ def test_collector_retries_whole_round_with_its_original_inputs(residency: str) 
     elif residency == "released":
         runner.release_buffers()
 
-    copies_before_retry = context.copy_to_device.call_count
+    copies_before_retry = stream.copy_to_device.call_count
     collector.measure_next_round(deadline=monotonic() + 10)
-    assert context.copy_to_device.call_count - copies_before_retry == (
+    assert stream.copy_to_device.call_count - copies_before_retry == (
         residency != "retained"
     )
     collector.measure_next_round(deadline=monotonic() + 10)
-    assert context.copy_to_device.call_count - copies_before_retry == 1 + (
+    assert stream.copy_to_device.call_count - copies_before_retry == 1 + (
         residency != "retained"
     )
     generator.batches.assert_called_once_with(batch_size)
@@ -1435,10 +1447,10 @@ def test_collector_retries_whole_round_with_its_original_inputs(residency: str) 
 
 def test_collector_stays_terminal_after_a_launch_error() -> None:
     calibration = _confirmation_workload()
-    context = _fake_runner_context(_runner_device_info())
+    stream = _fake_runner_stream(_runner_device_info())
     spec = _runner_spec()
     collector = ThroughputCollector(
-        KernelRunner(context, spec),
+        KernelRunner(spec, stream=stream, device_info=stream.device_info),
         _fake_kernel(spec),
         calibration=calibration,
         input_generator=_confirmation_generator(calibration.batch_size, 1.0, 2.0),
@@ -1454,7 +1466,7 @@ def test_collector_stays_terminal_after_a_launch_error() -> None:
         ),
     )
     launch_error = RuntimeError("kernel launch failed")
-    context.launch_and_profile.side_effect = launch_error
+    stream.launch_and_profile.side_effect = launch_error
     deadline = monotonic() + 10
 
     with pytest.raises(RuntimeError, match="kernel launch failed") as failure:
@@ -1466,9 +1478,7 @@ def test_collector_stays_terminal_after_a_launch_error() -> None:
         collector.build_measurement()
     assert retry.value.__cause__ is result.value.__cause__ is launch_error
     assert not collector.is_finished
-    assert (
-        context.copy_to_device.call_count == context.launch_and_profile.call_count == 1
-    )
+    assert stream.copy_to_device.call_count == stream.launch_and_profile.call_count == 1
 
 
 @pytest.mark.parametrize(
@@ -1483,10 +1493,10 @@ def test_collector_stops_for_gain_or_stationarity_with_precision(
 ) -> None:
     calibration = _confirmation_workload()
     batch_size = calibration.batch_size
-    context = _fake_runner_context(_runner_device_info())
+    stream = _fake_runner_stream(_runner_device_info())
     spec = _runner_spec()
     collector = ThroughputCollector(
-        KernelRunner(context, spec),
+        KernelRunner(spec, stream=stream, device_info=stream.device_info),
         _fake_kernel(spec),
         calibration=calibration,
         input_generator=_confirmation_generator(batch_size, 0.986, 1.014, 0.986, 1.014),
@@ -1506,12 +1516,12 @@ def test_collector_stops_for_gain_or_stationarity_with_precision(
     def profile(
         kernel, num_passes, mask, size, checksums, device_input, *, config, metrics
     ):
-        duration_ms = float(context.copy_to_device.call_args.args[1][0])
+        duration_ms = float(stream.copy_to_device.call_args.kwargs["source"][0])
         if (num_passes == 8 and not gain) or size == 2 * batch_size:
             duration_ms *= 2
         return KernelProfile(duration_ms=duration_ms)
 
-    context.launch_and_profile.side_effect = profile
+    stream.launch_and_profile.side_effect = profile
     for _ in range(2):
         collector.measure_next_round(deadline=monotonic() + 10)
 
@@ -1536,8 +1546,8 @@ def test_collector_stops_for_gain_or_stationarity_with_precision(
     assert measurement.stationarity.status is status
     assert measurement.stationarity.num_rounds == expected_rounds
     assert measurement.num_observations == expected_rounds
-    assert context.copy_to_device.call_count == expected_rounds
-    assert context.launch_and_profile.call_count == 4 * expected_rounds
+    assert stream.copy_to_device.call_count == expected_rounds
+    assert stream.launch_and_profile.call_count == 4 * expected_rounds
     result = analyze(measurement)
     assert (result.relative_error_of_aggregate > 0.2) is gain
     assert result.relative_error_of_aggregate == pytest.approx(
@@ -1551,11 +1561,11 @@ def test_collector_measures_precision_only_without_active_contrasts(
 ) -> None:
     calibration = _confirmation_workload(num_passes=NUM_PASSES_MAX)
     batch_size = calibration.batch_size
-    context = _fake_runner_context(_runner_device_info(max_grid_dim=(1, 1, 1)))
+    stream = _fake_runner_stream(_runner_device_info(max_grid_dim=(1, 1, 1)))
     spec = _runner_spec()
     stationarity_generator = Mock(spec=InputGenerator)
     collector = ThroughputCollector(
-        KernelRunner(context, spec),
+        KernelRunner(spec, stream=stream, device_info=stream.device_info),
         _fake_kernel(spec),
         calibration=calibration,
         input_generator=_confirmation_generator(batch_size, 1.0, 2.0),
@@ -1571,7 +1581,7 @@ def test_collector_measures_precision_only_without_active_contrasts(
             max_relative_error=0.01,
         ),
     )
-    context.launch_and_profile.side_effect = [
+    stream.launch_and_profile.side_effect = [
         KernelProfile(duration_ms=1.0, clock_frequency_hz=2e9),
         KernelProfile(duration_ms=1.0),
     ]
@@ -1590,7 +1600,7 @@ def test_collector_measures_precision_only_without_active_contrasts(
     )
     assert measurement.stationarity.num_rounds == 0
     stationarity_generator.batches.assert_not_called()
-    assert context.launch_and_profile.call_count == measurement.num_observations == 2
+    assert stream.launch_and_profile.call_count == measurement.num_observations == 2
     result = analyze(measurement)
     assert (
         result.aggregate_lower_bound == result.aggregate_upper_bound == result.aggregate
@@ -1607,7 +1617,11 @@ def test_collector_rejects_reusing_the_reference_stream_for_doubled_groups() -> 
     spec = _runner_spec()
     with pytest.raises(ValueError, match="requires a separate stationarity stream"):
         ThroughputCollector(
-            KernelRunner(_fake_runner_context(_runner_device_info()), spec),
+            KernelRunner(
+                spec,
+                stream=_fake_runner_stream(_runner_device_info()),
+                device_info=_fake_runner_stream(_runner_device_info()).device_info,
+            ),
             _fake_kernel(spec),
             calibration=calibration,
             input_generator=generator,
@@ -1675,7 +1689,6 @@ def throughput_config() -> ThroughputConfig:
             {1: "expfThroughput1"},
             r"missing throughput kernels for unroll factors: \[4\]",
         ),
-        ({1: None, 4: "expfThroughput4"}, r"kernel symbol None must match"),
         (
             {1: "expfThroughput2", 4: "expfThroughput4"},
             r"must match <function>Throughput1",
@@ -1684,21 +1697,23 @@ def throughput_config() -> ThroughputConfig:
     ],
 )
 def test_benchmark_rejects_invalid_kernel_mappings_before_querying_occupancy(
-    throughput_config: ThroughputConfig, symbols: dict[int, str | None], error: str
+    throughput_config: ThroughputConfig, symbols: dict[int, str], error: str
 ) -> None:
     config = replace(
         throughput_config,
         geometry=replace(throughput_config.geometry, unroll_factors=[1, 4]),
     )
-    context = _fake_runner_context(_runner_device_info())
+    stream = _fake_runner_stream(_runner_device_info())
     spec = _runner_spec()
     kernels = {
         factor: _fake_kernel(spec, symbol=symbol) for factor, symbol in symbols.items()
     }
     with pytest.raises(ValueError, match=error):
-        throughput.ThroughputBenchmark(context, kernels, config=config)
+        throughput.ThroughputBenchmark(
+            kernels, stream=stream, device_info=stream.device_info, config=config
+        )
     for kernel in kernels.values():
-        kernel.max_active_blocks_per_multiprocessor.assert_not_called()
+        kernel.get_max_active_blocks_per_multiprocessor.assert_not_called()
 
 
 def test_calibration_skips_input_generation_and_launches_for_fixed_workload(
@@ -1709,9 +1724,11 @@ def test_calibration_skips_input_generation_and_launches_for_fixed_workload(
         geometry=replace(throughput_config.geometry, block_sizes=[32]),
         passes=replace(throughput_config.passes, min_passes=32, max_passes=32),
     )
-    context = _fake_runner_context(_runner_device_info())
+    stream = _fake_runner_stream(_runner_device_info())
     kernel = _fake_kernel(_runner_spec(), symbol="expfThroughput1")
-    benchmark = throughput.ThroughputBenchmark(context, {1: kernel}, config=config)
+    benchmark = throughput.ThroughputBenchmark(
+        {1: kernel}, stream=stream, device_info=stream.device_info, config=config
+    )
     generator = Mock(spec=InputGenerator, domain="core")
 
     calibration = benchmark.calibrate_workload(generator, deadline=monotonic() + 10)
@@ -1722,10 +1739,10 @@ def test_calibration_skips_input_generation_and_launches_for_fixed_workload(
     assert calibration.fixed_cost_ms is calibration.pass_step_ms is None
     generator.batches.assert_not_called()
     generator.batch.assert_not_called()
-    context.create_buffer.assert_not_called()
-    context.copy_to_device.assert_not_called()
-    context.launch.assert_not_called()
-    context.launch_and_profile.assert_not_called()
+    stream.get_device.return_value.create_buffer.assert_not_called()
+    stream.copy_to_device.assert_not_called()
+    stream.launch.assert_not_called()
+    stream.launch_and_profile.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -1743,9 +1760,11 @@ def test_benchmark_rejects_calibration_outside_its_workload(
         geometry=replace(throughput_config.geometry, block_sizes=[32]),
         passes=replace(throughput_config.passes, min_passes=32, max_passes=32),
     )
-    context = _fake_runner_context(_runner_device_info())
+    stream = _fake_runner_stream(_runner_device_info())
     kernel = _fake_kernel(_runner_spec(), symbol="expfThroughput1")
-    benchmark = throughput.ThroughputBenchmark(context, {1: kernel}, config=config)
+    benchmark = throughput.ThroughputBenchmark(
+        {1: kernel}, stream=stream, device_info=stream.device_info, config=config
+    )
     generator = Mock(spec=InputGenerator, domain="core")
     calibration = benchmark.calibrate_workload(generator, deadline=monotonic() + 10)
     incompatible = (
@@ -1760,7 +1779,7 @@ def test_benchmark_rejects_calibration_outside_its_workload(
         )
 
     generator.batches.assert_not_called()
-    context.create_buffer.assert_not_called()
+    stream.get_device.return_value.create_buffer.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -1797,12 +1816,14 @@ def test_calibration_screens_and_remeasures_finalists_by_median(
     throughput_config: ThroughputConfig,
 ) -> None:
     config = throughput_config
-    context = _fake_runner_context(_runner_device_info(multiprocessor_count=1))
+    stream = _fake_runner_stream(_runner_device_info(multiprocessor_count=1))
     spec = _runner_spec()
     kernel = _fake_kernel(
         spec, symbol="expfThroughput1", resident_blocks_by_size={32: 1, 64: 1, 96: 1}
     )
-    benchmark = throughput.ThroughputBenchmark(context, {1: kernel}, config=config)
+    benchmark = throughput.ThroughputBenchmark(
+        {1: kernel}, stream=stream, device_info=stream.device_info, config=config
+    )
     generator = _confirmation_generator(1536, 1.0)
     launches: list[tuple[int, int]] = []
     pass_steps = {32: 0.01, 64: 0.04, 96: 0.1}
@@ -1818,7 +1839,7 @@ def test_calibration_screens_and_remeasures_finalists_by_median(
         launches.append(launch)
         return KernelProfile(duration_ms=duration_ms)
 
-    context.launch_and_profile.side_effect = profile
+    stream.launch_and_profile.side_effect = profile
 
     calibration = benchmark.calibrate_workload(generator, deadline=monotonic() + 10)
 
@@ -1826,10 +1847,10 @@ def test_calibration_screens_and_remeasures_finalists_by_median(
     assert calibration.num_passes == 256
     assert calibration.fixed_cost_ms == pytest.approx(0.05)
     assert calibration.pass_step_ms == pytest.approx(0.01)
-    context.copy_to_device.assert_called_once()
+    stream.copy_to_device.assert_called_once()
     generator.batches.assert_called_once_with(1536, num_batches=1)
-    context.launch.assert_called_once()
-    assert context.launch.call_args.kwargs["config"].block_dim == (96, 1, 1)
+    stream.launch.assert_called_once()
+    assert stream.launch.call_args.kwargs["config"].block_dim == (96, 1, 1)
     contiguous_launches = [
         (96, 2),
         (96, 16),
@@ -1870,9 +1891,9 @@ def test_calibration_prefers_smaller_finalist_within_rate_tolerance(
         throughput_config,
         passes=replace(throughput_config.passes, min_passes=32, max_passes=32),
     )
-    context = _fake_runner_context(_runner_device_info(multiprocessor_count=1))
+    stream = _fake_runner_stream(_runner_device_info(multiprocessor_count=1))
     spec = _runner_spec()
-    runner = KernelRunner(context, spec)
+    runner = KernelRunner(spec, stream=stream, device_info=stream.device_info)
     larger = ThroughputLaunchPlan(
         unroll_factor=1, block_size=64, grid_size=1, num_groups_per_thread=16
     )
@@ -1900,7 +1921,7 @@ def test_calibration_prefers_smaller_finalist_within_rate_tolerance(
         rate = smaller_rate if config.block_dim[0] == 32 else 1.0
         return KernelProfile(duration_ms=int(num_passes) * int(size) / (rate * 1e6))
 
-    context.launch_and_profile.side_effect = profile
+    stream.launch_and_profile.side_effect = profile
     calibration = calibrate_workload(
         runner,
         kernels,
@@ -1916,12 +1937,12 @@ def test_calibration_prefers_smaller_finalist_within_rate_tolerance(
 def test_calibration_releases_loaded_inputs_on_timeout(
     throughput_config: ThroughputConfig,
 ) -> None:
-    context = _fake_runner_context(_runner_device_info(multiprocessor_count=1))
+    stream = _fake_runner_stream(_runner_device_info(multiprocessor_count=1))
     spec = _runner_spec()
     kernel = _fake_kernel(spec, resident_blocks_by_size={32: 1})
-    runner = KernelRunner(context, spec)
+    runner = KernelRunner(spec, stream=stream, device_info=stream.device_info)
     plan = plan_throughput_geometries(
-        context.device_info,
+        stream.device_info,
         {1: kernel},
         unroll_factors=[1],
         block_sizes=[32],
@@ -1929,7 +1950,7 @@ def test_calibration_releases_loaded_inputs_on_timeout(
         min_batch_size=128,
         max_memory_ratio=0.05,
     )
-    context.launch_and_profile.side_effect = throughput.ThroughputDeadlineExceeded(
+    stream.launch_and_profile.side_effect = throughput.ThroughputDeadlineExceeded(
         "core", "during profiling"
     )
     with pytest.raises(throughput.ThroughputDeadlineExceeded, match="during profiling"):
@@ -1941,7 +1962,7 @@ def test_calibration_releases_loaded_inputs_on_timeout(
             deadline=monotonic() + 10,
             config=throughput_config,
         )
-    context.copy_to_device.assert_called_once()
+    stream.copy_to_device.assert_called_once()
     assert runner.loaded_inputs_token is None
 
 
@@ -1952,17 +1973,19 @@ def test_calibration_rejects_a_probe_with_nonpositive_pass_step(
         throughput_config,
         geometry=replace(throughput_config.geometry, block_sizes=[32]),
     )
-    context = _fake_runner_context(_runner_device_info(multiprocessor_count=1))
+    stream = _fake_runner_stream(_runner_device_info(multiprocessor_count=1))
     kernel = _fake_kernel(
         _runner_spec(), symbol="expfThroughput1", resident_blocks_by_size={32: 1}
     )
-    benchmark = throughput.ThroughputBenchmark(context, {1: kernel}, config=config)
+    benchmark = throughput.ThroughputBenchmark(
+        {1: kernel}, stream=stream, device_info=stream.device_info, config=config
+    )
     generator = _confirmation_generator(512, 1.0)
-    context.launch_and_profile.return_value = KernelProfile(duration_ms=1.0)
+    stream.launch_and_profile.return_value = KernelProfile(duration_ms=1.0)
 
     with pytest.raises(
         RuntimeError, match=r"domain 'core'.*invalid pass step of 0.0 ms.*P1=2, P2=16"
     ):
         benchmark.calibrate_workload(generator, deadline=monotonic() + 10)
 
-    assert context.launch_and_profile.call_count == 2 * config.search.screening_launches
+    assert stream.launch_and_profile.call_count == 2 * config.search.screening_launches

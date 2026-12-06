@@ -14,12 +14,12 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Implements CUDA device memory allocation and release.
+// Implements CUDA device buffers.
 //
 //===----------------------------------------------------------------------===//
 
 #include "Memory.hpp"
-#include "Utils.hpp"
+#include "Driver.hpp"
 
 namespace gpu_libm_bench::cuda {
 

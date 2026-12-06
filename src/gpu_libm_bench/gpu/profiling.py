@@ -14,11 +14,28 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Kernel profiling metrics and results."""
+"""GPU timing and profiling types."""
 
 from dataclasses import dataclass
 from enum import Enum, auto
 from math import isfinite
+
+import numpy as np
+from numpy.typing import NDArray
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TimerInfo:
+    source: str
+    counter_bits: int
+    frequency_hz: int
+
+    def __post_init__(self) -> None:
+        if self.frequency_hz <= 0:
+            raise ValueError("timer frequency must be positive")
+
+    def to_ns(self, ticks: NDArray[np.uint64]) -> NDArray[np.float64]:
+        return ticks.astype(np.float64) * (1_000_000_000 / self.frequency_hz)
 
 
 class KernelMetric(Enum):
@@ -26,7 +43,7 @@ class KernelMetric(Enum):
     DURATION = auto()
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class KernelProfile:
     clock_frequency_hz: float | None = None
     duration_ms: float | None = None

@@ -35,7 +35,7 @@ from gpu_libm_bench.benchmarks.latency import (
     analyze,
     estimate_dependency_cost,
 )
-from gpu_libm_bench.compiler.images import resolve_device_image
+from gpu_libm_bench.compiler.images import DeviceImage, resolve_device_image
 from gpu_libm_bench.compiler.targets import CompilationTarget
 from gpu_libm_bench.configs import (
     ArgumentConfig,
@@ -46,11 +46,12 @@ from gpu_libm_bench.configs import (
     register_config_schema,
     validate_experiment_config,
 )
-from gpu_libm_bench.devices import (
-    DeviceContext,
-    DeviceImage,
+from gpu_libm_bench.gpu import (
     DeviceModule,
+    DeviceStream,
     LaunchConfig,
+    get_device,
+    get_device_info,
 )
 from gpu_libm_bench.kernels import KernelArgument, KernelKind, KernelRequest, KernelSpec
 from gpu_libm_bench.types import Scalar
@@ -59,8 +60,8 @@ pytestmark = [pytest.mark.cuda, pytest.mark.execution]
 
 
 @pytest.fixture
-def context() -> Iterator[DeviceContext]:
-    with DeviceContext() as value:
+def stream() -> Iterator[DeviceStream]:
+    with get_device().create_stream() as value:
         yield value
 
 
@@ -87,9 +88,9 @@ def function(experiment_config: ExperimentConfig) -> FunctionConfig:
 
 
 @pytest.fixture
-def module(context: DeviceContext) -> DeviceModule:
-    device_info = context.device_info
-    target = CompilationTarget("cuda", "nvptx64-nvidia-cuda", device_info.architecture)
+def module(stream: DeviceStream) -> DeviceModule:
+    device = stream.get_device()
+    target = CompilationTarget("cuda", "nvptx64-nvidia-cuda", device.get_architecture())
 
     configured = os.environ.get("GPU_LIBM_BENCH_DEVICE_IMAGE")
     image = resolve_device_image(
@@ -98,13 +99,13 @@ def module(context: DeviceContext) -> DeviceModule:
         image_path=Path(configured) if configured is not None else None,
     )
 
-    return context.load_module(image)
+    return device.load_module(image)
 
 
 @pytest.fixture
-def latency_module(context: DeviceContext, cuda_probe_directory) -> DeviceModule:
-    device_info = context.device_info
-    target = CompilationTarget("cuda", "nvptx64-nvidia-cuda", device_info.architecture)
+def latency_module(stream: DeviceStream, cuda_probe_directory) -> DeviceModule:
+    device = stream.get_device()
+    target = CompilationTarget("cuda", "nvptx64-nvidia-cuda", device.get_architecture())
 
     configured = os.environ.get("GPU_LIBM_BENCH_LATENCY_IMAGE")
     if configured is not None:
@@ -112,7 +113,7 @@ def latency_module(context: DeviceContext, cuda_probe_directory) -> DeviceModule
     else:
         path = cuda_probe_directory(target) / "latency.cubin"
 
-    return context.load_module(DeviceImage(path, target, "tests", (), None))
+    return device.load_module(DeviceImage(path, target, "tests", (), None))
 
 
 @pytest.fixture(scope="module")
@@ -124,10 +125,12 @@ def identity_spec() -> KernelSpec:
 
 
 def test_estimate_dependency_cost_from_identity_controls(
-    context: DeviceContext, module: DeviceModule, identity_spec: KernelSpec
+    stream: DeviceStream, module: DeviceModule, identity_spec: KernelSpec
 ) -> None:
+    device_info = get_device_info(stream.get_device())
     estimate = estimate_dependency_cost(
-        context,
+        stream=stream,
+        device_info=device_info,
         control_unroll16=module.get_kernel("idfLatency16", spec=identity_spec),
         control_unroll64=module.get_kernel("idfLatency64", spec=identity_spec),
     )
@@ -137,23 +140,24 @@ def test_estimate_dependency_cost_from_identity_controls(
 
 
 def test_production_latency_ticks_do_not_accumulate_across_passes(
-    context: DeviceContext, module: DeviceModule, identity_spec: KernelSpec
+    stream: DeviceStream, module: DeviceModule, identity_spec: KernelSpec
 ) -> None:
     kernel = module.get_kernel("idfLatency16", spec=identity_spec)
-    x = context.create_buffer(1, dtype=np.float32)
-    mask = context.create_buffer(1, dtype=np.uint32)
-    elapsed = context.create_buffer(1, dtype=np.uint64)
-    output = context.create_buffer(1, dtype=np.uint32)
+    device = stream.get_device()
+    x = device.create_buffer(1, dtype=np.float32)
+    mask = device.create_buffer(1, dtype=np.uint32)
+    elapsed = device.create_buffer(1, dtype=np.uint64)
+    output = device.create_buffer(1, dtype=np.uint32)
     host_ticks = np.empty(1, dtype=np.uint64)
     zero_ticks = np.zeros(1, dtype=np.uint64)
     launch = LaunchConfig(grid_dim=(1, 1, 1), block_dim=(1, 1, 1))
 
-    context.copy_to_device(x, np.array([1.25], dtype=np.float32))
-    context.copy_to_device(mask, np.zeros(1, dtype=np.uint32))
+    stream.copy_to_device(destination=x, source=np.array([1.25], dtype=np.float32))
+    stream.copy_to_device(destination=mask, source=np.zeros(1, dtype=np.uint32))
 
     def measure_ticks(num_passes: int) -> int:
-        context.copy_to_device(elapsed, zero_ticks)
-        context.launch(
+        stream.copy_to_device(destination=elapsed, source=zero_ticks)
+        stream.launch(
             kernel,
             np.uint32(num_passes),
             np.uint32(32768),
@@ -164,7 +168,7 @@ def test_production_latency_ticks_do_not_accumulate_across_passes(
             x,
             config=launch,
         )
-        context.copy_to_host(host_ticks, elapsed)
+        stream.copy_from_device(destination=host_ticks, source=elapsed)
         return int(host_ticks[0])
 
     for _ in range(2):
@@ -188,7 +192,7 @@ def test_production_latency_ticks_do_not_accumulate_across_passes(
 
 @pytest.mark.parametrize("chain_length", [64, 512])
 def test_latency_benchmark_preserves_evaluation_results(
-    context: DeviceContext,
+    stream: DeviceStream,
     module: DeviceModule,
     experiment_config: ExperimentConfig,
     chain_length: int,
@@ -198,23 +202,24 @@ def test_latency_benchmark_preserves_evaluation_results(
     source = np.array([-110, -80, -1, 0, 1, 80, 100], dtype=np.float32)
     expected = np.empty_like(source)
 
-    reference_input = context.create_buffer(source.size, dtype=np.float32)
-    reference_output = context.create_buffer(source.size, dtype=np.float32)
+    device = stream.get_device()
+    reference_input = device.create_buffer(source.size, dtype=np.float32)
+    reference_output = device.create_buffer(source.size, dtype=np.float32)
 
-    context.copy_to_device(reference_input, source)
+    stream.copy_to_device(destination=reference_input, source=source)
 
     evaluation_kernel = module.get_kernel(
         KernelRequest("llvm-libm", function.name, KernelKind.EVALUATION).symbol,
         spec=KernelSpec.from_config(function, kind=KernelKind.EVALUATION),
     )
-    context.launch(
+    stream.launch(
         evaluation_kernel,
         np.uint64(source.size),
         reference_output,
         reference_input,
         config=LaunchConfig(block_dim=(32, 1, 1)),
     )
-    context.copy_to_host(expected, reference_output)
+    stream.copy_from_device(destination=expected, source=reference_output)
 
     metric = experiment_config.metric
     assert isinstance(metric, LatencyConfig)
@@ -240,7 +245,10 @@ def test_latency_benchmark_preserves_evaluation_results(
         KernelRequest("llvm-libm", function.name, kind, unroll_factor=1).symbol,
         spec=KernelSpec.from_config(function, kind=kind),
     )
-    benchmark = LatencyBenchmark(context, {1: kernel}, config=metric)
+    device_info = get_device_info(device)
+    benchmark = LatencyBenchmark(
+        {1: kernel}, stream=stream, device_info=device_info, config=metric
+    )
     batch = inputs.InputBatch("core", {"x": source})
     generator = Mock(spec=inputs.InputGenerator, domain=batch.domain)
     generator.batches.side_effect = lambda size: repeat(
@@ -249,20 +257,20 @@ def test_latency_benchmark_preserves_evaluation_results(
     deadline = monotonic() + metric.case_timeout_s
     calibration = benchmark.calibrate_workload(
         batch,
-        timer_quantum_ns=1e9 / context.device_info.timer_info.frequency_hz,
+        timer_quantum_ns=1e9 / device_info.timer_info.frequency_hz,
         deadline=deadline,
     )
     collector = benchmark.create_collector(calibration, generator)
     observed = np.empty(source.size, dtype=np.uint32)
-    launch_and_profile = context.launch_and_profile
+    launch_and_profile = stream.launch_and_profile
 
     def record_result(kernel, *arguments, config, metrics):
         profile = launch_and_profile(kernel, *arguments, config=config, metrics=metrics)
-        context.copy_to_host(observed, arguments[5])
+        stream.copy_from_device(destination=observed, source=arguments[5])
         return profile
 
     with monkeypatch.context() as patch:
-        patch.setattr(context, "launch_and_profile", record_result)
+        patch.setattr(stream, "launch_and_profile", record_result)
         collector.measure_next_batch(deadline=deadline)
 
     np.testing.assert_array_equal(observed, expected.view(np.uint32))
@@ -276,7 +284,7 @@ def test_latency_benchmark_preserves_evaluation_results(
 
 @pytest.mark.parametrize("chain_length", [1, 7])
 def test_all_calls_preserve_input_bits_across_passes(
-    context: DeviceContext,
+    stream: DeviceStream,
     latency_module: DeviceModule,
     function: FunctionConfig,
     chain_length: int,
@@ -294,20 +302,21 @@ def test_all_calls_preserve_input_bits_across_passes(
     )
     kernel = latency_module.get_kernel("latencyProbe", spec=spec)
 
-    x = context.create_buffer(1, dtype=np.float32)
-    mask = context.create_buffer(1, dtype=np.uint32)
-    elapsed = context.create_buffer(1, dtype=np.uint64)
-    output = context.create_buffer(1, dtype=np.uint32)
+    device = stream.get_device()
+    x = device.create_buffer(1, dtype=np.float32)
+    mask = device.create_buffer(1, dtype=np.uint32)
+    elapsed = device.create_buffer(1, dtype=np.uint64)
+    output = device.create_buffer(1, dtype=np.uint32)
 
     num_expected_calls = chain_length * num_passes
-    observed = context.create_buffer(num_expected_calls + 1, dtype=np.uint64)
-    num_observed_calls_buffer = context.create_buffer(1, dtype=np.uint32)
+    observed = device.create_buffer(num_expected_calls + 1, dtype=np.uint64)
+    num_observed_calls_buffer = device.create_buffer(1, dtype=np.uint32)
 
     trace = np.empty(num_expected_calls + 1, dtype=np.uint64)
     num_observed_calls = np.empty(1, dtype=np.uint32)
     result = np.empty(1, dtype=np.uint32)
 
-    context.copy_to_device(mask, np.zeros(1, dtype=np.uint32))
+    stream.copy_to_device(destination=mask, source=np.zeros(1, dtype=np.uint32))
 
     # Include signed zeros, subnormals, infinities, and NaNs with payloads.
     for pattern in (
@@ -321,12 +330,13 @@ def test_all_calls_preserve_input_bits_across_passes(
         0x7F812345,
     ):
         source = np.array([pattern], dtype=np.uint32).view(np.float32)
-        context.copy_to_device(x, source)
-        context.copy_to_device(
-            observed, np.full(num_expected_calls + 1, 0xDEADBEEF, dtype=np.uint64)
+        stream.copy_to_device(destination=x, source=source)
+        stream.copy_to_device(
+            destination=observed,
+            source=np.full(num_expected_calls + 1, 0xDEADBEEF, dtype=np.uint64),
         )
 
-        context.launch(
+        stream.launch(
             kernel,
             np.uint32(num_passes),
             np.uint32(chain_length),
@@ -340,9 +350,11 @@ def test_all_calls_preserve_input_bits_across_passes(
             config=LaunchConfig(),
         )
 
-        context.copy_to_host(trace, observed)
-        context.copy_to_host(num_observed_calls, num_observed_calls_buffer)
-        context.copy_to_host(result, output)
+        stream.copy_from_device(destination=trace, source=observed)
+        stream.copy_from_device(
+            destination=num_observed_calls, source=num_observed_calls_buffer
+        )
+        stream.copy_from_device(destination=result, source=output)
 
         assert num_observed_calls[0] == num_expected_calls
         assert (trace[:num_expected_calls] == pattern).all()
@@ -378,7 +390,7 @@ def test_all_calls_preserve_input_bits_across_passes(
     ],
 )
 def test_latency_preserves_all_arguments_for_scalar_signatures(
-    context: DeviceContext,
+    stream: DeviceStream,
     latency_module: DeviceModule,
     symbol: str,
     signature: SignatureConfig,
@@ -389,20 +401,22 @@ def test_latency_preserves_all_arguments_for_scalar_signatures(
     sources = tuple(np.array([value]) for value in inputs)
     storage_dtype = np.dtype(f"uint{sources[0].dtype.itemsize * 8}")
 
-    buffers = tuple(context.create_buffer(1, dtype=source.dtype) for source in sources)
+    buffers = tuple(
+        stream.get_device().create_buffer(1, dtype=source.dtype) for source in sources
+    )
 
     for buffer, source in zip(buffers, sources, strict=True):
-        context.copy_to_device(buffer, source)
+        stream.copy_to_device(destination=buffer, source=source)
 
-    mask = context.create_buffer(1, dtype=storage_dtype)
-    elapsed = context.create_buffer(1, dtype=np.uint64)
-    output = context.create_buffer(1, dtype=storage_dtype)
+    mask = stream.get_device().create_buffer(1, dtype=storage_dtype)
+    elapsed = stream.get_device().create_buffer(1, dtype=np.uint64)
+    output = stream.get_device().create_buffer(1, dtype=storage_dtype)
     trace = np.full(num_expected_calls * len(inputs) + 1, 0xDEADBEEF, dtype=np.uint64)
-    observed = context.create_buffer(trace.size, dtype=trace.dtype)
-    num_observed_calls_buffer = context.create_buffer(1, dtype=np.uint32)
+    observed = stream.get_device().create_buffer(trace.size, dtype=trace.dtype)
+    num_observed_calls_buffer = stream.get_device().create_buffer(1, dtype=np.uint32)
 
-    context.copy_to_device(mask, np.zeros(1, dtype=storage_dtype))
-    context.copy_to_device(observed, trace)
+    stream.copy_to_device(destination=mask, source=np.zeros(1, dtype=storage_dtype))
+    stream.copy_to_device(destination=observed, source=trace)
 
     parameters = KernelSpec.from_config(
         FunctionConfig(symbol, signature, domains={}), kind=KernelKind.LATENCY
@@ -417,7 +431,7 @@ def test_latency_preserves_all_arguments_for_scalar_signatures(
     )
     kernel = latency_module.get_kernel(symbol, spec=spec)
 
-    context.launch(
+    stream.launch(
         kernel,
         np.uint32(num_passes),
         np.uint32(chain_length),
@@ -434,9 +448,11 @@ def test_latency_preserves_all_arguments_for_scalar_signatures(
     num_observed_calls = np.empty(1, dtype=np.uint32)
     result = np.empty(1, dtype=storage_dtype)
 
-    context.copy_to_host(trace, observed)
-    context.copy_to_host(num_observed_calls, num_observed_calls_buffer)
-    context.copy_to_host(result, output)
+    stream.copy_from_device(destination=trace, source=observed)
+    stream.copy_from_device(
+        destination=num_observed_calls, source=num_observed_calls_buffer
+    )
+    stream.copy_from_device(destination=result, source=output)
 
     expected_inputs = np.array(
         [source.view(f"uint{source.dtype.itemsize * 8}")[0] for source in sources],

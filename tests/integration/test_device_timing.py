@@ -23,12 +23,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from gpu_libm_bench.compiler.images import DeviceImage
 from gpu_libm_bench.compiler.targets import CompilationTarget
-from gpu_libm_bench.devices import (
-    DeviceContext,
-    DeviceImage,
+from gpu_libm_bench.gpu import (
     DeviceModule,
+    DeviceStream,
     LaunchConfig,
+    get_device,
 )
 from gpu_libm_bench.kernels import KernelArgument, KernelSpec
 
@@ -36,16 +37,16 @@ pytestmark = [pytest.mark.cuda, pytest.mark.execution]
 
 
 @pytest.fixture
-def context() -> Iterator[DeviceContext]:
-    with DeviceContext() as value:
+def stream() -> Iterator[DeviceStream]:
+    with get_device().create_stream() as value:
         yield value
 
 
 @pytest.fixture
-def timer_module(context: DeviceContext, cuda_probe_directory) -> DeviceModule:
-    device_info = context.device_info
+def timer_module(stream: DeviceStream, cuda_probe_directory) -> DeviceModule:
+    device = stream.get_device()
     target = CompilationTarget(
-        device_info.backend, "nvptx64-nvidia-cuda", device_info.architecture
+        device.backend, "nvptx64-nvidia-cuda", device.get_architecture()
     )
 
     configured = os.environ.get("GPU_LIBM_BENCH_TIMER_IMAGE")
@@ -54,15 +55,15 @@ def timer_module(context: DeviceContext, cuda_probe_directory) -> DeviceModule:
     else:
         path = cuda_probe_directory(target) / "timer.cubin"
 
-    return context.load_module(DeviceImage(path, target, "tests", (), None))
+    return device.load_module(DeviceImage(path, target, "tests", (), None))
 
 
 def test_timer_readings_advance_without_going_backwards(
-    context: DeviceContext, timer_module: DeviceModule
+    stream: DeviceStream, timer_module: DeviceModule
 ) -> None:
     num_reading_pairs = 4096
     readings = np.empty(2 * num_reading_pairs, dtype=np.uint64)
-    buffer = context.create_buffer(readings.size, dtype=readings.dtype)
+    buffer = stream.get_device().create_buffer(readings.size, dtype=readings.dtype)
 
     spec = KernelSpec(
         (
@@ -72,8 +73,8 @@ def test_timer_readings_advance_without_going_backwards(
     )
     kernel = timer_module.get_kernel("timerReadings", spec=spec)
 
-    context.launch(kernel, buffer, np.uint32(num_reading_pairs), config=LaunchConfig())
-    context.copy_to_host(readings, buffer)
+    stream.launch(kernel, buffer, np.uint32(num_reading_pairs), config=LaunchConfig())
+    stream.copy_from_device(destination=readings, source=buffer)
 
     assert (readings[1:] >= readings[:-1]).all()
     assert readings[-1] > readings[0]

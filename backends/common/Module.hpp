@@ -14,7 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Loaded device modules and kernel resources.
+// Loaded GPU modules and kernels.
 //
 //===----------------------------------------------------------------------===//
 
@@ -24,6 +24,7 @@
 #include "Expected.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 
 #ifndef GPU_LIBM_BENCH_BACKEND
@@ -38,11 +39,12 @@ class KernelProfiler;
 class ModuleState;
 } // namespace detail
 
-struct KernelInfoTy {
-  int MaxThreadsPerBlock;
-  int RegistersPerThread;
-  int StaticSharedMemoryBytes;
-  int LocalMemoryBytesPerThread;
+enum class KernelAttribute : std::uint8_t {
+  MaxThreadsPerBlock,
+  StaticSharedMemoryBytes,
+
+  RegistersPerThread,
+  LocalMemoryBytesPerThread,
 };
 
 class DeviceKernel {
@@ -52,13 +54,12 @@ public:
   DeviceKernel(DeviceKernel &&) noexcept = default;
   DeviceKernel &operator=(DeviceKernel &&) = delete;
 
-  Expected<KernelInfoTy> getInfo() const;
-  Expected<int>
-  maxActiveBlocksPerMultiprocessor(int ThreadsPerBlock,
-                                   std::size_t DynamicSharedMemoryBytes) const;
+  Expected<std::uint64_t> getAttribute(KernelAttribute Attribute) const;
+  Expected<int> getMaxActiveBlocksPerMultiprocessor(
+      int ThreadsPerBlock, std::size_t DynamicSharedMemoryBytes = 0) const;
 
 private:
-  friend class DeviceContext;
+  friend class DeviceStream;
   friend class DeviceModule;
   friend class detail::KernelProfiler;
 
@@ -79,7 +80,7 @@ public:
   Expected<DeviceKernel> getKernel(const std::string &Symbol) const;
 
 private:
-  friend class DeviceContext;
+  friend class Device;
   friend class detail::KernelProfiler;
 
   explicit DeviceModule(std::shared_ptr<detail::ModuleState> Storage);

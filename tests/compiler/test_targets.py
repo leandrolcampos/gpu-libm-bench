@@ -23,7 +23,7 @@ import pytest
 
 from gpu_libm_bench.compiler import targets
 from gpu_libm_bench.compiler.toolchains import CUDAToolkit, LLVMToolchain, ROCmCoreSDK
-from gpu_libm_bench.devices import DeviceInfo, LaunchLimits, TimerInfo
+from gpu_libm_bench.gpu import DeviceInfo, LaunchLimits, TimerInfo
 
 
 @pytest.mark.parametrize(
@@ -43,19 +43,24 @@ def test_architecture_selection(
         architecture=architecture,
         llvm=llvm,
         device_info=DeviceInfo(
-            "cuda",
-            1,
-            "GPU",
-            device_architecture,
-            16,
-            32,
-            2_000_000_000,
-            1024,
-            0,
-            LaunchLimits(
-                (2**31 - 1, 65_535, 65_535), (1024, 1024, 64), 1024, 48 * 1024
+            backend="cuda",
+            id=1,
+            name="GPU",
+            architecture=device_architecture,
+            multiprocessor_count=16,
+            warp_size=32,
+            default_clock_frequency_hz=2_000_000_000,
+            total_memory_bytes=1024,
+            l2_cache_size_bytes=0,
+            launch_limits=LaunchLimits(
+                max_grid_dim=(2**31 - 1, 65_535, 65_535),
+                max_block_dim=(1024, 1024, 64),
+                max_threads_per_block=1024,
+                max_shared_memory_bytes_per_block=48 * 1024,
             ),
-            TimerInfo("%globaltimer", 64, 1_000_000_000),
+            timer_info=TimerInfo(
+                source="%globaltimer", counter_bits=64, frequency_hz=1_000_000_000
+            ),
         )
         if device_architecture is not None
         else None,
@@ -97,17 +102,24 @@ def test_target_architecture_must_match_selected_device(
 
     monkeypatch.setattr(targets, "run_tool", unexpected_tool_call)
     device_info = DeviceInfo(
-        "cuda",
-        0,
-        "GPU",
-        "sm_120",
-        16,
-        32,
-        2_000_000_000,
-        1024,
-        0,
-        LaunchLimits((2**31 - 1, 65_535, 65_535), (1024, 1024, 64), 1024, 48 * 1024),
-        TimerInfo("%globaltimer", 64, 10**9),
+        backend="cuda",
+        id=0,
+        name="GPU",
+        architecture="sm_120",
+        multiprocessor_count=16,
+        warp_size=32,
+        default_clock_frequency_hz=2_000_000_000,
+        total_memory_bytes=1024,
+        l2_cache_size_bytes=0,
+        launch_limits=LaunchLimits(
+            max_grid_dim=(2**31 - 1, 65_535, 65_535),
+            max_block_dim=(1024, 1024, 64),
+            max_threads_per_block=1024,
+            max_shared_memory_bytes_per_block=48 * 1024,
+        ),
+        timer_info=TimerInfo(
+            source="%globaltimer", counter_bits=64, frequency_hz=10**9
+        ),
     )
 
     with pytest.raises(

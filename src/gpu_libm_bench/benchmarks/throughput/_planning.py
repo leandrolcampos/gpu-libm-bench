@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Throughput launch planning, memory-bounded batch sizing, and probe selection."""
+"""Throughput launch planning."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -22,15 +22,21 @@ from math import floor, isfinite
 
 import numpy as np
 
-from gpu_libm_bench.devices import DeviceInfo, DeviceKernel, LaunchConfig
+from gpu_libm_bench.gpu import (
+    DeviceInfo,
+    DeviceKernel,
+    KernelAttribute,
+    LaunchConfig,
+)
 
 from ._runner import BATCH_SIZE_MAX, parse_throughput_spec
 
 _GROUPS_MULTIPLE = 4
-_TARGET_GROUPS_PER_THREAD = 16
-_FALLBACK_MEMORY_LIMIT_BYTES = 256 << 20
-_PROBE_UNROLL_FACTOR = 4
-_PROBE_BLOCK_SIZE = 256
+
+
+# ===----------------------------------------------------------------------=== #
+# Launch plans
+# ===----------------------------------------------------------------------=== #
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -70,7 +76,7 @@ class ThroughputLaunchPlan:
         return LaunchConfig(
             grid_dim=(self.grid_size, 1, 1),
             block_dim=(self.block_size, 1, 1),
-            shared_memory_bytes=0,
+            dynamic_shared_memory_bytes=0,
         )
 
 
@@ -129,6 +135,11 @@ class ThroughputSearchPlan:
         return max(candidate.batch_size for candidate in self.candidates)
 
 
+# ===----------------------------------------------------------------------=== #
+# Geometry planning
+# ===----------------------------------------------------------------------=== #
+
+
 def plan_throughput_geometries(
     device_info: DeviceInfo,
     kernels: Mapping[int, DeviceKernel],
@@ -167,10 +178,11 @@ def plan_throughput_geometries(
         np.dtype(argument.dtype).itemsize for argument in input_arguments
     )
     checksum_bytes_per_thread = checksum_dtype.itemsize
+    fallback_memory_limit_bytes = 256 << 20
     memory_limit_bytes = (
         floor(max_memory_ratio * device_info.total_memory_bytes)
         if device_info.total_memory_bytes > 0
-        else _FALLBACK_MEMORY_LIMIT_BYTES
+        else fallback_memory_limit_bytes
     )
 
     candidates: list[ThroughputLaunchPlan] = []
@@ -228,6 +240,11 @@ def plan_throughput_geometries(
         checksum_bytes_per_thread=checksum_bytes_per_thread,
         memory_limit_bytes=memory_limit_bytes,
     )
+
+
+# ===----------------------------------------------------------------------=== #
+# Validation
+# ===----------------------------------------------------------------------=== #
 
 
 def validate_planning_parameters(
@@ -311,6 +328,11 @@ def _validate_planning_inputs(
         raise ValueError("device_info.launch_limits must be positive")
 
 
+# ===----------------------------------------------------------------------=== #
+# Candidate generation
+# ===----------------------------------------------------------------------=== #
+
+
 def _find_viable_blocks(
     device_info: DeviceInfo,
     kernel: DeviceKernel,
@@ -322,14 +344,14 @@ def _find_viable_blocks(
     max_threads_per_block = min(
         limits.max_threads_per_block,
         limits.max_block_dim[0],
-        kernel.info.max_threads_per_block,
+        kernel.get_attribute(KernelAttribute.MAX_THREADS_PER_BLOCK),
     )
 
     viable: list[tuple[int, int]] = []
     for block_size in block_sizes:
         if block_size > max_threads_per_block or block_size % warp_size != 0:
             continue
-        resident_blocks = kernel.max_active_blocks_per_multiprocessor(
+        resident_blocks = kernel.get_max_active_blocks_per_multiprocessor(
             threads_per_block=block_size
         )
         if resident_blocks > 0:
@@ -344,7 +366,7 @@ def _find_viable_blocks(
         block_size = warps * warp_size
         if block_size in tried:
             continue
-        resident_blocks = kernel.max_active_blocks_per_multiprocessor(
+        resident_blocks = kernel.get_max_active_blocks_per_multiprocessor(
             threads_per_block=block_size
         )
         if resident_blocks > 0:
@@ -420,7 +442,8 @@ def _build_launch_plan(
     if max_groups < min_viable_groups:
         return None
 
-    base_groups = max(_TARGET_GROUPS_PER_THREAD, min_viable_groups)
+    target_groups_per_thread = 16
+    base_groups = max(target_groups_per_thread, min_viable_groups)
     num_groups_per_thread = min(base_groups, max_groups)
 
     return ThroughputLaunchPlan(
@@ -436,14 +459,17 @@ def _select_probe_candidate(
     *,
     resident_threads_by_block: Mapping[tuple[int, int], int],
 ) -> ThroughputLaunchPlan:
+    preferred_unroll_factor = 4
+    preferred_block_size = 256
+
     # A complete tie keeps the first candidate in canonical order.
     return min(
         candidates,
         key=lambda candidate: (
-            candidate.unroll_factor > _PROBE_UNROLL_FACTOR,
-            abs(candidate.unroll_factor - _PROBE_UNROLL_FACTOR),
+            candidate.unroll_factor > preferred_unroll_factor,
+            abs(candidate.unroll_factor - preferred_unroll_factor),
             -resident_threads_by_block[candidate.unroll_factor, candidate.block_size],
-            abs(candidate.block_size - _PROBE_BLOCK_SIZE),
+            abs(candidate.block_size - preferred_block_size),
             candidate.grid_size,
         ),
     )

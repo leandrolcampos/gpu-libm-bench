@@ -24,9 +24,6 @@ from gpu_libm_bench.configs import load_function_signature_config
 
 from .libraries import ResolvedLibrary
 
-_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_TYPE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:[ \t]+[A-Za-z_][A-Za-z0-9_]*|[ \t]*\*)*")
-
 
 def update_library_bindings(library: ResolvedLibrary, build_directory: Path) -> None:
     destination = build_directory / "generated" / "LibraryBindings.def"
@@ -50,12 +47,18 @@ def update_library_bindings(library: ResolvedLibrary, build_directory: Path) -> 
 
 
 def _render_library_bindings(library: ResolvedLibrary) -> str:
+    identifier_pattern = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+    type_pattern = re.compile(
+        r"[A-Za-z_][A-Za-z0-9_]*(?:[ \t]+[A-Za-z_][A-Za-z0-9_]*|[ \t]*\*)*"
+    )
+
     lines = ["// Generated from library bindings and function signatures. Do not edit."]
     binding_selectors: set[str] = set()
 
     for function_name, function_symbol in library.bindings:
-        if not _IDENTIFIER.fullmatch(function_name) or not _IDENTIFIER.fullmatch(
-            function_symbol
+        if not all(
+            identifier_pattern.fullmatch(identifier)
+            for identifier in (function_name, function_symbol)
         ):
             raise ValueError(
                 f"library {library.name!r}: function name {function_name!r} and symbol "
@@ -72,7 +75,9 @@ def _render_library_bindings(library: ResolvedLibrary) -> str:
         signature = load_function_signature_config(function_name)
         return_type = signature.return_type.strip()
         arguments = [argument.type.strip() for argument in signature.arguments]
-        if any(not _TYPE.fullmatch(value) for value in (return_type, *arguments)):
+        if any(
+            not type_pattern.fullmatch(value) for value in (return_type, *arguments)
+        ):
             raise ValueError(f"function {function_name!r}: invalid C type in signature")
 
         lines.extend(

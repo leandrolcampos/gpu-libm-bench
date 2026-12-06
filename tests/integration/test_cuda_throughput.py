@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""CUDA throughput kernel, measurement, and buffer lifetime integration tests."""
+"""Integration tests for CUDA throughput benchmarks."""
 
 import os
 import weakref
@@ -34,7 +34,7 @@ from gpu_libm_bench.benchmarks.throughput._planning import (
     ThroughputSearchPlan,
 )
 from gpu_libm_bench.benchmarks.throughput._runner import KernelRunner
-from gpu_libm_bench.compiler.images import resolve_device_image
+from gpu_libm_bench.compiler.images import DeviceImage, resolve_device_image
 from gpu_libm_bench.compiler.targets import CompilationTarget
 from gpu_libm_bench.configs import (
     ExperimentConfig,
@@ -42,11 +42,12 @@ from gpu_libm_bench.configs import (
     register_config_schema,
     validate_experiment_config,
 )
-from gpu_libm_bench.devices import (
-    DeviceContext,
-    DeviceImage,
+from gpu_libm_bench.gpu import (
+    Device,
     DeviceModule,
     LaunchConfig,
+    get_device,
+    get_device_info,
 )
 from gpu_libm_bench.inputs import InputGenerator
 from gpu_libm_bench.kernels import KernelArgument, KernelKind, KernelSpec
@@ -76,15 +77,13 @@ def exp2f_config() -> ExperimentConfig:
         )
 
 
-def _load_production_module(context: DeviceContext) -> DeviceModule:
-    target = CompilationTarget(
-        "cuda", "nvptx64-nvidia-cuda", context.device_info.architecture
-    )
+def _load_production_module(device: Device) -> DeviceModule:
+    target = CompilationTarget("cuda", "nvptx64-nvidia-cuda", device.get_architecture())
     configured = os.environ.get("GPU_LIBM_BENCH_DEVICE_IMAGE")
     image = resolve_device_image(
         "llvm-libm", target=target, image_path=Path(configured) if configured else None
     )
-    return context.load_module(image)
+    return device.load_module(image)
 
 
 @pytest.mark.parametrize(
@@ -139,27 +138,30 @@ def test_throughput_preserves_all_arguments_for_scalar_signatures(
         )
     )
 
-    with DeviceContext() as context:
+    device = get_device()
+    with device.create_stream() as stream:
         target = CompilationTarget(
-            "cuda", "nvptx64-nvidia-cuda", context.device_info.architecture
+            "cuda",
+            "nvptx64-nvidia-cuda",
+            device.get_architecture(),
         )
         configured = os.environ.get("GPU_LIBM_BENCH_THROUGHPUT_IMAGE")
         if configured is not None:
             path = Path(configured)
         else:
             path = cuda_probe_directory(target) / "throughput.cubin"
-        module = context.load_module(DeviceImage(path, target, "tests", (), None))
+        module = device.load_module(DeviceImage(path, target, "tests", (), None))
         kernel = module.get_kernel(symbol, spec=spec)
 
         outputs = (checksum, trace, num_observed_calls)
         arrays = outputs + sources
         buffers = tuple(
-            context.create_buffer(array.size, dtype=array.dtype) for array in arrays
+            device.create_buffer(array.size, dtype=array.dtype) for array in arrays
         )
         for buffer, array in zip(buffers, arrays, strict=True):
-            context.copy_to_device(buffer, array)
+            stream.copy_to_device(destination=buffer, source=array)
 
-        context.launch(
+        stream.launch(
             kernel,
             np.uint32(num_passes),
             np.uint32(0),
@@ -168,7 +170,7 @@ def test_throughput_preserves_all_arguments_for_scalar_signatures(
             config=LaunchConfig(),
         )
         for array, buffer in zip(outputs, buffers[: len(outputs)], strict=True):
-            context.copy_to_host(array, buffer)
+            stream.copy_from_device(destination=array, source=buffer)
 
     # The first two inputs run together for both passes, then the tail runs twice.
     expected_inputs = np.column_stack(source_bits)[[0, 1, 0, 1, 2, 2]]
@@ -183,21 +185,23 @@ def test_production_throughput_checksums_cover_full_groups_and_scalar_tail(
     num_passes, unroll_factor = 4, 4
     spec = KernelSpec.from_config(exp2f_config.function, kind=KernelKind.THROUGHPUT)
 
-    with DeviceContext() as context:
-        block_size = context.device_info.warp_size
+    device = get_device()
+    with device.create_stream() as stream:
+        device_info = get_device_info(device)
+        block_size = device_info.warp_size
         num_threads = 2 * block_size
         batch_size = num_threads * (unroll_factor + 1) + 3
         exponents = np.arange(batch_size) % 17 - 8
         values = exponents.astype(np.float32)
-        kernel = _load_production_module(context).get_kernel(
+        kernel = _load_production_module(device).get_kernel(
             "exp2fThroughput4", spec=spec
         )
-        inputs = context.create_buffer(batch_size, dtype=np.float32)
-        checksums = context.create_buffer(num_threads, dtype=np.uint32)
+        inputs = device.create_buffer(batch_size, dtype=np.float32)
+        checksums = device.create_buffer(num_threads, dtype=np.uint32)
         observed = np.empty(num_threads, dtype=np.uint32)
 
-        context.copy_to_device(inputs, values)
-        context.launch(
+        stream.copy_to_device(destination=inputs, source=values)
+        stream.launch(
             kernel,
             np.uint32(num_passes),
             np.uint32(0),
@@ -206,7 +210,7 @@ def test_production_throughput_checksums_cover_full_groups_and_scalar_tail(
             inputs,
             config=LaunchConfig(grid_dim=(2, 1, 1), block_dim=(block_size, 1, 1)),
         )
-        context.copy_to_host(observed, checksums)
+        stream.copy_from_device(destination=observed, source=checksums)
 
     output_bits = np.ldexp(np.ones(batch_size, dtype=np.float32), exponents).view(
         np.uint32
@@ -235,13 +239,18 @@ def test_throughput_search_and_confirmation_stay_within_runner_memory_budget(
         rng=np.random.default_rng(42),
     ).spawn(3)
 
-    with DeviceContext() as context:
-        block_size = context.device_info.warp_size
-        kernel = _load_production_module(context).get_kernel(
+    device = get_device()
+    with device.create_stream() as stream:
+        device_info = get_device_info(device)
+        block_size = device_info.warp_size
+        kernel = _load_production_module(device).get_kernel(
             "exp2fThroughput1", spec=spec
         )
         runner = KernelRunner(
-            context, spec, throttle=ThrottlePolicy(min_clock_ratio=0.0)
+            spec,
+            stream=stream,
+            device_info=device_info,
+            throttle=ThrottlePolicy(min_clock_ratio=0.0),
         )
         smaller_grid = ThroughputLaunchPlan(
             unroll_factor=1,
@@ -265,21 +274,21 @@ def test_throughput_search_and_confirmation_stay_within_runner_memory_budget(
 
         live_bytes = 0
         peak_bytes = 0
-        create_buffer = context.create_buffer
+        create_buffer = Device.create_buffer
 
         def release(size: int) -> None:
             nonlocal live_bytes
             live_bytes -= size
 
-        def track_buffer(size, *, dtype):
+        def track_buffer(device, num_elements, *, dtype):
             nonlocal live_bytes, peak_bytes
-            buffer = create_buffer(size, dtype=dtype)
+            buffer = create_buffer(device, num_elements, dtype=dtype)
             live_bytes += buffer.num_bytes
             peak_bytes = max(peak_bytes, live_bytes)
             weakref.finalize(buffer, release, buffer.num_bytes)
             return buffer
 
-        monkeypatch.setattr(context, "create_buffer", track_buffer)
+        monkeypatch.setattr(Device, "create_buffer", track_buffer)
         measure_launch = runner.measure_launch
 
         def measure_search_launch(*args, **kwargs):

@@ -14,7 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Kernel profiling metrics and results.
+// GPU timing and profiling types.
 //
 //===----------------------------------------------------------------------===//
 
@@ -23,8 +23,19 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 
-namespace gpu_libm_bench {
+#ifndef GPU_LIBM_BENCH_BACKEND
+#error "GPU_LIBM_BENCH_BACKEND must be defined"
+#endif
+
+namespace gpu_libm_bench::GPU_LIBM_BENCH_BACKEND {
+
+struct TimerInfo {
+  std::string Source;
+  std::uint32_t CounterBits;
+  std::uint64_t FrequencyHz;
+};
 
 enum class KernelMetric : std::uint8_t {
   ClockFrequency,
@@ -36,6 +47,6 @@ struct KernelProfile {
   std::optional<double> DurationMs;
 };
 
-} // namespace gpu_libm_bench
+} // namespace gpu_libm_bench::GPU_LIBM_BENCH_BACKEND
 
 #endif // GPU_LIBM_BENCH_COMMON_PROFILING_HPP

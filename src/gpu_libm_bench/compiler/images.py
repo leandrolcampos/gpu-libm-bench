@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Configure and build device images, resolve their paths, and read metadata."""
+"""GPU kernel images."""
 
 import fcntl
 import json
@@ -26,7 +26,6 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from gpu_libm_bench.backends import Backend
-from gpu_libm_bench.devices import DeviceImage
 
 from . import paths
 from ._bindings import update_library_bindings
@@ -41,6 +40,16 @@ from .toolchains import (
     ROCmCoreSDK,
     validate_backend_sdk_compatibility,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class DeviceImage:
+    image_path: Path
+    target: CompilationTarget
+    library: str
+    functions: tuple[str, ...] | None
+    manifest_path: Path | None
+
 
 # ===----------------------------------------------------------------------=== #
 # Image builds

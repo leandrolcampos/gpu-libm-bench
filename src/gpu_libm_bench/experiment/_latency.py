@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Latency execution and result aggregation for experiments."""
+"""Latency experiment execution."""
 
 from collections.abc import (
     Callable,
@@ -51,12 +51,16 @@ from gpu_libm_bench.configs import (
     LatencyConfig,
     SignatureConfig,
 )
-from gpu_libm_bench.devices import DeviceContext, DeviceInfo
+from gpu_libm_bench.gpu import DeviceInfo, DeviceStream
 from gpu_libm_bench.kernels import (
     KernelKind,
     KernelRequest,
     KernelSpec,
 )
+
+# ===----------------------------------------------------------------------=== #
+# Results
+# ===----------------------------------------------------------------------=== #
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,13 +124,19 @@ def validate_results(
             raise ValueError("latency libraries must have results for the same domains")
 
 
+# ===----------------------------------------------------------------------=== #
+# Execution
+# ===----------------------------------------------------------------------=== #
+
+
 def run(
-    context: DeviceContext,
     function: FunctionConfig,
     image_build_infos: Sequence[DeviceImageBuildInfo],
     input_generators: Mapping[str, inputs.InputGenerator],
     config: LatencyConfig,
     *,
+    stream: DeviceStream,
+    device_info: DeviceInfo,
     ordering_rng: np.random.Generator,
 ) -> tuple[LatencyResults, ...]:
     validate_latency_config(config)
@@ -139,7 +149,11 @@ def run(
             raise ValueError(f"duplicate latency library: {library!r}")
         seen.add(library)
     prepared, dependency_cost = _prepare_benchmarks(
-        context, function, image_build_infos, config
+        function,
+        image_build_infos,
+        stream=stream,
+        device_info=device_info,
+        config=config,
     )
 
     benchmarks = dict(zip(libraries, prepared, strict=True))
@@ -271,19 +285,23 @@ def _measure_domain(
 
 
 def _prepare_benchmarks(
-    context: DeviceContext,
     function: FunctionConfig,
     image_build_infos: Sequence[DeviceImageBuildInfo],
+    *,
+    stream: DeviceStream,
+    device_info: DeviceInfo,
     config: LatencyConfig,
 ) -> tuple[tuple[LatencyBenchmark, ...], DependencyCostEstimate]:
     kind = KernelKind.LATENCY
     spec = KernelSpec.from_config(function, kind=kind)
     identity_name, identity_spec = _get_identity_control(function.signature.return_type)
 
-    modules = [context.load_module(info.image) for info in image_build_infos]
+    device = stream.get_device()
+    modules = [device.load_module(info.image) for info in image_build_infos]
     first_module = modules[0]
     dependency_cost = estimate_dependency_cost(
-        context,
+        stream=stream,
+        device_info=device_info,
         control_unroll16=first_module.get_kernel(
             f"{identity_name}Latency16", spec=identity_spec
         ),
@@ -307,7 +325,11 @@ def _prepare_benchmarks(
         }
         benchmarks.append(
             LatencyBenchmark(
-                context, kernels, dependency_cost=dependency_cost, config=config
+                kernels,
+                stream=stream,
+                device_info=device_info,
+                dependency_cost=dependency_cost,
+                config=config,
             )
         )
 

@@ -14,7 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Internal CUDA kernel profiling resources and measurements.
+// Internal CUDA kernel profiler.
 //
 //===----------------------------------------------------------------------===//
 
@@ -42,10 +42,16 @@ public:
   KernelProfiler(const KernelProfiler &) = delete;
   KernelProfiler &operator=(const KernelProfiler &) = delete;
 
-  static Error validateMetrics(const std::set<KernelMetric> &Metrics);
+  struct MetricSelection {
+    bool ClockFrequency;
+    bool Duration;
+  };
+
+  static Expected<MetricSelection>
+  selectMetrics(const std::set<KernelMetric> &Metrics);
 
   Expected<KernelProfile> profile(const std::function<Error()> &EnqueueKernel,
-                                  const std::set<KernelMetric> &Metrics);
+                                  MetricSelection Metrics);
 
 private:
   struct StreamControl;
@@ -56,9 +62,11 @@ private:
   KernelProfiler(CUcontext Context, CUstream Stream,
                  const DeviceModule &SupportModule);
 
+  Expected<KernelProfile> readProfile(MetricSelection Metrics) const;
   Error prepareClockFrequency();
   Error prepareDuration();
 
+  Error block();
   Error recordClockCounters(CUdeviceptr Destination);
   Error unblock();
 

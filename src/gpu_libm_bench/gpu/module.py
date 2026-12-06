@@ -14,56 +14,52 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""GPU device images and modules."""
+"""Loaded GPU modules and kernels."""
 
-from dataclasses import dataclass
-from operator import index
-from pathlib import Path
+from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from gpu_libm_bench.backends import get_backend_module
 from gpu_libm_bench.kernels import KernelSpec
 from gpu_libm_bench.types import Scalar
 
+from ._validation import normalize_integer
 from .memory import DeviceBuffer
 
 if TYPE_CHECKING:
-    from gpu_libm_bench.backends import _cuda  # pyright: ignore[reportMissingModuleSource]
-    from gpu_libm_bench.compiler.targets import CompilationTarget
+    from gpu_libm_bench.backends import Backend, NativeDeviceKernel, NativeDeviceModule
+    from gpu_libm_bench.compiler.images import DeviceImage
 
 
-@dataclass(frozen=True, slots=True)
-class DeviceImage:
-    image_path: Path
-    target: "CompilationTarget"
-    library: str
-    functions: tuple[str, ...] | None
-    manifest_path: Path | None
+class KernelAttribute(Enum):
+    MAX_THREADS_PER_BLOCK = auto()
+    STATIC_SHARED_MEMORY_BYTES = auto()
 
-
-@dataclass(frozen=True, slots=True)
-class KernelInfo:
-    max_threads_per_block: int
-    registers_per_thread: int
-    static_shared_memory_bytes: int
-    local_memory_bytes_per_thread: int
+    REGISTERS_PER_THREAD = auto()
+    LOCAL_MEMORY_BYTES_PER_THREAD = auto()
 
 
 class DeviceKernel:
     def __init__(
         self,
-        native: "_cuda.DeviceKernel",
-        spec: KernelSpec,
+        native: "NativeDeviceKernel",
+        /,
         *,
-        symbol: str | None = None,
+        spec: KernelSpec,
+        backend: "Backend",
+        symbol: str,
     ) -> None:
-        if symbol is not None and not symbol.strip():
+        if not isinstance(symbol, str):
+            raise TypeError("kernel symbol must be a string")
+        if not symbol.strip():
             raise ValueError("kernel symbol must contain a non-whitespace character")
         self._native = native
         self._spec = spec
+        self._backend = backend
         self._symbol = symbol
-        self._info: KernelInfo | None = None
+        self._attributes: dict[KernelAttribute, int] = {}
         self._occupancy: dict[tuple[int, int], int] = {}
 
     @property
@@ -71,21 +67,31 @@ class DeviceKernel:
         return self._spec
 
     @property
-    def symbol(self) -> str | None:
+    def symbol(self) -> str:
         return self._symbol
 
-    @property
-    def info(self) -> KernelInfo:
-        if self._info is None:
-            self._info = KernelInfo(**self._native.info)
-        return self._info
+    def get_attribute(self, attribute: KernelAttribute) -> int:
+        if not isinstance(attribute, KernelAttribute):
+            raise TypeError("attribute must be a KernelAttribute")
 
-    def max_active_blocks_per_multiprocessor(
+        value = self._attributes.get(attribute)
+        if value is None:
+            native_attribute = get_backend_module(self._backend).KernelAttribute[
+                attribute.name
+            ]
+            value = self._native.get_attribute(native_attribute)
+            self._attributes[attribute] = value
+        return value
+
+    def get_max_active_blocks_per_multiprocessor(
         self, *, threads_per_block: int, dynamic_shared_memory_bytes: int = 0
     ) -> int:
-        threads_per_block = _normalize_integer(threads_per_block, "threads_per_block")
-        dynamic_shared_memory_bytes = _normalize_integer(
-            dynamic_shared_memory_bytes, "dynamic_shared_memory_bytes"
+        threads_per_block = normalize_integer(
+            threads_per_block, message="threads_per_block must be an integer"
+        )
+        dynamic_shared_memory_bytes = normalize_integer(
+            dynamic_shared_memory_bytes,
+            message="dynamic_shared_memory_bytes must be an integer",
         )
         if threads_per_block <= 0:
             raise ValueError("threads_per_block must be positive")
@@ -96,7 +102,7 @@ class DeviceKernel:
         blocks_per_multiprocessor = self._occupancy.get(configuration)
         if blocks_per_multiprocessor is None:
             blocks_per_multiprocessor = (
-                self._native.max_active_blocks_per_multiprocessor(
+                self._native.get_max_active_blocks_per_multiprocessor(
                     threads_per_block=threads_per_block,
                     dynamic_shared_memory_bytes=dynamic_shared_memory_bytes,
                 )
@@ -124,22 +130,20 @@ class DeviceKernel:
 
 
 class DeviceModule:
-    def __init__(self, native: "_cuda.DeviceModule", image: DeviceImage) -> None:
+    def __init__(
+        self, native: "NativeDeviceModule", /, *, image: "DeviceImage"
+    ) -> None:
         self._native = native
         self._image = image
 
     @property
-    def image(self) -> DeviceImage:
+    def image(self) -> "DeviceImage":
         return self._image
 
     def get_kernel(self, symbol: str, *, spec: KernelSpec) -> DeviceKernel:
-        return DeviceKernel(self._native.get_kernel(symbol), spec, symbol=symbol)
-
-
-def _normalize_integer(value: int, name: str) -> int:
-    if isinstance(value, (bool, np.bool_)):
-        raise TypeError(f"{name} must be an integer")
-    try:
-        return index(value)
-    except TypeError:
-        raise TypeError(f"{name} must be an integer") from None
+        return DeviceKernel(
+            self._native.get_kernel(symbol),
+            spec=spec,
+            backend=self.image.target.backend,
+            symbol=symbol,
+        )

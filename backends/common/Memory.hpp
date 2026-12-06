@@ -14,7 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Device memory allocations and byte capacities.
+// GPU buffer interface.
 //
 //===----------------------------------------------------------------------===//
 
@@ -47,7 +47,8 @@ public:
   std::size_t getNumBytes() const noexcept { return NumBytes; }
 
 private:
-  friend class DeviceContext;
+  friend class Device;
+  friend class DeviceStream;
 
   static Expected<DeviceBuffer>
   create(std::shared_ptr<detail::DeviceStateTy> DeviceState,

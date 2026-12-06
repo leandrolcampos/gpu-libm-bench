@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Tests for terminal benchmark reports and aggregate-only presentation."""
+"""Tests for terminal benchmark reports."""
 
 from dataclasses import replace
 from io import StringIO
@@ -34,7 +34,7 @@ from gpu_libm_bench.benchmarks.latency import (
     LatencyStationarityResult,
     LatencyStationarityStatus,
 )
-from gpu_libm_bench.compiler.images import DeviceImageBuildInfo
+from gpu_libm_bench.compiler.images import DeviceImage, DeviceImageBuildInfo
 from gpu_libm_bench.compiler.targets import CompilationTarget
 from gpu_libm_bench.configs import (
     ArgumentConfig,
@@ -56,8 +56,8 @@ from gpu_libm_bench.configs import (
     ThrottleConfig,
     WarmupConfig,
 )
-from gpu_libm_bench.devices import DeviceImage, DeviceInfo, LaunchLimits, TimerInfo
 from gpu_libm_bench.experiment import ExperimentResult, LatencyResults
+from gpu_libm_bench.gpu import DeviceInfo, LaunchLimits, TimerInfo
 from gpu_libm_bench.reporting.terminal import print_result
 
 
@@ -65,17 +65,24 @@ from gpu_libm_bench.reporting.terminal import print_result
 def experiment() -> ExperimentResult:
     target = CompilationTarget("cuda", "nvptx64-nvidia-cuda", "sm_120")
     device_info = DeviceInfo(
-        "cuda",
-        0,
-        "test GPU",
-        "sm_120",
-        16,
-        32,
-        2_000_000_000,
-        2**30,
-        0,
-        LaunchLimits((2**31 - 1, 65_535, 65_535), (1024, 1024, 64), 1024, 48 * 1024),
-        TimerInfo("%globaltimer", 64, 10**9),
+        backend="cuda",
+        id=0,
+        name="test GPU",
+        architecture="sm_120",
+        multiprocessor_count=16,
+        warp_size=32,
+        default_clock_frequency_hz=2_000_000_000,
+        total_memory_bytes=2**30,
+        l2_cache_size_bytes=0,
+        launch_limits=LaunchLimits(
+            max_grid_dim=(2**31 - 1, 65_535, 65_535),
+            max_block_dim=(1024, 1024, 64),
+            max_threads_per_block=1024,
+            max_shared_memory_bytes_per_block=48 * 1024,
+        ),
+        timer_info=TimerInfo(
+            source="%globaltimer", counter_bits=64, frequency_hz=10**9
+        ),
     )
 
     domains = {

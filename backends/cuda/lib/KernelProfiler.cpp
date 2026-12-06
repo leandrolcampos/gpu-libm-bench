@@ -19,7 +19,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "KernelProfiler.hpp"
-#include "Utils.hpp"
+#include "Driver.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -109,6 +109,10 @@ struct KernelProfiler::DurationResources {
 // Profiler lifecycle
 //===----------------------------------------------------------------------===//
 
+KernelProfiler::KernelProfiler(CUcontext Context, CUstream Stream,
+                               const DeviceModule &SupportModule)
+    : Context(Context), Stream(Stream), SupportModule(SupportModule.Storage) {}
+
 Expected<std::unique_ptr<KernelProfiler>>
 KernelProfiler::create(CUcontext Context, CUstream Stream,
                        const DeviceModule &SupportModule) {
@@ -152,38 +156,33 @@ KernelProfiler::~KernelProfiler() noexcept {
 }
 
 //===----------------------------------------------------------------------===//
-// Metric validation and collection
+// Metric collection
 //===----------------------------------------------------------------------===//
 
-Error KernelProfiler::validateMetrics(const std::set<KernelMetric> &Metrics) {
+Expected<KernelProfiler::MetricSelection>
+KernelProfiler::selectMetrics(const std::set<KernelMetric> &Metrics) {
   if (Metrics.empty())
     return Error{ErrorKind::InvalidArgument,
                  "kernel profiling requires at least one metric"};
 
-  for (auto Metric : Metrics)
-    if (Metric != KernelMetric::ClockFrequency &&
-        Metric != KernelMetric::Duration)
-      return Error{ErrorKind::InvalidArgument,
-                   "unsupported kernel profiling metric"};
+  const auto ClockFrequency = Metrics.count(KernelMetric::ClockFrequency);
+  const auto Duration = Metrics.count(KernelMetric::Duration);
+  if (ClockFrequency + Duration != Metrics.size())
+    return Error{ErrorKind::InvalidArgument,
+                 "unsupported kernel profiling metric"};
 
-  return Error::success();
+  return MetricSelection{ClockFrequency != 0, Duration != 0};
 }
 
 Expected<KernelProfile>
 KernelProfiler::profile(const std::function<Error()> &EnqueueKernel,
-                        const std::set<KernelMetric> &Metrics) {
-  if (auto Err = validateMetrics(Metrics))
-    return Err;
-
-  const bool ClockFrequency = Metrics.count(KernelMetric::ClockFrequency) != 0;
-  const bool Duration = Metrics.count(KernelMetric::Duration) != 0;
-
+                        MetricSelection Metrics) {
   // Complete resource preparation before blocking the stream.
-  if (ClockFrequency) {
+  if (Metrics.ClockFrequency) {
     if (auto Err = prepareClockFrequency())
       return Err;
   }
-  if (Duration) {
+  if (Metrics.Duration) {
     if (auto Err = prepareDuration())
       return Err;
   }
@@ -192,7 +191,7 @@ KernelProfiler::profile(const std::function<Error()> &EnqueueKernel,
     return Err;
 
   *HostStreamControl = {};
-  if (ClockFrequency)
+  if (Metrics.ClockFrequency)
     *CachedClockFrequency->HostReadings = {};
 
   // Hold the stream until the kernel and its measurement operations are queued.
@@ -201,26 +200,16 @@ KernelProfiler::profile(const std::function<Error()> &EnqueueKernel,
     ~ProfilingGuard() { reportCleanupError(Profiler.unblock()); }
   } Guard{*this};
 
-  CUdeviceptr Released =
-      DeviceStreamControl + offsetof(StreamControl, Released);
-  CUdeviceptr TimedOut =
-      DeviceStreamControl + offsetof(StreamControl, TimedOut);
-  std::uint64_t TimeoutTicks = 5'000'000'000;
-  void *Arguments[] = {&Released, &TimedOut, &TimeoutTicks};
-
-  NeedsUnblock = true;
-  if (auto Err = check(cuLaunchKernel(BlockStream, 1, 1, 1, 1, 1, 1, 0, Stream,
-                                      Arguments, nullptr),
-                       "cuLaunchKernel(blockStream)"))
+  if (auto Err = block())
     return Err;
 
   // Keep counter kernels outside the timing events.
-  if (ClockFrequency) {
+  if (Metrics.ClockFrequency) {
     if (auto Err =
             recordClockCounters(CachedClockFrequency->DeviceStartCounters))
       return Err;
   }
-  if (Duration) {
+  if (Metrics.Duration) {
     if (auto Err = check(cuEventRecord(CachedDuration->StartEvent, Stream),
                          "cuEventRecord(start)"))
       return Err;
@@ -229,12 +218,12 @@ KernelProfiler::profile(const std::function<Error()> &EnqueueKernel,
   if (auto Err = EnqueueKernel())
     return Err;
 
-  if (Duration) {
+  if (Metrics.Duration) {
     if (auto Err = check(cuEventRecord(CachedDuration->StopEvent, Stream),
                          "cuEventRecord(stop)"))
       return Err;
   }
-  if (ClockFrequency) {
+  if (Metrics.ClockFrequency) {
     if (auto Err =
             recordClockCounters(CachedClockFrequency->DeviceStopCounters))
       return Err;
@@ -247,8 +236,13 @@ KernelProfiler::profile(const std::function<Error()> &EnqueueKernel,
     return Error{ErrorKind::Runtime,
                  "kernel profiling blocking kernel timed out"};
 
+  return readProfile(Metrics);
+}
+
+Expected<KernelProfile>
+KernelProfiler::readProfile(MetricSelection Metrics) const {
   KernelProfile Profile;
-  if (ClockFrequency) {
+  if (Metrics.ClockFrequency) {
     const auto &[Start, Stop] = *CachedClockFrequency->HostReadings;
     if (!Start.Recorded || !Stop.Recorded || Stop.Steady <= Start.Steady ||
         Stop.Cycles <= Start.Cycles) {
@@ -260,7 +254,7 @@ KernelProfiler::profile(const std::function<Error()> &EnqueueKernel,
                                  static_cast<double>(ElapsedTicks) * 1e9;
     }
   }
-  if (Duration) {
+  if (Metrics.Duration) {
     float Milliseconds = 0;
     if (auto Err =
             check(cuEventElapsedTime(&Milliseconds, CachedDuration->StartEvent,
@@ -276,10 +270,6 @@ KernelProfiler::profile(const std::function<Error()> &EnqueueKernel,
 //===----------------------------------------------------------------------===//
 // Resource preparation
 //===----------------------------------------------------------------------===//
-
-KernelProfiler::KernelProfiler(CUcontext Context, CUstream Stream,
-                               const DeviceModule &SupportModule)
-    : Context(Context), Stream(Stream), SupportModule(SupportModule.Storage) {}
 
 Error KernelProfiler::prepareClockFrequency() {
   if (CachedClockFrequency)
@@ -341,6 +331,20 @@ Error KernelProfiler::prepareDuration() {
 //===----------------------------------------------------------------------===//
 // Stream operations
 //===----------------------------------------------------------------------===//
+
+Error KernelProfiler::block() {
+  CUdeviceptr Released =
+      DeviceStreamControl + offsetof(StreamControl, Released);
+  CUdeviceptr TimedOut =
+      DeviceStreamControl + offsetof(StreamControl, TimedOut);
+  std::uint64_t TimeoutTicks = 5'000'000'000;
+  void *Arguments[] = {&Released, &TimedOut, &TimeoutTicks};
+
+  NeedsUnblock = true;
+  return check(cuLaunchKernel(BlockStream, 1, 1, 1, 1, 1, 1, 0, Stream,
+                              Arguments, nullptr),
+               "cuLaunchKernel(blockStream)");
+}
 
 Error KernelProfiler::recordClockCounters(CUdeviceptr Destination) {
   CUdeviceptr SteadyCounter = Destination + offsetof(ClockCounters, Steady);

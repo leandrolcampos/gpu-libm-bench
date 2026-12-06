@@ -23,12 +23,6 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .configs import FunctionConfig, SignatureConfig
 
-_SCALAR_DTYPES = {
-    "_Float16": "float16",
-    "float": "float32",
-    "double": "float64",
-    "int": "int32",
-}
 _FLOAT_STORAGE_DTYPES = {
     "float16": "uint16",
     "float32": "uint32",
@@ -181,8 +175,14 @@ def _process_signature(
 
 
 def _scalar_dtype(type_name: str) -> str:
+    scalar_dtypes = {
+        "_Float16": "float16",
+        "float": "float32",
+        "double": "float64",
+        "int": "int32",
+    }
     try:
-        return _SCALAR_DTYPES[type_name]
+        return scalar_dtypes[type_name]
     except KeyError as error:
         raise ValueError(
             f"unsupported scalar type in kernel spec: {type_name!r}"

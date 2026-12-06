@@ -1,11 +1,12 @@
 # Defines the native CUDA backend library.
 
 add_library(GPULibmBenchCUDA STATIC
-  Context.cpp
+  Device.cpp
+  Driver.cpp
   KernelProfiler.cpp
   Memory.cpp
   Module.cpp
-  Utils.cpp)
+  Stream.cpp)
 
 set_target_properties(GPULibmBenchCUDA PROPERTIES
   POSITION_INDEPENDENT_CODE ON)

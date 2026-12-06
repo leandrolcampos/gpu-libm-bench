@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Tests for benchmark experiment orchestration and result validation."""
+"""Tests for benchmark experiments."""
 
 import subprocess
 import sys
@@ -27,9 +27,9 @@ import pytest
 from hydra import compose, initialize_config_module
 
 from gpu_libm_bench import inputs
+from gpu_libm_bench.backends import BackendModuleNotFoundError
 from gpu_libm_bench.benchmarks import latency
-from gpu_libm_bench.compiler.backends import BackendModuleNotFoundError
-from gpu_libm_bench.compiler.images import DeviceImageBuildInfo
+from gpu_libm_bench.compiler.images import DeviceImage, DeviceImageBuildInfo
 from gpu_libm_bench.compiler.libraries import ResolvedLibrary
 from gpu_libm_bench.compiler.targets import CompilationTarget
 from gpu_libm_bench.compiler.toolchains import CUDAToolkit, LLVMToolchain
@@ -42,15 +42,6 @@ from gpu_libm_bench.configs import (
     register_config_schema,
     validate_experiment_config,
 )
-from gpu_libm_bench.devices import (
-    DeviceImage,
-    DeviceInfo,
-    DeviceKernel,
-    KernelInfo,
-    KernelProfile,
-    LaunchLimits,
-    TimerInfo,
-)
 from gpu_libm_bench.distributions import Uniform
 from gpu_libm_bench.experiment import (
     Experiment,
@@ -61,6 +52,15 @@ from gpu_libm_bench.experiment import (
     _throughput,
 )
 from gpu_libm_bench.experiment import experiment as experiment_module
+from gpu_libm_bench.gpu import (
+    DeviceInfo,
+    DeviceKernel,
+    DeviceStream,
+    KernelAttribute,
+    KernelProfile,
+    LaunchLimits,
+    TimerInfo,
+)
 from gpu_libm_bench.kernels import KernelKind, KernelSpec
 
 
@@ -86,17 +86,22 @@ def config() -> ExperimentConfig:
 def experiment_result(config: ExperimentConfig) -> ExperimentResult:
     assert isinstance(config.metric, LatencyConfig)
     device_info = DeviceInfo(
-        "cuda",
-        0,
-        "test GPU",
-        "sm_120",
-        16,
-        32,
-        2_000_000_000,
-        1024,
-        0,
-        LaunchLimits((2**31 - 1, 65_535, 65_535), (1024, 1024, 64), 1024, 48 * 1024),
-        TimerInfo("timer", 64, 10**9),
+        backend="cuda",
+        id=0,
+        name="test GPU",
+        architecture="sm_120",
+        multiprocessor_count=16,
+        warp_size=32,
+        default_clock_frequency_hz=2_000_000_000,
+        total_memory_bytes=1024,
+        l2_cache_size_bytes=0,
+        launch_limits=LaunchLimits(
+            max_grid_dim=(2**31 - 1, 65_535, 65_535),
+            max_block_dim=(1024, 1024, 64),
+            max_threads_per_block=1024,
+            max_shared_memory_bytes_per_block=48 * 1024,
+        ),
+        timer_info=TimerInfo(source="timer", counter_bits=64, frequency_hz=10**9),
     )
     measurement = latency.LatencyMeasurement(
         domain="core",
@@ -142,9 +147,10 @@ def execution(
     experiment_result: ExperimentResult, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     image_build_info = experiment_result.results[0].image_build_info
-    context = MagicMock()
-    context.__enter__.return_value = context
-    context.device_info = experiment_result.device_info
+    stream = MagicMock(spec=DeviceStream)
+    device = stream.get_device.return_value
+    device.create_stream.return_value = stream
+    stream.__enter__.return_value = stream
 
     llvm = LLVMToolchain(
         Path("/llvm"),
@@ -166,7 +172,7 @@ def execution(
 
     benchmarks = []
     events = []
-    context.latency_events = events
+    stream.latency_events = events
 
     def load_module(image):
         module = Mock()
@@ -179,9 +185,9 @@ def execution(
         module.get_kernel.side_effect = get_kernel
         return module
 
-    context.load_module.side_effect = load_module
+    stream.get_device.return_value.load_module.side_effect = load_module
 
-    def benchmark(context, kernels, *, dependency_cost, config):
+    def benchmark(kernels, *, stream, device_info, dependency_cost, config):
         kernel = next(iter(kernels.values()))
         library = kernel.library
         fixed = (
@@ -209,7 +215,7 @@ def execution(
             )
 
         def make_runner(batches, phase):
-            runner = Mock(device_info=context.device_info)
+            runner = Mock(device_info=device_info)
 
             def measure_batch(
                 kernel, batch, *, num_passes, chain_length, deadline, require_clock
@@ -267,7 +273,12 @@ def execution(
     monkeypatch.setattr(experiment_module, "get_backend_module", Mock())
     monkeypatch.setattr(experiment_module, "build_backend", Mock())
 
-    monkeypatch.setattr(experiment_module, "DeviceContext", Mock(return_value=context))
+    monkeypatch.setattr(experiment_module, "get_device", Mock(return_value=device))
+    monkeypatch.setattr(
+        experiment_module,
+        "get_device_info",
+        Mock(return_value=experiment_result.device_info),
+    )
     monkeypatch.setattr(
         experiment_module,
         "resolve_target",
@@ -292,7 +303,7 @@ def execution(
     )
     monkeypatch.setattr(_latency, "LatencyBenchmark", Mock(side_effect=benchmark))
 
-    return context, benchmarks
+    return stream, benchmarks
 
 
 # Result validation
@@ -606,27 +617,37 @@ def test_run_builds_a_missing_backend(config: ExperimentConfig, execution) -> No
     )
 
 
-@pytest.mark.parametrize(
-    "operation",
-    ["build_kernels", "calibrate_workload"],
-)
-def test_run_propagates_failures_and_closes_the_context(
-    config: ExperimentConfig, execution, monkeypatch: pytest.MonkeyPatch, operation: str
+def test_run_does_not_create_a_stream_when_image_build_fails(
+    config: ExperimentConfig, execution
 ) -> None:
-    context, _ = execution
-    error = RuntimeError(f"{operation} failed")
-    if operation == "calibrate_workload":
-        benchmark = Mock()
-        benchmark.calibrate_workload.side_effect = error
-        monkeypatch.setattr(_latency, "LatencyBenchmark", Mock(return_value=benchmark))
-    else:
-        monkeypatch.setattr(experiment_module, operation, Mock(side_effect=error))
+    stream, _ = execution
+    device = experiment_module.get_device.return_value
+    error = RuntimeError("build_kernels failed")
+    experiment_module.build_kernels.side_effect = error
 
     with pytest.raises(RuntimeError) as caught:
         Experiment(config).run()
 
     assert caught.value is error
-    context.__exit__.assert_called_once()
+    device.create_stream.assert_not_called()
+    stream.__enter__.assert_not_called()
+    stream.__exit__.assert_not_called()
+
+
+def test_run_closes_the_stream_when_calibration_fails(
+    config: ExperimentConfig, execution, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stream, _ = execution
+    error = RuntimeError("calibrate_workload failed")
+    benchmark = Mock()
+    benchmark.calibrate_workload.side_effect = error
+    monkeypatch.setattr(_latency, "LatencyBenchmark", Mock(return_value=benchmark))
+
+    with pytest.raises(RuntimeError) as caught:
+        Experiment(config).run()
+
+    assert caught.value is error
+    stream.__exit__.assert_called_once()
 
 
 @pytest.mark.parametrize(
@@ -653,7 +674,9 @@ def test_latency_control_rejects_unsupported_return_type() -> None:
 
 
 def test_run_latency_reuses_instrumental_calibration(
-    config: ExperimentConfig, monkeypatch: pytest.MonkeyPatch
+    config: ExperimentConfig,
+    experiment_result: ExperimentResult,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert isinstance(config.metric, LatencyConfig)
     metric = replace(
@@ -676,8 +699,11 @@ def test_run_latency_reuses_instrumental_calibration(
         *first_kernels.values(),
     ]
     second_module.get_kernel.side_effect = list(second_kernels.values())
-    context = Mock()
-    context.load_module.side_effect = [first_module, second_module]
+    stream = Mock()
+    stream.get_device.return_value.load_module.side_effect = [
+        first_module,
+        second_module,
+    ]
 
     estimate = latency.DependencyCostEstimate(
         (8192, 32768, 131072), 32.0, failure_reason="clock unavailable"
@@ -688,16 +714,19 @@ def test_run_latency_reuses_instrumental_calibration(
     monkeypatch.setattr(_latency, "LatencyBenchmark", build_benchmark)
 
     results = _latency.run(
-        context,
         config.function,
         build_infos,
         {},
         metric,
+        stream=stream,
+        device_info=experiment_result.device_info,
         ordering_rng=np.random.default_rng(0),
     )
 
     assert [result.image_build_info for result in results] == build_infos
-    assert context.load_module.call_args_list == [call(image) for image in images]
+    assert stream.get_device.return_value.load_module.call_args_list == [
+        call(image) for image in images
+    ]
     _, identity_spec = _latency._get_identity_control("float")
     function_spec = KernelSpec.from_config(config.function, kind=KernelKind.LATENCY)
     assert first_module.get_kernel.call_args_list == [
@@ -711,7 +740,8 @@ def test_run_latency_reuses_instrumental_calibration(
         call("expfLatency8", spec=function_spec),
     ]
     estimate_cost.assert_called_once_with(
-        context,
+        stream=stream,
+        device_info=experiment_result.device_info,
         control_unroll16=control_u16,
         control_unroll64=control_u64,
         warmup_launches=metric.warmup.initial_launches,
@@ -719,29 +749,43 @@ def test_run_latency_reuses_instrumental_calibration(
     )
     assert all(result.dependency_cost is estimate for result in results)
     assert build_benchmark.call_args_list == [
-        call(context, first_kernels, dependency_cost=estimate, config=metric),
-        call(context, second_kernels, dependency_cost=estimate, config=metric),
+        call(
+            first_kernels,
+            stream=stream,
+            device_info=experiment_result.device_info,
+            dependency_cost=estimate,
+            config=metric,
+        ),
+        call(
+            second_kernels,
+            stream=stream,
+            device_info=experiment_result.device_info,
+            dependency_cost=estimate,
+            config=metric,
+        ),
     ]
 
 
 def test_run_latency_with_no_images_does_not_load_modules(
     config: ExperimentConfig,
+    experiment_result: ExperimentResult,
 ) -> None:
     assert isinstance(config.metric, LatencyConfig)
-    context = Mock()
+    stream = Mock()
 
     assert (
         _latency.run(
-            context,
             config.function,
             (),
             {},
             config.metric,
+            stream=stream,
+            device_info=experiment_result.device_info,
             ordering_rng=np.random.default_rng(0),
         )
         == ()
     )
-    context.load_module.assert_not_called()
+    stream.get_device.return_value.load_module.assert_not_called()
 
 
 def test_run_latency_rejects_invalid_chain_limits_before_loading_modules(
@@ -754,19 +798,20 @@ def test_run_latency_rejects_invalid_chain_limits_before_loading_modules(
         chain=replace(config.metric.chain, max_length=2**31),
         stationarity_check=replace(config.metric.stationarity_check, enabled=True),
     )
-    context = Mock()
+    stream = Mock()
     with pytest.raises(
         ValueError, match=r"max_length is 2147483648.*at most 2147483647"
     ):
         _latency.run(
-            context,
             config.function,
             (experiment_result.results[0].image_build_info,),
             {},
             metric,
+            stream=stream,
+            device_info=experiment_result.device_info,
             ordering_rng=np.random.default_rng(0),
         )
-    context.load_module.assert_not_called()
+    stream.get_device.return_value.load_module.assert_not_called()
 
 
 @pytest.mark.parametrize("min_clock_ratio", [0.0, 0.75])
@@ -819,23 +864,28 @@ def test_run_latency_handles_persistent_unavailable_clock(
 
     module = Mock()
     module.get_kernel.side_effect = lambda symbol, *, spec: DeviceKernel(
-        Mock(), spec, symbol=symbol
+        Mock(), spec=spec, backend=experiment_result.device_info.backend, symbol=symbol
     )
-    context = Mock(device_info=experiment_result.device_info)
-    context.load_module.return_value = module
-    context.create_buffer.side_effect = np.zeros
-    context.copy_to_device.side_effect = np.copyto
-    context.copy_to_host.side_effect = np.copyto
-    context.launch_and_profile.side_effect = launch_and_profile
+    stream = Mock(spec=DeviceStream)
+    stream.get_device.return_value.load_module.return_value = module
+    stream.get_device.return_value.create_buffer.side_effect = np.zeros
+    stream.copy_to_device.side_effect = lambda *, destination, source: np.copyto(
+        destination, source
+    )
+    stream.copy_from_device.side_effect = lambda *, destination, source: np.copyto(
+        destination, source
+    )
+    stream.launch_and_profile.side_effect = launch_and_profile
     image = experiment_result.results[0].image_build_info
 
     def run() -> tuple[LatencyResults, ...]:
         return _latency.run(
-            context,
             config.function,
             (image,),
             {"core": generator},
             metric,
+            stream=stream,
+            device_info=experiment_result.device_info,
             ordering_rng=np.random.default_rng(0),
         )
 
@@ -870,19 +920,20 @@ def test_run_latency_rejects_duplicate_libraries_before_loading_modules(
 ) -> None:
     config = experiment_result.config
     assert isinstance(config.metric, LatencyConfig)
-    context = Mock()
+    stream = Mock()
     info = experiment_result.results[0].image_build_info
 
     with pytest.raises(ValueError, match="duplicate latency library: 'llvm-libm'"):
         _latency.run(
-            context,
             config.function,
             (info, info),
             {},
             config.metric,
+            stream=stream,
+            device_info=experiment_result.device_info,
             ordering_rng=np.random.default_rng(0),
         )
-    context.load_module.assert_not_called()
+    stream.get_device.return_value.load_module.assert_not_called()
 
 
 def _two_library_config(config: ExperimentConfig) -> ExperimentConfig:
@@ -905,7 +956,7 @@ def _two_library_config(config: ExperimentConfig) -> ExperimentConfig:
 def test_run_measures_each_library_with_the_same_domain_inputs(
     config: ExperimentConfig, execution, tmp_path: Path, fixed_workload: bool
 ) -> None:
-    context, benchmarks = execution
+    stream, benchmarks = execution
     config = _two_library_config(config)
     assert isinstance(config.metric, LatencyConfig)
     if fixed_workload:
@@ -977,7 +1028,7 @@ def test_run_measures_each_library_with_the_same_domain_inputs(
 
         events = [
             (phase, library)
-            for phase, library, name in context.latency_events
+            for phase, library, name in stream.latency_events
             if name == domain
         ]
         calibrated, work = events[:2], events[2:]
@@ -1000,16 +1051,27 @@ def test_run_measures_each_library_with_the_same_domain_inputs(
         assert set(collected[:2]) == set(collected[2:4]) == {"other", "llvm-libm"}
         assert collected[4:] == ([] if fixed_workload else ["other", "other"])
 
-    assert result.device_info == context.device_info
+    assert result.device_info is experiment_module.get_device_info.return_value
+    experiment_module.get_device_info.assert_called_once_with(
+        stream.get_device.return_value
+    )
+    assert (
+        experiment_module.resolve_target.call_args.kwargs["device_info"]
+        is result.device_info
+    )
+    assert (
+        _latency.estimate_dependency_cost.call_args.kwargs["device_info"]
+        is result.device_info
+    )
     assert result.config.backend.architecture == "sm_120"
     assert config.backend.architecture is None
 
     experiment_module.build_backend.assert_not_called()
-    context.__exit__.assert_called_once()
-    events = tuple(context.latency_events)
-    context.latency_events.clear()
+    stream.__exit__.assert_called_once()
+    events = tuple(stream.latency_events)
+    stream.latency_events.clear()
     Experiment(config).run()
-    assert tuple(context.latency_events) == events
+    assert tuple(stream.latency_events) == events
 
 
 @pytest.mark.parametrize("slow_turn_s", [4.0, 5.0])
@@ -1019,7 +1081,7 @@ def test_latency_timeout_counts_only_each_librarys_turns(
     monkeypatch: pytest.MonkeyPatch,
     slow_turn_s: float,
 ) -> None:
-    context, _ = execution
+    stream, _ = execution
     config = _two_library_config(config)
     assert isinstance(config.metric, LatencyConfig)
     config = replace(
@@ -1042,7 +1104,7 @@ def test_latency_timeout_counts_only_each_librarys_turns(
         _latency,
         "monotonic",
         lambda: sum(
-            durations[phase, library] for phase, library, _ in context.latency_events
+            durations[phase, library] for phase, library, _ in stream.latency_events
         ),
     )
 
@@ -1060,15 +1122,15 @@ def test_latency_timeout_counts_only_each_librarys_turns(
         ):
             experiment.run()
         # The second and final collection turn for this library exceeded its balance.
-        assert context.latency_events.count(("collect", "llvm-libm", "core")) == 2
-        context.__exit__.assert_called_once()
+        assert stream.latency_events.count(("collect", "llvm-libm", "core")) == 2
+        stream.__exit__.assert_called_once()
 
 
 @pytest.mark.parametrize("first_library_switches", [False, True])
 def test_latency_fixed_workload_tracks_switches_between_domains(
     config: ExperimentConfig, execution, first_library_switches: bool
 ) -> None:
-    context, _ = execution
+    stream, _ = execution
     config = _two_library_config(config)
     assert isinstance(config.metric, LatencyConfig)
     config = replace(
@@ -1094,7 +1156,7 @@ def test_latency_fixed_workload_tracks_switches_between_domains(
     def work(domain):
         return [
             (phase, library)
-            for phase, library, name in context.latency_events
+            for phase, library, name in stream.latency_events
             if name == domain and phase != "calibrate"
         ]
 
@@ -1117,7 +1179,7 @@ def test_latency_warmup_and_collection_share_turn_budget(
     monkeypatch: pytest.MonkeyPatch,
     warmup_s: float,
 ) -> None:
-    context, benchmarks = execution
+    stream, benchmarks = execution
     config = _two_library_config(config)
     assert isinstance(config.metric, LatencyConfig)
     config = replace(
@@ -1135,7 +1197,7 @@ def test_latency_warmup_and_collection_share_turn_budget(
     monkeypatch.setattr(
         _latency,
         "monotonic",
-        lambda: sum(durations[phase] for phase, _, _ in context.latency_events),
+        lambda: sum(durations[phase] for phase, _, _ in stream.latency_events),
     )
     experiment = Experiment(config)
     experiment.ordering_rng = Mock()
@@ -1185,8 +1247,11 @@ def test_throughput_interleaves_libraries_with_resident_warmup_and_case_budgets(
                 ],
             )
         )
-    context, _ = execution
-    context.device_info = replace(context.device_info, total_memory_bytes=1 << 30)
+    stream, _ = execution
+    device_info = replace(
+        experiment_module.get_device_info.return_value, total_memory_bytes=1 << 30
+    )
+    experiment_module.get_device_info.return_value = device_info
     experiment = Experiment(_two_library_config(config))
     experiment.ordering_rng = Mock()
     experiment.ordering_rng.permutation.side_effect = [
@@ -1201,10 +1266,12 @@ def test_throughput_interleaves_libraries_with_resident_warmup_and_case_budgets(
                 spec=DeviceKernel,
                 symbol=symbol,
                 library=image.library,
-                info=KernelInfo(256, 16, 0, 0),
             )
             kernel.spec = spec
-            kernel.max_active_blocks_per_multiprocessor.return_value = 1
+            kernel.get_attribute.side_effect = {
+                KernelAttribute.MAX_THREADS_PER_BLOCK: 256
+            }.__getitem__
+            kernel.get_max_active_blocks_per_multiprocessor.return_value = 1
             return kernel
 
         module = Mock()
@@ -1216,8 +1283,8 @@ def test_throughput_interleaves_libraries_with_resident_warmup_and_case_budgets(
 
     def record(phase, kernel, size):
         nonlocal now
-        data = context.copy_to_device.call_args.args[1][: int(size)]
-        events.append((phase, kernel.library, context.copy_to_device.call_count, data))
+        data = stream.copy_to_device.call_args.kwargs["source"][: int(size)]
+        events.append((phase, kernel.library, stream.copy_to_device.call_count, data))
         now += (
             0.5
             if phase == "warmup"
@@ -1235,9 +1302,9 @@ def test_throughput_interleaves_libraries_with_resident_warmup_and_case_budgets(
 
     from gpu_libm_bench.benchmarks.throughput import _runner
 
-    context.load_module.side_effect = load_module
-    context.launch.side_effect = launch
-    context.launch_and_profile.side_effect = profile
+    stream.get_device.return_value.load_module.side_effect = load_module
+    stream.launch.side_effect = launch
+    stream.launch_and_profile.side_effect = profile
     monkeypatch.setattr(_throughput, "monotonic", lambda: now)
     monkeypatch.setattr(_runner, "monotonic", lambda: now)
 
@@ -1249,12 +1316,21 @@ def test_throughput_interleaves_libraries_with_resident_warmup_and_case_budgets(
             experiment.run()
         return
 
-    results = experiment.run().results_for(ThroughputResults)
+    result = experiment.run()
+    results = result.results_for(ThroughputResults)
+    experiment_module.get_device_info.assert_called_once_with(
+        stream.get_device.return_value
+    )
+    assert result.device_info is device_info
+    assert all(
+        library["core"].measurement.device_info is result.device_info
+        for library in results
+    )
     assert [result.image_build_info.image.library for result in results] == [
         "other",
         "llvm-libm",
     ]
-    assert context.load_module.call_count == 2
+    assert stream.get_device.return_value.load_module.call_count == 2
     assert [event[:3] for event in events] == [
         ("measure", "other", 1),
         ("warmup", "llvm-libm", 2),

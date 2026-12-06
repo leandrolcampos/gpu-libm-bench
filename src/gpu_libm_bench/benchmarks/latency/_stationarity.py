@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Stationarity checks across chain lengths and pass counts."""
+"""Paired stationarity checks for latency."""
 
 from dataclasses import dataclass
 from enum import StrEnum
@@ -25,7 +25,7 @@ from numpy.typing import NDArray
 
 from gpu_libm_bench import inputs
 from gpu_libm_bench.configs import StationarityCheckConfig
-from gpu_libm_bench.devices import DeviceKernel
+from gpu_libm_bench.gpu import DeviceKernel
 
 from .._batch_stream import next_checked_batch
 from .._config_validation import validate_stationarity_config
@@ -41,8 +41,6 @@ from ._observations import DependencyCostDiscount, compute_latencies
 from ._runner import KernelRunner
 
 _BATCH_SIZE = 8
-_MIN_ROUNDS = 16
-_MAX_ROUNDS = 64
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -139,7 +137,9 @@ class LatencyStationarityChecker:
                 )
             self._domain = input_generator.domain
             self._batches = input_generator.batches(_BATCH_SIZE)
-            self._stages = plan_doubling_stages(_MIN_ROUNDS, _MAX_ROUNDS)
+            min_rounds = 16
+            max_rounds = 64
+            self._stages = plan_doubling_stages(min_rounds, max_rounds)
             self._alphas = spend_stage_alphas(
                 config.confidence_level, len(self._stages)
             )

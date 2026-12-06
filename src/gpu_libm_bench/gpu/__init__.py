@@ -14,25 +14,40 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""GPU devices, execution contexts, and modules."""
+"""GPU execution API."""
 
-from .context import DeviceContext, DeviceInfo, LaunchLimits, TimerInfo
+from .device import (
+    Device,
+    DeviceAttribute,
+    DeviceInfo,
+    LaunchLimits,
+    get_device,
+    get_device_count,
+    get_device_info,
+    get_supported_backends,
+)
 from .launch import LaunchConfig
 from .memory import DeviceBuffer
-from .module import DeviceImage, DeviceKernel, DeviceModule, KernelInfo
-from .profiling import KernelMetric, KernelProfile
+from .module import DeviceKernel, DeviceModule, KernelAttribute
+from .profiling import KernelMetric, KernelProfile, TimerInfo
+from .stream import DeviceStream
 
 __all__ = [
-    "LaunchLimits",
-    "TimerInfo",
-    "DeviceInfo",
-    "DeviceContext",
-    "LaunchConfig",
+    "Device",
+    "DeviceAttribute",
     "DeviceBuffer",
-    "DeviceImage",
-    "KernelInfo",
+    "DeviceInfo",
     "DeviceKernel",
     "DeviceModule",
+    "DeviceStream",
+    "KernelAttribute",
     "KernelMetric",
     "KernelProfile",
+    "LaunchConfig",
+    "LaunchLimits",
+    "TimerInfo",
+    "get_device",
+    "get_device_count",
+    "get_device_info",
+    "get_supported_backends",
 ]

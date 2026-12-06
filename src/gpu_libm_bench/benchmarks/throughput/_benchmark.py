@@ -20,7 +20,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 
 from gpu_libm_bench.configs import ThroughputConfig
-from gpu_libm_bench.devices import DeviceContext, DeviceKernel
+from gpu_libm_bench.gpu import DeviceInfo, DeviceKernel, DeviceStream
 from gpu_libm_bench.inputs import InputGenerator
 
 from .._throttle import ThrottlePolicy
@@ -35,9 +35,10 @@ from ._runner import KernelRunner
 class ThroughputBenchmark:
     def __init__(
         self,
-        context: DeviceContext,
         kernels: Mapping[int, DeviceKernel],
         *,
+        stream: DeviceStream,
+        device_info: DeviceInfo,
         config: ThroughputConfig,
     ) -> None:
         config = deepcopy(config)
@@ -48,7 +49,7 @@ class ThroughputBenchmark:
         _validate_workload_symbols(self._kernels)
 
         self._search_plan = plan_throughput_geometries(
-            context.device_info,
+            device_info,
             self._kernels,
             unroll_factors=geometry.unroll_factors,
             block_sizes=geometry.block_sizes,
@@ -57,8 +58,9 @@ class ThroughputBenchmark:
             max_memory_ratio=config.batch.max_memory_ratio,
         )
         self._runner = KernelRunner(
-            context,
             self._kernels[geometry.unroll_factors[0]].spec,
+            stream=stream,
+            device_info=device_info,
             throttle=ThrottlePolicy.from_config(config.throttle),
         )
         self._config = config
@@ -119,7 +121,7 @@ def _validate_workload_symbols(kernels: Mapping[int, DeviceKernel]) -> None:
     for factor, kernel in kernels.items():
         suffix = f"Throughput{factor}"
         symbol = kernel.symbol
-        if symbol is None or not symbol.endswith(suffix) or symbol == suffix:
+        if not symbol.endswith(suffix) or symbol == suffix:
             raise ValueError(
                 f"throughput kernel symbol {symbol!r} must match <function>{suffix} "
                 f"for unroll factor {factor}"

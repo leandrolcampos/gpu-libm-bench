@@ -14,44 +14,34 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Typed device memory resources."""
+"""Typed GPU memory buffers."""
 
-from typing import TYPE_CHECKING, Generic, TypeVar, cast
+from typing import TYPE_CHECKING, Generic, TypeVar
 
 import numpy as np
-from numpy.typing import DTypeLike
 
 from gpu_libm_bench.types import Scalar
 
 if TYPE_CHECKING:
-    from gpu_libm_bench.backends import _cuda  # pyright: ignore[reportMissingModuleSource]
+    from gpu_libm_bench.backends import NativeDeviceBuffer
 
 
 T = TypeVar("T", bound=Scalar)
 
 
 class DeviceBuffer(Generic[T]):  # noqa: UP046 -- Keep the scalar type invariant.
-    def __init__(self, native: "_cuda.DeviceBuffer", dtype: np.dtype[T]) -> None:
+    def __init__(self, native: "NativeDeviceBuffer", /, *, dtype: np.dtype[T]) -> None:
         self._native = native
         self._dtype = dtype
+
+    @property
+    def num_elements(self) -> int:
+        return self.num_bytes // self.dtype.itemsize
 
     @property
     def dtype(self) -> np.dtype[T]:
         return self._dtype
 
     @property
-    def size(self) -> int:
-        return self.num_bytes // self.dtype.itemsize
-
-    @property
     def num_bytes(self) -> int:
         return self._native.num_bytes
-
-
-def _buffer_dtype(dtype: DTypeLike) -> np.dtype[Scalar]:
-    resolved = np.dtype(dtype)
-    if resolved.kind not in "biufc" or not resolved.isnative:
-        raise TypeError(
-            f"device buffers require a native numeric dtype, got {resolved}"
-        )
-    return cast("np.dtype[Scalar]", resolved)

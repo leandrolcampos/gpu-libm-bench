@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Timer quantum and dependency cost calibration with identity kernels."""
+"""Dependency cost calibration with identity kernels."""
 
 from collections.abc import Sequence
 from dataclasses import KW_ONLY, dataclass, replace
@@ -26,7 +26,7 @@ from numpy.typing import NDArray
 
 from gpu_libm_bench import inputs
 from gpu_libm_bench.configs import ThrottleConfig
-from gpu_libm_bench.devices import DeviceContext, DeviceInfo, DeviceKernel
+from gpu_libm_bench.gpu import DeviceInfo, DeviceKernel, DeviceStream
 from gpu_libm_bench.kernels import KernelArgument
 
 from .._throttle import ThrottlePolicy
@@ -36,13 +36,16 @@ from ._runner import KernelRunner
 _NUM_PASSES = 2
 _SHORT_LENGTH = 16
 _LENGTHS = (8192, 32768, 131072)
-_BATCH_SIZE = 5
-_MAX_RELATIVE_SLOPE_DIFFERENCE = 0.05
 _IDENTITY_NAMES = {
     "float16": "idf16",
     "float32": "idf",
     "float64": "id",
 }
+
+
+# ===----------------------------------------------------------------------=== #
+# Calibration
+# ===----------------------------------------------------------------------=== #
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,8 +83,9 @@ def get_identity_function_name(dtype: str) -> str:
 
 
 def estimate_dependency_cost(
-    context: DeviceContext,
     *,
+    stream: DeviceStream,
+    device_info: DeviceInfo,
     control_unroll16: DeviceKernel,
     control_unroll64: DeviceKernel,
     warmup_launches: int = 4,
@@ -98,7 +102,9 @@ def estimate_dependency_cost(
     throttle = (
         None if throttle_config is None else ThrottlePolicy.from_config(throttle_config)
     )
-    runner = KernelRunner(context, control_unroll16.spec, throttle=throttle)
+    runner = KernelRunner(
+        control_unroll16.spec, stream=stream, device_info=device_info, throttle=throttle
+    )
     input_spec, control_dtype = _validate_identity_controls(
         runner, control_unroll16=control_unroll16, control_unroll64=control_unroll64
     )
@@ -106,12 +112,12 @@ def estimate_dependency_cost(
     lengths = _LENGTHS
     runner.validate_chain_parameters(num_passes=_NUM_PASSES, chain_length=_SHORT_LENGTH)
     runner.validate_chain_parameters(num_passes=_NUM_PASSES, chain_length=max(lengths))
-    device_info = context.device_info
     timer_hz = device_info.timer_info.frequency_hz
     deadline = monotonic() + timeout_s
+    batch_size = 5
     batch = inputs.InputBatch(
         domain="identity",
-        inputs={input_spec.name: np.zeros(_BATCH_SIZE, dtype=input_spec.dtype)},
+        inputs={input_spec.name: np.zeros(batch_size, dtype=input_spec.dtype)},
     )
 
     observed_ticks: list[NDArray[np.uint64]] = []
@@ -205,6 +211,11 @@ def resolve_dependency_discount(
     return DependencyCostDiscount(dependency_cost.cycles_per_call)
 
 
+# ===----------------------------------------------------------------------=== #
+# Control measurement
+# ===----------------------------------------------------------------------=== #
+
+
 def _validate_identity_controls(
     runner: KernelRunner,
     *,
@@ -265,6 +276,11 @@ def _measure_control_cycles(
         cycles[row] = ticks * cycles_per_tick
         max_cycles_per_timer_tick = max(max_cycles_per_timer_tick, cycles_per_tick)
     return cycles, max_cycles_per_timer_tick
+
+
+# ===----------------------------------------------------------------------=== #
+# Cost estimation
+# ===----------------------------------------------------------------------=== #
 
 
 def _estimate_timer_quantum_ns(
@@ -351,7 +367,8 @@ def _fit_control_slope(
         return None, "timing increase too small to resolve"
 
     slopes = growth / np.diff(lengths)
-    if np.ptp(slopes) > _MAX_RELATIVE_SLOPE_DIFFERENCE * np.mean(slopes):
+    max_relative_slope_difference = 0.05
+    if np.ptp(slopes) > max_relative_slope_difference * np.mean(slopes):
         return None, "cycles/call varied across chain lengths"
 
     cycles_per_call, _ = np.polyfit(lengths, medians, deg=1)

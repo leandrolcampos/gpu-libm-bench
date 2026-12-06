@@ -14,12 +14,12 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Internal CUDA device state, context activation, and diagnostics.
+// Internal CUDA driver support.
 //
 //===----------------------------------------------------------------------===//
 
-#ifndef GPU_LIBM_BENCH_CUDA_UTILS_HPP
-#define GPU_LIBM_BENCH_CUDA_UTILS_HPP
+#ifndef GPU_LIBM_BENCH_CUDA_DRIVER_HPP
+#define GPU_LIBM_BENCH_CUDA_DRIVER_HPP
 
 #include "Expected.hpp"
 
@@ -55,7 +55,8 @@ public:
   DeviceStateTy(const DeviceStateTy &) = delete;
   DeviceStateTy &operator=(const DeviceStateTy &) = delete;
 
-  static Expected<std::shared_ptr<DeviceStateTy>> create(int DeviceID);
+  // Each call acquires a primary context retention owned by the returned state.
+  static Expected<std::shared_ptr<DeviceStateTy>> create(CUdevice Device);
   CUcontext getContext() const noexcept { return Context; }
 
 private:
@@ -69,4 +70,4 @@ private:
 } // namespace detail
 } // namespace gpu_libm_bench::cuda
 
-#endif // GPU_LIBM_BENCH_CUDA_UTILS_HPP
+#endif // GPU_LIBM_BENCH_CUDA_DRIVER_HPP
