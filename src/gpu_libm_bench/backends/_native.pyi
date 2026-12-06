@@ -14,11 +14,11 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Python interface to the CUDA backend."""
+"""Python interface to native GPU backend extensions."""
 
 from collections.abc import Set
 from enum import Enum
-from typing import TypedDict
+from typing import Protocol, TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
@@ -105,6 +105,10 @@ class DeviceContext:
         metrics: Set[KernelMetric],
     ) -> KernelProfile: ...
 
-def device_count() -> int: ...
-def get_device_info(device_id: int = 0) -> DeviceInfo: ...
-def _set_images_build_root(root: str) -> None: ...
+class NativeBackendModule(Protocol):
+    DeviceContext: type[DeviceContext]
+    KernelMetric: type[KernelMetric]
+
+    def device_count(self) -> int: ...
+    def get_device_info(self, device_id: int = 0) -> DeviceInfo: ...
+    def _set_images_build_root(self, root: str) -> None: ...

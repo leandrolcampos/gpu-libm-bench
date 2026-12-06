@@ -14,15 +14,13 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Native backend compilation and loading."""
+"""Native backend compilation."""
 
 import sys
 import sysconfig
 from importlib import import_module
 from importlib.machinery import EXTENSION_SUFFIXES
-from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-from types import ModuleType
 
 from gpu_libm_bench.backends import Backend
 
@@ -34,10 +32,6 @@ from .toolchains import (
     ROCmCoreSDK,
     validate_backend_sdk_compatibility,
 )
-
-
-class BackendModuleNotFoundError(RuntimeError):
-    pass
 
 
 def build_backend(
@@ -113,58 +107,3 @@ def configure_backend(
 
     build.configure()
     return build
-
-
-def get_backend_module(backend: Backend | str) -> ModuleType:
-    backend = Backend(backend)
-    if backend == Backend.HIP:
-        raise NotImplementedError("hip backend is not implemented yet")
-
-    module_name = f"gpu_libm_bench.backends._{backend}"
-    try:
-        module = import_module(module_name)
-    except ModuleNotFoundError as error:
-        if error.name != module_name:
-            raise
-    else:
-        return _initialize_backend_module(module)
-
-    directory = paths.backend_build_directory(backend) / "python"
-    for suffix in EXTENSION_SUFFIXES:
-        path = directory / f"_{backend}{suffix}"
-        if path.is_file():
-            return _initialize_backend_module(
-                _load_backend_module(path, module_name=module_name)
-            )
-
-    raise BackendModuleNotFoundError(
-        f"native backend {module_name!r} was not found in {directory}. "
-        f"Build it with 'python -m gpu_libm_bench.compiler backend backend={backend}'."
-    )
-
-
-def _load_backend_module(path: Path, *, module_name: str) -> ModuleType:
-    path = path.resolve(strict=True)
-
-    existing = sys.modules.get(module_name)
-    if existing is not None:
-        if existing.__file__ is not None and Path(existing.__file__).resolve() == path:
-            return existing
-        raise ValueError(f"backend {module_name!r} is already loaded from another path")
-
-    spec = spec_from_file_location(module_name, path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load backend {module_name!r} from {path}")
-
-    module = module_from_spec(spec)
-    spec.loader.exec_module(module)
-    sys.modules[module_name] = module
-
-    return module
-
-
-def _initialize_backend_module(module: ModuleType) -> ModuleType:
-    if not getattr(module, "_images_build_root_configured", False):
-        module._set_images_build_root(str(paths.images_build_root()))
-        module.__dict__["_images_build_root_configured"] = True
-    return module

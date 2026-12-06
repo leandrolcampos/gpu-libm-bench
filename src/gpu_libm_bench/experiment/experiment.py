@@ -24,12 +24,9 @@ from pathlib import Path
 import numpy as np
 
 from gpu_libm_bench import inputs
+from gpu_libm_bench.backends import BackendModuleNotFoundError, get_backend_module
 from gpu_libm_bench.compiler import paths
-from gpu_libm_bench.compiler.backends import (
-    BackendModuleNotFoundError,
-    build_backend,
-    get_backend_module,
-)
+from gpu_libm_bench.compiler.backends import build_backend
 from gpu_libm_bench.compiler.images import (
     DeviceImageBuildInfo,
     build_kernels,

@@ -21,7 +21,7 @@ import argparse
 from rich.console import Console
 from rich.table import Table
 
-from gpu_libm_bench.compiler.backends import BackendModuleNotFoundError
+from gpu_libm_bench.backends import BackendModuleNotFoundError
 from gpu_libm_bench.devices import DeviceContext
 
 

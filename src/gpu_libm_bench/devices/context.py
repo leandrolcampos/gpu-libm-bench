@@ -20,14 +20,13 @@ from collections.abc import Set
 from dataclasses import dataclass
 from math import isfinite
 from operator import index
-from types import ModuleType, TracebackType
+from types import TracebackType
 from typing import TYPE_CHECKING, Any, overload
 
 import numpy as np
 from numpy.typing import DTypeLike, NDArray
 
-from gpu_libm_bench.backends import Backend
-from gpu_libm_bench.compiler.backends import get_backend_module
+from gpu_libm_bench.backends import Backend, get_backend_module
 from gpu_libm_bench.types import Scalar
 
 from .launch import LaunchConfig
@@ -36,7 +35,7 @@ from .module import DeviceImage, DeviceKernel, DeviceModule
 from .profiling import KernelMetric, KernelProfile
 
 if TYPE_CHECKING:
-    from gpu_libm_bench.backends import _cuda  # pyright: ignore[reportMissingModuleSource]
+    from gpu_libm_bench.backends import NativeBackendModule, NativeDeviceBuffer
 
 _SUPPORTED_BACKENDS = (Backend.CUDA,)
 
@@ -85,9 +84,7 @@ class DeviceContext:
     def __init__(
         self, device_id: int = 0, *, backend: Backend | str = Backend.CUDA
     ) -> None:
-        self._native: _cuda.DeviceContext = _load_backend_module(backend).DeviceContext(
-            device_id
-        )
+        self._native = _load_backend_module(backend).DeviceContext(device_id)
 
         self._backend = Backend(backend)
         self._device_id = device_id
@@ -291,7 +288,7 @@ class DeviceContext:
         self,
         kernel: DeviceKernel,
         kernel_arguments: tuple[DeviceBuffer[Any] | Scalar, ...],
-    ) -> "tuple[_cuda.DeviceBuffer | Scalar, ...]":
+    ) -> "tuple[NativeDeviceBuffer | Scalar, ...]":
         self._ensure_active()
         kernel._validate_arguments(kernel_arguments)
 
@@ -305,7 +302,7 @@ class DeviceContext:
             raise RuntimeError("device context has been released")
 
 
-def _load_backend_module(backend: Backend | str) -> ModuleType:
+def _load_backend_module(backend: Backend | str) -> "NativeBackendModule":
     try:
         return get_backend_module(backend)
     except (ImportError, OSError) as error:

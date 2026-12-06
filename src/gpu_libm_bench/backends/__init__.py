@@ -14,16 +14,19 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Backend identities and native GPU execution backends."""
+"""Backend identities and native backend loading."""
 
-from enum import StrEnum
-from typing import Self
+from typing import TYPE_CHECKING
 
+from ._identity import Backend
+from ._loading import BackendModuleNotFoundError, get_backend_module
 
-class Backend(StrEnum):
-    CUDA = "cuda"
-    HIP = "hip"
+if TYPE_CHECKING:
+    from . import _native  # pyright: ignore[reportMissingModuleSource]
 
-    @classmethod
-    def _missing_(cls, value: object) -> Self:
-        raise ValueError(f"unsupported backend: {value!r}")
+    NativeBackendModule = _native.NativeBackendModule
+    NativeDeviceBuffer = _native.DeviceBuffer
+    NativeDeviceKernel = _native.DeviceKernel
+    NativeDeviceModule = _native.DeviceModule
+
+__all__ = ["Backend", "BackendModuleNotFoundError", "get_backend_module"]

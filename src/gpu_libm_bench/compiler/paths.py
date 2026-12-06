@@ -17,8 +17,11 @@
 """Source and build artifact locations."""
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from gpu_libm_bench.backends import Backend
+if TYPE_CHECKING:
+    # Avoid a runtime import cycle with the backend loader.
+    from gpu_libm_bench.backends import Backend
 
 
 def package_root() -> Path:
@@ -50,7 +53,7 @@ def images_build_root() -> Path:
 
 
 def backend_build_directory(
-    backend: Backend | str, *, root: Path | None = None
+    backend: "Backend | str", *, root: Path | None = None
 ) -> Path:
     return (backends_build_root() if root is None else root) / backend
 
@@ -58,7 +61,7 @@ def backend_build_directory(
 def image_build_directory(
     library: str,
     *,
-    backend: Backend | str,
+    backend: "Backend | str",
     architecture: str,
     root: Path | None = None,
 ) -> Path:

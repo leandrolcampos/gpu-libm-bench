@@ -14,12 +14,11 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Tests for native backend build paths, discovery, and backend SDK compatibility."""
+"""Tests for native backend build paths and SDK compatibility."""
 
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from typing import cast
-from unittest.mock import Mock
 
 import pytest
 
@@ -90,29 +89,3 @@ def test_backend_configuration_rejects_incompatible_backend_sdk(
 ) -> None:
     with pytest.raises(error, match=message):
         configure_backend(backend, backend_sdk=cast(BackendSDK, backend_sdk))
-
-
-def test_backend_initialization_retries_failures_and_reuses_success(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    module = ModuleType("gpu_libm_bench.backends._cuda")
-    initialize = Mock(side_effect=[RuntimeError("initialization failed"), None])
-    module._set_images_build_root = initialize
-    monkeypatch.setattr(backends, "import_module", lambda _: module)
-    monkeypatch.setattr(backends.paths, "build_root", lambda: tmp_path / "build")
-
-    with pytest.raises(RuntimeError, match="initialization failed"):
-        backends.get_backend_module("cuda")
-
-    assert backends.get_backend_module("cuda") is module
-    assert backends.get_backend_module("cuda") is module
-    assert initialize.call_count == 2
-    initialize.assert_called_with(str(tmp_path / "build/kernels"))
-
-
-@pytest.mark.parametrize(
-    ("backend", "error"), [("hip", NotImplementedError), ("unknown", ValueError)]
-)
-def test_backend_module_selection_rejects_unavailable_backends(backend, error) -> None:
-    with pytest.raises(error):
-        backends.get_backend_module(backend)

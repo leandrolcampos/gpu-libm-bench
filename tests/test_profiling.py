@@ -33,15 +33,18 @@ from gpu_libm_bench.devices import context as context_module
 
 
 @pytest.fixture
-def context(monkeypatch: pytest.MonkeyPatch) -> DeviceContext:
+def backend() -> Mock:
     backend = Mock()
     backend.KernelMetric = Enum(
         "NativeKernelMetric", {"CLOCK_FREQUENCY": 0, "DURATION": 1}
     )
     backend.DeviceContext.return_value.released = False
-    monkeypatch.setattr(
-        "gpu_libm_bench.devices.context._load_backend_module", lambda name: backend
-    )
+    return backend
+
+
+@pytest.fixture
+def context(backend: Mock, monkeypatch: pytest.MonkeyPatch) -> DeviceContext:
+    monkeypatch.setattr(context_module, "get_backend_module", lambda name: backend)
     return DeviceContext()
 
 
@@ -54,9 +57,8 @@ def context(monkeypatch: pytest.MonkeyPatch) -> DeviceContext:
     ],
 )
 def test_profile_converts_arguments_metrics_and_result(
-    context: DeviceContext, metrics: set[KernelMetric]
+    context: DeviceContext, backend: Mock, metrics: set[KernelMetric]
 ) -> None:
-    backend = context_module._load_backend_module(context.backend)
     kernel = Mock()
     buffer = DeviceBuffer(Mock(), np.dtype(np.float32))
     scalar = np.uint64(1)

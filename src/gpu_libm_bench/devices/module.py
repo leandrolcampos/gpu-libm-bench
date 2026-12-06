@@ -29,7 +29,7 @@ from gpu_libm_bench.types import Scalar
 from .memory import DeviceBuffer
 
 if TYPE_CHECKING:
-    from gpu_libm_bench.backends import _cuda  # pyright: ignore[reportMissingModuleSource]
+    from gpu_libm_bench.backends import NativeDeviceKernel, NativeDeviceModule
     from gpu_libm_bench.compiler.targets import CompilationTarget
 
 
@@ -53,7 +53,7 @@ class KernelInfo:
 class DeviceKernel:
     def __init__(
         self,
-        native: "_cuda.DeviceKernel",
+        native: "NativeDeviceKernel",
         spec: KernelSpec,
         *,
         symbol: str | None = None,
@@ -124,7 +124,7 @@ class DeviceKernel:
 
 
 class DeviceModule:
-    def __init__(self, native: "_cuda.DeviceModule", image: DeviceImage) -> None:
+    def __init__(self, native: "NativeDeviceModule", image: DeviceImage) -> None:
         self._native = native
         self._image = image
 

@@ -27,7 +27,7 @@ import numpy as np
 import pytest
 from hydra import compose, initialize_config_module
 
-from gpu_libm_bench.compiler.backends import get_backend_module
+from gpu_libm_bench.backends import get_backend_module
 from gpu_libm_bench.compiler.images import resolve_device_image
 from gpu_libm_bench.compiler.targets import CompilationTarget
 from gpu_libm_bench.configs import (

@@ -26,9 +26,9 @@ import pytest
 from hydra.core.config_store import ConfigStore
 from hydra.errors import ConfigCompositionException
 
+from gpu_libm_bench.backends import BackendModuleNotFoundError
 from gpu_libm_bench.compiler import __main__ as build_cli
 from gpu_libm_bench.compiler._cmake import CMakeBuild
-from gpu_libm_bench.compiler.backends import BackendModuleNotFoundError
 from gpu_libm_bench.compiler.libraries import LibraryUnavailableError, ResolvedLibrary
 from gpu_libm_bench.compiler.targets import CompilationTarget, TargetUnavailableError
 from gpu_libm_bench.compiler.toolchains import (

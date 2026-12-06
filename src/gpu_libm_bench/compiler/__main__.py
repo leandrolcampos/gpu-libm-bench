@@ -30,6 +30,7 @@ from hydra.core.global_hydra import GlobalHydra
 from hydra.core.override_parser.overrides_parser import OverridesParser
 from hydra.core.override_parser.types import Override
 
+from gpu_libm_bench.backends import BackendModuleNotFoundError
 from gpu_libm_bench.configs import (
     BackendConfig,
     BuildConfig,
@@ -42,7 +43,7 @@ from gpu_libm_bench.devices import DeviceContext, DeviceInfo
 from . import paths
 from ._cmake import CMakeBuild
 from ._commands import run_tool
-from .backends import BackendModuleNotFoundError, build_backend, configure_backend
+from .backends import build_backend, configure_backend
 from .images import build_kernels, configure_kernels
 from .libraries import LibraryUnavailableError, ResolvedLibrary, resolve_library
 from .targets import CompilationTarget, TargetUnavailableError, resolve_target

@@ -24,7 +24,8 @@ from unittest.mock import Mock, PropertyMock
 
 import pytest
 
-from gpu_libm_bench.compiler import backends
+from gpu_libm_bench.backends import BackendModuleNotFoundError, _loading
+from gpu_libm_bench.compiler import paths
 from gpu_libm_bench.devices import (
     DeviceContext,
     DeviceKernel,
@@ -130,8 +131,8 @@ def test_query_discovers_and_reuses_backend(
     module_name = "gpu_libm_bench.backends._cuda"
     monkeypatch.setitem(sys.modules, module_name, None)
     monkeypatch.delitem(sys.modules, module_name)
-    monkeypatch.setattr(backends.paths, "build_root", lambda: tmp_path)
-    monkeypatch.setattr(backends, "EXTENSION_SUFFIXES", [".py"])
+    monkeypatch.setattr(paths, "build_root", lambda: tmp_path)
+    monkeypatch.setattr(_loading, "EXTENSION_SUFFIXES", [".py"])
 
     directory = tmp_path / "backends/cuda/python"
     directory.mkdir(parents=True)
@@ -147,7 +148,7 @@ def test_query_discovers_and_reuses_backend(
     path.unlink()
     assert DeviceContext.device_count() == 2
     module = sys.modules[module_name]
-    assert module.roots == [str(backends.paths.images_build_root())]
+    assert module.roots == [str(paths.images_build_root())]
 
 
 def test_missing_backend_has_an_actionable_diagnostic(
@@ -159,11 +160,11 @@ def test_missing_backend_has_an_actionable_diagnostic(
     def missing_module(name: str) -> None:
         raise ModuleNotFoundError(f"No module named {name!r}", name=name)
 
-    monkeypatch.setattr(backends.paths, "build_root", lambda: tmp_path)
-    monkeypatch.setattr(backends, "import_module", missing_module)
+    monkeypatch.setattr(paths, "build_root", lambda: tmp_path)
+    monkeypatch.setattr(_loading, "import_module", missing_module)
 
     with pytest.raises(
-        backends.BackendModuleNotFoundError,
+        BackendModuleNotFoundError,
         match="python -m gpu_libm_bench.compiler backend backend=cuda",
     ) as error:
         DeviceContext.device_count()
@@ -186,13 +187,13 @@ def test_backend_dependency_failure_is_preserved(
     def broken_module(name: str) -> None:
         raise error
 
-    monkeypatch.setattr(backends, "import_module", broken_module)
+    monkeypatch.setattr(_loading, "import_module", broken_module)
 
     with pytest.raises(RuntimeError) as caught:
         DeviceContext.device_count()
 
     assert caught.value.__cause__ is error
-    assert not isinstance(caught.value, backends.BackendModuleNotFoundError)
+    assert not isinstance(caught.value, BackendModuleNotFoundError)
 
 
 @pytest.mark.parametrize(
