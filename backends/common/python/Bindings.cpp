@@ -18,7 +18,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "Context.hpp"
+#include "Device.hpp"
+#include "Stream.hpp"
 
 #include <pybind11/native_enum.h>
 #include <pybind11/numpy.h>
@@ -29,8 +30,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <limits>
+#include <set>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifndef GPU_LIBM_BENCH_PYTHON_MODULE
@@ -225,9 +230,22 @@ struct LaunchArguments {
 } // namespace
 
 PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
-  py::native_enum<KernelMetric>(Module, "KernelMetric", "enum.Enum")
-      .value("CLOCK_FREQUENCY", KernelMetric::ClockFrequency)
-      .value("DURATION", KernelMetric::Duration)
+  py::native_enum<DeviceAttribute>(Module, "DeviceAttribute", "enum.Enum")
+      .value("MULTIPROCESSOR_COUNT", DeviceAttribute::MultiprocessorCount)
+      .value("WARP_SIZE", DeviceAttribute::WarpSize)
+      .value("DEFAULT_CLOCK_FREQUENCY_HZ",
+             DeviceAttribute::DefaultClockFrequencyHz)
+      .value("TOTAL_MEMORY_BYTES", DeviceAttribute::TotalMemoryBytes)
+      .value("L2_CACHE_SIZE_BYTES", DeviceAttribute::L2CacheSizeBytes)
+      .value("MAX_GRID_DIM_X", DeviceAttribute::MaxGridDimX)
+      .value("MAX_GRID_DIM_Y", DeviceAttribute::MaxGridDimY)
+      .value("MAX_GRID_DIM_Z", DeviceAttribute::MaxGridDimZ)
+      .value("MAX_BLOCK_DIM_X", DeviceAttribute::MaxBlockDimX)
+      .value("MAX_BLOCK_DIM_Y", DeviceAttribute::MaxBlockDimY)
+      .value("MAX_BLOCK_DIM_Z", DeviceAttribute::MaxBlockDimZ)
+      .value("MAX_THREADS_PER_BLOCK", DeviceAttribute::MaxThreadsPerBlock)
+      .value("MAX_SHARED_MEMORY_BYTES_PER_BLOCK",
+             DeviceAttribute::MaxSharedMemoryBytesPerBlock)
       .finalize();
 
   py::native_enum<KernelAttribute>(Module, "KernelAttribute", "enum.Enum")
@@ -237,6 +255,11 @@ PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
       .value("REGISTERS_PER_THREAD", KernelAttribute::RegistersPerThread)
       .value("LOCAL_MEMORY_BYTES_PER_THREAD",
              KernelAttribute::LocalMemoryBytesPerThread)
+      .finalize();
+
+  py::native_enum<KernelMetric>(Module, "KernelMetric", "enum.Enum")
+      .value("CLOCK_FREQUENCY", KernelMetric::ClockFrequency)
+      .value("DURATION", KernelMetric::Duration)
       .finalize();
 
   py::class_<DeviceBuffer>(Module, "DeviceBuffer")
@@ -272,42 +295,76 @@ PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
           },
           py::arg("symbol"));
 
-  py::class_<DeviceContext>(Module, "DeviceContext")
-      .def(py::init([](int DeviceID) {
-             return unwrap(DeviceContext::create(DeviceID));
-           }),
-           py::arg("device_id") = 0)
+  auto DeviceClass = py::class_<Device>(Module, "Device");
+  auto StreamClass = py::class_<DeviceStream>(Module, "DeviceStream");
 
-      .def("release", [](DeviceContext &Context) { unwrap(Context.release()); })
-      .def_property_readonly("released", &DeviceContext::isReleased)
-
+  DeviceClass.def("get_id", &Device::getID)
+      .def("get_name",
+           [](const Device &SelectedDevice) {
+             return unwrap(SelectedDevice.getName());
+           })
+      .def("get_architecture",
+           [](const Device &SelectedDevice) {
+             return unwrap(SelectedDevice.getArchitecture());
+           })
+      .def(
+          "get_attribute",
+          [](const Device &SelectedDevice, DeviceAttribute Attribute) {
+            return unwrap(SelectedDevice.getAttribute(Attribute));
+          },
+          py::arg("attribute"))
+      .def("get_timer_info",
+           [](const Device &SelectedDevice) {
+             auto Timer = unwrap(SelectedDevice.getTimerInfo());
+             py::dict Result;
+             Result["source"] = Timer.Source;
+             Result["counter_bits"] = Timer.CounterBits;
+             Result["frequency_hz"] = Timer.FrequencyHz;
+             return Result;
+           })
       .def(
           "create_buffer",
-          [](const DeviceContext &Context, py::ssize_t NumBytes) {
+          [](const Device &SelectedDevice, py::ssize_t NumBytes) {
             if (NumBytes < 0)
               throw py::value_error(
                   "device buffer byte size must be nonnegative");
 
-            return unwrap(
-                Context.createBuffer(static_cast<std::size_t>(NumBytes)));
+            return unwrap(SelectedDevice.createBuffer(
+                static_cast<std::size_t>(NumBytes)));
           },
           py::arg("num_bytes"))
 
       .def(
+          "load_module",
+          [](const Device &SelectedDevice,
+             const std::filesystem::path &ImagePath) {
+            return unwrap(SelectedDevice.loadModule(ImagePath));
+          },
+          py::arg("image_path"))
+
+      .def("create_stream", [](const Device &SelectedDevice) {
+        return unwrap(SelectedDevice.createStream());
+      });
+
+  StreamClass.def("get_device", &DeviceStream::getDevice)
+      .def("is_released", &DeviceStream::isReleased)
+      .def("release", [](DeviceStream &Stream) { unwrap(Stream.release()); })
+
+      .def(
           "copy_to_device",
-          [](const DeviceContext &Context, DeviceBuffer &Destination,
+          [](DeviceStream &Stream, DeviceBuffer &Destination,
              py::handle Source) {
             auto Array = requireArray(Source, false);
 
             unwrap(
-                Context.copyToDevice(Destination, Array.data(),
-                                     static_cast<std::size_t>(Array.nbytes())));
+                Stream.copyToDevice(Destination, Array.data(),
+                                    static_cast<std::size_t>(Array.nbytes())));
           },
-          py::arg("destination"), py::arg("source"))
+          py::kw_only(), py::arg("destination"), py::arg("source"))
 
       .def(
-          "copy_to_host",
-          [](const DeviceContext &Context, py::handle Destination,
+          "copy_from_device",
+          [](DeviceStream &Stream, py::handle Destination,
              const DeviceBuffer &Source) {
             auto Array = requireArray(Destination, true);
             auto NumBytes = Source.getNumBytes();
@@ -316,33 +373,27 @@ PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
               throw py::value_error(
                   "copy exceeds destination host array capacity");
 
-            unwrap(Context.copyToHost(Array.mutable_data(), Source, NumBytes));
+            unwrap(
+                Stream.copyFromDevice(Array.mutable_data(), Source, NumBytes));
           },
-          py::arg("destination"), py::arg("source"))
-
-      .def(
-          "load_module",
-          [](const DeviceContext &Context, const std::string &Path) {
-            return unwrap(Context.loadModule(Path));
-          },
-          py::arg("path"))
+          py::kw_only(), py::arg("destination"), py::arg("source"))
 
       .def(
           "launch",
-          [](const DeviceContext &Context, const DeviceKernel &Kernel,
+          [](DeviceStream &Stream, const DeviceKernel &Kernel,
              const py::tuple &KernelArguments, py::handle GridDim,
              py::handle BlockDim, py::handle DynamicSharedMemoryBytes) {
             LaunchArguments Arguments(KernelArguments, GridDim, BlockDim,
                                       DynamicSharedMemoryBytes);
-            unwrap(Context.launch(Kernel, Arguments.KernelArguments,
-                                  Arguments.Config));
+            unwrap(Stream.launch(Kernel, Arguments.KernelArguments,
+                                 Arguments.Config));
           },
           py::arg("kernel"), py::arg("kernel_arguments"), py::arg("grid_dim"),
           py::arg("block_dim"), py::arg("dynamic_shared_memory_bytes"))
 
       .def(
-          "profile",
-          [](const DeviceContext &Context, const DeviceKernel &Kernel,
+          "launch_and_profile",
+          [](DeviceStream &Stream, const DeviceKernel &Kernel,
              const py::tuple &KernelArguments, py::handle GridDim,
              py::handle BlockDim, py::handle DynamicSharedMemoryBytes,
              const std::set<KernelMetric> &Metrics,
@@ -350,7 +401,7 @@ PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
             LaunchArguments Arguments(KernelArguments, GridDim, BlockDim,
                                       DynamicSharedMemoryBytes);
             std::exception_ptr CallbackException;
-            auto ProfileResult = Context.profile(
+            auto ProfileResult = Stream.launchAndProfile(
                 Kernel, Arguments.KernelArguments, Arguments.Config, Metrics,
                 [&ImageResolver,
                  &CallbackException]() -> Expected<std::filesystem::path> {
@@ -378,42 +429,8 @@ PYBIND11_MODULE(GPU_LIBM_BENCH_PYTHON_MODULE, Module) {
           py::arg("metrics"), py::kw_only(),
           py::arg("profiling_image_resolver"));
 
-  Module.def("device_count", [] { return unwrap(getDeviceCount()); });
-
+  Module.def("get_device_count", [] { return unwrap(getDeviceCount()); });
   Module.def(
-      "get_device_info",
-      [](int DeviceID) {
-        DeviceInfoTy DeviceInfo = unwrap(getDeviceInfo(DeviceID));
-
-        const LaunchLimitsTy &Limits = DeviceInfo.LaunchLimits;
-        py::dict LaunchLimits;
-        LaunchLimits["max_grid_dim"] = py::make_tuple(
-            Limits.MaxGridDim.X, Limits.MaxGridDim.Y, Limits.MaxGridDim.Z);
-        LaunchLimits["max_block_dim"] = py::make_tuple(
-            Limits.MaxBlockDim.X, Limits.MaxBlockDim.Y, Limits.MaxBlockDim.Z);
-        LaunchLimits["max_threads_per_block"] = Limits.MaxThreadsPerBlock;
-        LaunchLimits["max_shared_memory_bytes_per_block"] =
-            Limits.MaxSharedMemoryBytesPerBlock;
-
-        py::dict TimerInfo;
-        TimerInfo["source"] = DeviceInfo.TimerInfo.Source;
-        TimerInfo["counter_bits"] = DeviceInfo.TimerInfo.CounterBits;
-        TimerInfo["frequency_hz"] = DeviceInfo.TimerInfo.FrequencyHz;
-
-        py::dict Properties;
-        Properties["id"] = DeviceInfo.ID;
-        Properties["name"] = DeviceInfo.Name;
-        Properties["architecture"] = DeviceInfo.Architecture;
-        Properties["multiprocessor_count"] = DeviceInfo.MultiprocessorCount;
-        Properties["warp_size"] = DeviceInfo.WarpSize;
-        Properties["default_clock_frequency_hz"] =
-            DeviceInfo.DefaultClockFrequencyHz;
-        Properties["total_memory_bytes"] = DeviceInfo.TotalMemoryBytes;
-        Properties["l2_cache_size_bytes"] = DeviceInfo.L2CacheSizeBytes;
-        Properties["launch_limits"] = LaunchLimits;
-        Properties["timer_info"] = TimerInfo;
-
-        return Properties;
-      },
+      "get_device", [](int DeviceID) { return unwrap(getDevice(DeviceID)); },
       py::arg("device_id") = 0);
 }

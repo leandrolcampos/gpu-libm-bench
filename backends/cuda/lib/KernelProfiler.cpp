@@ -19,7 +19,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "KernelProfiler.hpp"
-#include "Utils.hpp"
+#include "Driver.hpp"
 
 #include <cstddef>
 #include <cstdint>

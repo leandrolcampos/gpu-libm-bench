@@ -18,10 +18,12 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "Utils.hpp"
-#include "Context.hpp"
+#include "Driver.hpp"
 
 #include <cstdio>
+#include <memory>
+#include <string>
+#include <utility>
 
 namespace gpu_libm_bench::cuda {
 
@@ -74,15 +76,7 @@ detail::DeviceStateTy::~DeviceStateTy() noexcept {
 }
 
 Expected<std::shared_ptr<detail::DeviceStateTy>>
-detail::DeviceStateTy::create(int DeviceID) {
-  auto DeviceInfo = getDeviceInfo(DeviceID);
-  if (!DeviceInfo)
-    return std::move(DeviceInfo).error();
-
-  CUdevice Device;
-  if (auto Err = check(cuDeviceGet(&Device, DeviceID), "cuDeviceGet"))
-    return Err;
-
+detail::DeviceStateTy::create(CUdevice Device) {
   CUcontext Context = nullptr;
   if (auto Err = check(cuDevicePrimaryCtxRetain(&Context, Device),
                        "cuDevicePrimaryCtxRetain"))

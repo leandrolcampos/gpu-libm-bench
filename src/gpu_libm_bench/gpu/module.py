@@ -17,7 +17,6 @@
 """Loaded GPU modules and kernels."""
 
 from enum import Enum, auto
-from operator import index
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -26,6 +25,7 @@ from gpu_libm_bench.backends import get_backend_module
 from gpu_libm_bench.kernels import KernelSpec
 from gpu_libm_bench.types import Scalar
 
+from ._validation import normalize_integer
 from .memory import DeviceBuffer
 
 if TYPE_CHECKING:
@@ -83,9 +83,12 @@ class DeviceKernel:
     def get_max_active_blocks_per_multiprocessor(
         self, *, threads_per_block: int, dynamic_shared_memory_bytes: int = 0
     ) -> int:
-        threads_per_block = _normalize_integer(threads_per_block, "threads_per_block")
-        dynamic_shared_memory_bytes = _normalize_integer(
-            dynamic_shared_memory_bytes, "dynamic_shared_memory_bytes"
+        threads_per_block = normalize_integer(
+            threads_per_block, message="threads_per_block must be an integer"
+        )
+        dynamic_shared_memory_bytes = normalize_integer(
+            dynamic_shared_memory_bytes,
+            message="dynamic_shared_memory_bytes must be an integer",
         )
         if threads_per_block <= 0:
             raise ValueError("threads_per_block must be positive")
@@ -139,12 +142,3 @@ class DeviceModule:
             backend=self.image.target.backend,
             symbol=symbol,
         )
-
-
-def _normalize_integer(value: int, name: str) -> int:
-    if isinstance(value, (bool, np.bool_)):
-        raise TypeError(f"{name} must be an integer")
-    try:
-        return index(value)
-    except TypeError:
-        raise TypeError(f"{name} must be an integer") from None

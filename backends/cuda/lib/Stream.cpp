@@ -14,49 +14,38 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Implements CUDA device information and execution contexts.
+// Implements CUDA stream lifetime, transfers, and kernel execution.
 //
 //===----------------------------------------------------------------------===//
 
-#include "Context.hpp"
+#include "Stream.hpp"
+#include "Driver.hpp"
 #include "KernelProfiler.hpp"
-#include "Utils.hpp"
 
-#include <array>
+#include <cstddef>
 #include <limits>
+#include <memory>
+#include <set>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
 
 namespace gpu_libm_bench::cuda {
 
 //===----------------------------------------------------------------------===//
-// Context lifecycle
+// Stream lifecycle
 //===----------------------------------------------------------------------===//
 
-DeviceContext::DeviceContext(DeviceContext &&Other) noexcept
-    : DeviceState(std::move(Other.DeviceState)),
+DeviceStream::DeviceStream(DeviceStream &&Other) noexcept
+    : SelectedDevice(Other.SelectedDevice),
+      DeviceState(std::move(Other.DeviceState)),
       Stream(std::exchange(Other.Stream, nullptr)),
       Profiler(std::move(Other.Profiler)) {}
 
-DeviceContext::~DeviceContext() noexcept { reportCleanupError(release()); }
+DeviceStream::~DeviceStream() noexcept { reportCleanupError(release()); }
 
-Expected<DeviceContext> DeviceContext::create(int DeviceID) {
-  auto DeviceState = detail::DeviceStateTy::create(DeviceID);
-  if (!DeviceState)
-    return std::move(DeviceState).error();
-
-  auto Guard =
-      detail::CurrentContextGuard::create((*DeviceState)->getContext());
-  if (!Guard)
-    return std::move(Guard).error();
-
-  CUstream Stream = nullptr;
-  if (auto Err = check(cuStreamCreate(&Stream, CU_STREAM_NON_BLOCKING),
-                       "cuStreamCreate"))
-    return Err;
-
-  return DeviceContext(*std::move(DeviceState), Stream);
-}
-
-Error DeviceContext::release() {
+Error DeviceStream::release() {
   if (isReleased())
     return Error::success();
 
@@ -91,174 +80,11 @@ Error DeviceContext::release() {
 }
 
 //===----------------------------------------------------------------------===//
-// Device queries
+// Memory transfers
 //===----------------------------------------------------------------------===//
 
-Expected<int> getDeviceCount() {
-  CUresult Result = cuInit(0);
-  if (Result == CUDA_ERROR_NO_DEVICE)
-    return 0;
-  if (auto Err = check(Result, "cuInit"))
-    return Err;
-
-  int NumDevices = 0;
-  if (auto Err = check(cuDeviceGetCount(&NumDevices), "cuDeviceGetCount"))
-    return Err;
-
-  return NumDevices;
-}
-
-static Expected<std::uint32_t> getDeviceAttribute(CUdevice Device,
-                                                  CUdevice_attribute Attribute,
-                                                  const char *Operation,
-                                                  int Minimum = 1) {
-  int Value = 0;
-  if (auto Err =
-          check(cuDeviceGetAttribute(&Value, Attribute, Device), Operation))
-    return Err;
-  if (Value < Minimum)
-    return Error{ErrorKind::Runtime,
-                 std::string(Operation) + " for CUDA attribute " +
-                     std::to_string(Attribute) + " returned " +
-                     std::to_string(Value) + " (minimum " +
-                     std::to_string(Minimum) + ")"};
-  return static_cast<std::uint32_t>(Value);
-}
-
-static Expected<Dim3>
-getLaunchDimLimit(CUdevice Device,
-                  const std::array<CUdevice_attribute, 3> &Attributes,
-                  const char *Operation) {
-  std::array<std::uint32_t, 3> Limits{};
-  for (std::size_t Axis = 0; Axis < Limits.size(); ++Axis) {
-    auto Limit = getDeviceAttribute(Device, Attributes[Axis], Operation);
-    if (!Limit)
-      return std::move(Limit).error();
-    Limits[Axis] = *Limit;
-  }
-
-  return Dim3{Limits[0], Limits[1], Limits[2]};
-}
-
-Expected<DeviceInfoTy> getDeviceInfo(int DeviceID) {
-  if (DeviceID < 0)
-    return Error{ErrorKind::InvalidArgument, "device ID must be nonnegative"};
-
-  auto NumDevices = getDeviceCount();
-  if (!NumDevices)
-    return std::move(NumDevices).error();
-  if (DeviceID >= *NumDevices)
-    return Error{ErrorKind::InvalidArgument,
-                 "device ID " + std::to_string(DeviceID) +
-                     " is out of range; available device count is " +
-                     std::to_string(*NumDevices)};
-
-  CUdevice Device;
-  if (auto Err = check(cuDeviceGet(&Device, DeviceID), "cuDeviceGet"))
-    return Err;
-
-  char Name[256] = {};
-  if (auto Err =
-          check(cuDeviceGetName(Name, sizeof(Name), Device), "cuDeviceGetName"))
-    return Err;
-
-  auto Major =
-      getDeviceAttribute(Device, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR,
-                         "cuDeviceGetAttribute(COMPUTE_CAPABILITY_MAJOR)");
-  if (!Major)
-    return std::move(Major).error();
-
-  auto Minor =
-      getDeviceAttribute(Device, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
-                         "cuDeviceGetAttribute(COMPUTE_CAPABILITY_MINOR)", 0);
-  if (!Minor)
-    return std::move(Minor).error();
-
-  auto MultiprocessorCount =
-      getDeviceAttribute(Device, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT,
-                         "cuDeviceGetAttribute(MULTIPROCESSOR_COUNT)");
-  if (!MultiprocessorCount)
-    return std::move(MultiprocessorCount).error();
-
-  auto WarpSize = getDeviceAttribute(Device, CU_DEVICE_ATTRIBUTE_WARP_SIZE,
-                                     "cuDeviceGetAttribute(WARP_SIZE)");
-  if (!WarpSize)
-    return std::move(WarpSize).error();
-
-  auto ClockFrequencyKHz =
-      getDeviceAttribute(Device, CU_DEVICE_ATTRIBUTE_CLOCK_RATE,
-                         "cuDeviceGetAttribute(CLOCK_RATE)", 0);
-  if (!ClockFrequencyKHz)
-    return std::move(ClockFrequencyKHz).error();
-
-  std::size_t TotalMemoryBytes = 0;
-  if (auto Err = check(cuDeviceTotalMem(&TotalMemoryBytes, Device),
-                       "cuDeviceTotalMem"))
-    return Err;
-
-  auto L2CacheSizeBytes =
-      getDeviceAttribute(Device, CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE,
-                         "cuDeviceGetAttribute(L2_CACHE_SIZE)", 0);
-  if (!L2CacheSizeBytes)
-    return std::move(L2CacheSizeBytes).error();
-
-  auto MaxGridDim = getLaunchDimLimit(Device,
-                                      {CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X,
-                                       CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_Y,
-                                       CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_Z},
-                                      "cuDeviceGetAttribute(MAX_GRID_DIM)");
-  if (!MaxGridDim)
-    return std::move(MaxGridDim).error();
-
-  auto MaxBlockDim = getLaunchDimLimit(Device,
-                                       {CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_X,
-                                        CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_Y,
-                                        CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_Z},
-                                       "cuDeviceGetAttribute(MAX_BLOCK_DIM)");
-  if (!MaxBlockDim)
-    return std::move(MaxBlockDim).error();
-
-  auto MaxThreadsPerBlock =
-      getDeviceAttribute(Device, CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK,
-                         "cuDeviceGetAttribute(MAX_THREADS_PER_BLOCK)");
-  if (!MaxThreadsPerBlock)
-    return std::move(MaxThreadsPerBlock).error();
-
-  auto MaxSharedMemoryBytesPerBlock = getDeviceAttribute(
-      Device, CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK,
-      "cuDeviceGetAttribute(MAX_SHARED_MEMORY_PER_BLOCK)");
-  if (!MaxSharedMemoryBytesPerBlock)
-    return std::move(MaxSharedMemoryBytesPerBlock).error();
-
-  LaunchLimitsTy LaunchLimits{*MaxGridDim, *MaxBlockDim, *MaxThreadsPerBlock,
-                              *MaxSharedMemoryBytesPerBlock};
-
-  // %globaltimer reports nanoseconds, independently of the GPU core clock.
-  return DeviceInfoTy{DeviceID,
-                      Name,
-                      "sm_" + std::to_string(*Major) + std::to_string(*Minor),
-                      *MultiprocessorCount,
-                      *WarpSize,
-                      std::uint64_t{*ClockFrequencyKHz} * 1000,
-                      TotalMemoryBytes,
-                      *L2CacheSizeBytes,
-                      LaunchLimits,
-                      {"%globaltimer", 64, 1'000'000'000}};
-}
-
-//===----------------------------------------------------------------------===//
-// Resources and memory transfers
-//===----------------------------------------------------------------------===//
-
-Expected<DeviceBuffer> DeviceContext::createBuffer(std::size_t NumBytes) const {
-  if (auto Err = ensureActive())
-    return Err;
-
-  return DeviceBuffer::create(DeviceState, NumBytes);
-}
-
-Error DeviceContext::copyToDevice(DeviceBuffer &Destination, const void *Source,
-                                  std::size_t NumBytes) const {
+Error DeviceStream::copyToDevice(DeviceBuffer &Destination, const void *Source,
+                                 std::size_t NumBytes) {
   if (auto Err = validateBuffer(Destination))
     return Err;
   if (NumBytes > Destination.getNumBytes())
@@ -282,8 +108,9 @@ Error DeviceContext::copyToDevice(DeviceBuffer &Destination, const void *Source,
                "cuStreamSynchronize");
 }
 
-Error DeviceContext::copyToHost(void *Destination, const DeviceBuffer &Source,
-                                std::size_t NumBytes) const {
+Error DeviceStream::copyFromDevice(void *Destination,
+                                   const DeviceBuffer &Source,
+                                   std::size_t NumBytes) {
   if (auto Err = validateBuffer(Source))
     return Err;
   if (NumBytes > Source.getNumBytes())
@@ -307,19 +134,11 @@ Error DeviceContext::copyToHost(void *Destination, const DeviceBuffer &Source,
                "cuStreamSynchronize");
 }
 
-Expected<DeviceModule>
-DeviceContext::loadModule(const std::string &Path) const {
-  if (auto Err = ensureActive())
-    return Err;
-
-  return DeviceModule::load(DeviceState, Path);
-}
-
 //===----------------------------------------------------------------------===//
 // Kernel execution
 //===----------------------------------------------------------------------===//
 
-struct DeviceContext::PreparedKernelLaunch {
+struct DeviceStream::PreparedKernelLaunch {
   CUfunction Function;
   LaunchConfig Config;
   std::vector<CUdeviceptr> DevicePointers;
@@ -336,9 +155,9 @@ struct DeviceContext::PreparedKernelLaunch {
   PreparedKernelLaunch(const PreparedKernelLaunch &) = delete;
 };
 
-Error DeviceContext::launch(const DeviceKernel &Kernel,
-                            const std::vector<KernelArgument> &KernelArguments,
-                            const LaunchConfig &Config) const {
+Error DeviceStream::launch(const DeviceKernel &Kernel,
+                           const std::vector<KernelArgument> &KernelArguments,
+                           const LaunchConfig &Config) {
   auto Launch = prepareKernelLaunch(Kernel, KernelArguments, Config);
   if (!Launch)
     return std::move(Launch).error();
@@ -354,12 +173,11 @@ Error DeviceContext::launch(const DeviceKernel &Kernel,
                "cuStreamSynchronize");
 }
 
-Expected<KernelProfile>
-DeviceContext::profile(const DeviceKernel &Kernel,
-                       const std::vector<KernelArgument> &KernelArguments,
-                       const LaunchConfig &Config,
-                       const std::set<KernelMetric> &Metrics,
-                       const ProfilingImageResolver &ImageResolver) const {
+Expected<KernelProfile> DeviceStream::launchAndProfile(
+    const DeviceKernel &Kernel,
+    const std::vector<KernelArgument> &KernelArguments,
+    const LaunchConfig &Config, const std::set<KernelMetric> &Metrics,
+    const ProfilingImageResolver &ImageResolver) {
   auto Launch = prepareKernelLaunch(Kernel, KernelArguments, Config);
   if (!Launch)
     return std::move(Launch).error();
@@ -384,12 +202,13 @@ DeviceContext::profile(const DeviceKernel &Kernel,
 // Internal helpers
 //===----------------------------------------------------------------------===//
 
-DeviceContext::DeviceContext(std::shared_ptr<detail::DeviceStateTy> DeviceState,
-                             void *Stream)
-    : DeviceState(std::move(DeviceState)), Stream(Stream) {}
+DeviceStream::DeviceStream(Device SelectedDevice,
+                           std::shared_ptr<detail::DeviceStateTy> DeviceState,
+                           void *Stream)
+    : SelectedDevice(SelectedDevice), DeviceState(std::move(DeviceState)),
+      Stream(Stream) {}
 
-Expected<DeviceContext::PreparedKernelLaunch>
-DeviceContext::prepareKernelLaunch(
+Expected<DeviceStream::PreparedKernelLaunch> DeviceStream::prepareKernelLaunch(
     const DeviceKernel &Kernel,
     const std::vector<KernelArgument> &KernelArguments,
     const LaunchConfig &Config) const {
@@ -431,8 +250,8 @@ DeviceContext::prepareKernelLaunch(
   return Launch;
 }
 
-Error DeviceContext::initializeProfiler(
-    const ProfilingImageResolver &ImageResolver) const {
+Error DeviceStream::initializeProfiler(
+    const ProfilingImageResolver &ImageResolver) {
   if (!ImageResolver)
     return Error{ErrorKind::InvalidArgument,
                  "profiling image resolver is empty"};
@@ -441,13 +260,15 @@ Error DeviceContext::initializeProfiler(
   auto Path = ImageResolver();
   if (!Path)
     return std::move(Path).error();
+  if (auto Err = ensureActive())
+    return Err;
   if (Profiler)
     return Error::success();
   if (!Path->is_absolute())
     return Error{ErrorKind::InvalidArgument,
                  "profiling image path must be absolute: " + Path->string()};
 
-  auto Module = loadModule(Path->string());
+  auto Module = SelectedDevice.loadModule(*Path);
   if (!Module)
     return std::move(Module).error();
 
@@ -464,7 +285,7 @@ Error DeviceContext::initializeProfiler(
   return Error::success();
 }
 
-Error DeviceContext::enqueueKernel(PreparedKernelLaunch &Launch) const {
+Error DeviceStream::enqueueKernel(PreparedKernelLaunch &Launch) const {
   const auto &Config = Launch.Config;
   return check(
       cuLaunchKernel(
@@ -475,14 +296,14 @@ Error DeviceContext::enqueueKernel(PreparedKernelLaunch &Launch) const {
       "cuLaunchKernel");
 }
 
-Error DeviceContext::ensureActive() const {
+Error DeviceStream::ensureActive() const {
   if (isReleased())
-    return Error{ErrorKind::Runtime, "device context has been released"};
+    return Error{ErrorKind::Runtime, "device stream has been released"};
 
   return Error::success();
 }
 
-Error DeviceContext::validateBuffer(const DeviceBuffer &Buffer) const {
+Error DeviceStream::validateBuffer(const DeviceBuffer &Buffer) const {
   if (auto Err = ensureActive())
     return Err;
 
@@ -495,7 +316,7 @@ Error DeviceContext::validateBuffer(const DeviceBuffer &Buffer) const {
   return Error::success();
 }
 
-Error DeviceContext::validateKernel(const DeviceKernel &Kernel) const {
+Error DeviceStream::validateKernel(const DeviceKernel &Kernel) const {
   if (auto Err = ensureActive())
     return Err;
 

@@ -42,8 +42,88 @@ from gpu_libm_bench.devices import (
     LaunchLimits,
     TimerInfo,
 )
-from gpu_libm_bench.devices import module as module_module
+from gpu_libm_bench.gpu import Device, get_device
+from gpu_libm_bench.gpu import device as device_module
+from gpu_libm_bench.gpu import module as module_module
 from gpu_libm_bench.kernels import KernelSpec
+
+
+class _IndexValue:
+    def __init__(self, value: int) -> None:
+        self._value = value
+
+    def __index__(self) -> int:
+        return self._value
+
+
+def test_get_device_normalizes_index_before_calling_backend(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = Mock()
+    backend.get_device.return_value.get_id.return_value = 3
+    monkeypatch.setattr(device_module, "get_backend_module", Mock(return_value=backend))
+
+    device = get_device(_IndexValue(3))
+
+    assert device.get_id() == 3
+    backend.get_device.assert_called_once_with(3)
+
+
+@pytest.mark.parametrize("device_id", [True, np.bool_(False)])
+def test_get_device_rejects_boolean_before_loading_backend(
+    device_id: bool | np.bool_, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    load_backend = Mock()
+    monkeypatch.setattr(device_module, "get_backend_module", load_backend)
+
+    with pytest.raises(TypeError, match="device_id must be an integer"):
+        get_device(device_id)
+
+    load_backend.assert_not_called()
+
+
+def test_device_rejects_non_device_attribute(monkeypatch: pytest.MonkeyPatch) -> None:
+    load_backend = Mock()
+    monkeypatch.setattr(device_module, "get_backend_module", load_backend)
+    native = Mock()
+    device = Device(native, backend=Backend.CUDA)
+
+    with pytest.raises(TypeError, match="attribute must be a DeviceAttribute"):
+        device.get_attribute(KernelAttribute.MAX_THREADS_PER_BLOCK)
+
+    load_backend.assert_not_called()
+    native.get_attribute.assert_not_called()
+
+
+def test_device_creates_buffer_from_index() -> None:
+    native = Mock()
+    native.create_buffer.return_value.num_bytes = 12
+    device = Device(native, backend=Backend.CUDA)
+
+    buffer = device.create_buffer(_IndexValue(3), dtype=np.float32)
+
+    native.create_buffer.assert_called_once_with(12)
+    assert buffer.num_elements == 3
+
+
+@pytest.mark.parametrize(
+    ("num_elements", "error", "message"),
+    [
+        (True, TypeError, "num_elements must be an integer"),
+        (np.bool_(False), TypeError, "num_elements must be an integer"),
+        (-1, ValueError, "num_elements must be nonnegative"),
+    ],
+)
+def test_device_rejects_invalid_buffer_size(
+    num_elements: bool | np.bool_ | int, error: type[Exception], message: str
+) -> None:
+    native = Mock()
+    device = Device(native, backend=Backend.CUDA)
+
+    with pytest.raises(error, match=message):
+        device.create_buffer(num_elements, dtype=np.float32)
+
+    native.create_buffer.assert_not_called()
 
 
 def test_launch_limits_requires_keyword_arguments() -> None:
@@ -198,7 +278,7 @@ def test_query_discovers_and_reuses_backend(
     directory = tmp_path / "backends/cuda/python"
     directory.mkdir(parents=True)
     path = directory / "_cuda.py"
-    path.write_text("def device_count():\n    return 2\n")
+    path.write_text("def get_device_count():\n    return 2\n")
 
     assert DeviceContext.device_count() == 2
 
@@ -254,18 +334,11 @@ def test_backend_dependency_failure_is_preserved(
 def test_launch_configuration_accepts_uint32_upper_bound_and_requires_keywords() -> (
     None
 ):
-    class IndexValue:
-        def __init__(self, value: int) -> None:
-            self._value = value
-
-        def __index__(self) -> int:
-            return self._value
-
     upper = (1 << 32) - 1
     config = LaunchConfig(
-        grid_dim=(IndexValue(upper), 1, 1),
-        block_dim=(1, IndexValue(upper), 1),
-        dynamic_shared_memory_bytes=IndexValue(1 << 32),
+        grid_dim=(_IndexValue(upper), 1, 1),
+        block_dim=(1, _IndexValue(upper), 1),
+        dynamic_shared_memory_bytes=_IndexValue(1 << 32),
     )
     assert config.grid_dim == (upper, 1, 1)
     assert config.block_dim == (1, upper, 1)

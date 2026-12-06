@@ -14,13 +14,22 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""GPU devices, execution contexts, and modules."""
+"""Compatibility imports for callers using the legacy device context."""
 
-from .context import DeviceContext, DeviceInfo, LaunchLimits, TimerInfo
-from .launch import LaunchConfig
-from .memory import DeviceBuffer
-from .module import DeviceKernel, DeviceModule, KernelAttribute
-from .profiling import KernelMetric, KernelProfile
+from gpu_libm_bench.gpu import (
+    DeviceBuffer,
+    DeviceInfo,
+    DeviceKernel,
+    DeviceModule,
+    KernelAttribute,
+    KernelMetric,
+    KernelProfile,
+    LaunchConfig,
+    LaunchLimits,
+    TimerInfo,
+)
+
+from .context import DeviceContext
 
 __all__ = [
     "LaunchLimits",

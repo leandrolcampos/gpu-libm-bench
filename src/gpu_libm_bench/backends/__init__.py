@@ -29,9 +29,11 @@ if TYPE_CHECKING:
     from . import _native  # pyright: ignore[reportMissingModuleSource]
 
     NativeBackendModule = _native.NativeBackendModule
+    NativeDevice = _native.Device
     NativeDeviceBuffer = _native.DeviceBuffer
     NativeDeviceKernel = _native.DeviceKernel
     NativeDeviceModule = _native.DeviceModule
+    NativeDeviceStream = _native.DeviceStream
 
 __all__ = [
     "Backend",

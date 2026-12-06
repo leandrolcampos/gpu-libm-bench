@@ -19,7 +19,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Memory.hpp"
-#include "Utils.hpp"
+#include "Driver.hpp"
 
 namespace gpu_libm_bench::cuda {
 

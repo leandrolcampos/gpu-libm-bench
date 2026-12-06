@@ -14,23 +14,23 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Device information and execution context interfaces.
+// Synchronous memory transfers, kernel execution, and profiling on a device
+// stream.
 //
 //===----------------------------------------------------------------------===//
 
-#ifndef GPU_LIBM_BENCH_COMMON_CONTEXT_HPP
-#define GPU_LIBM_BENCH_COMMON_CONTEXT_HPP
+#ifndef GPU_LIBM_BENCH_COMMON_STREAM_HPP
+#define GPU_LIBM_BENCH_COMMON_STREAM_HPP
 
+#include "Device.hpp"
 #include "Launch.hpp"
-#include "Memory.hpp"
-#include "Module.hpp"
-#include "Profiling.hpp"
 
+#include <cstddef>
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <set>
-#include <string>
+#include <variant>
 #include <vector>
 
 #ifndef GPU_LIBM_BENCH_BACKEND
@@ -39,32 +39,6 @@
 
 namespace gpu_libm_bench::GPU_LIBM_BENCH_BACKEND {
 
-struct LaunchLimitsTy {
-  Dim3 MaxGridDim;
-  Dim3 MaxBlockDim;
-  std::uint32_t MaxThreadsPerBlock;
-  std::size_t MaxSharedMemoryBytesPerBlock;
-};
-
-struct TimerInfoTy {
-  std::string Source;
-  std::uint32_t CounterBits;
-  std::uint64_t FrequencyHz;
-};
-
-struct DeviceInfoTy {
-  int ID;
-  std::string Name;
-  std::string Architecture;
-  std::uint32_t MultiprocessorCount;
-  std::uint32_t WarpSize;
-  std::uint64_t DefaultClockFrequencyHz;
-  std::size_t TotalMemoryBytes;
-  std::size_t L2CacheSizeBytes;
-  LaunchLimitsTy LaunchLimits;
-  TimerInfoTy TimerInfo;
-};
-
 namespace detail {
 class KernelProfiler;
 } // namespace detail
@@ -72,64 +46,62 @@ class KernelProfiler;
 using KernelArgument = std::variant<const DeviceBuffer *, const void *>;
 using ProfilingImageResolver = std::function<Expected<std::filesystem::path>()>;
 
-class DeviceContext {
+class DeviceStream {
 public:
-  DeviceContext(DeviceContext &&Other) noexcept;
-  ~DeviceContext() noexcept;
+  DeviceStream(DeviceStream &&Other) noexcept;
+  ~DeviceStream() noexcept;
 
-  DeviceContext(const DeviceContext &) = delete;
-  DeviceContext &operator=(const DeviceContext &) = delete;
-  DeviceContext &operator=(DeviceContext &&) = delete;
+  DeviceStream(const DeviceStream &) = delete;
+  DeviceStream &operator=(const DeviceStream &) = delete;
+  DeviceStream &operator=(DeviceStream &&) = delete;
 
-  static Expected<DeviceContext> create(int DeviceID);
-
+  Device getDevice() const noexcept { return SelectedDevice; }
+  bool isReleased() const noexcept { return !Stream; }
   Error release();
-  bool isReleased() const noexcept { return !DeviceState; }
 
-  Expected<DeviceBuffer> createBuffer(std::size_t NumBytes) const;
   Error copyToDevice(DeviceBuffer &Destination, const void *Source,
-                     std::size_t NumBytes) const;
-  Error copyToHost(void *Destination, const DeviceBuffer &Source,
-                   std::size_t NumBytes) const;
-
-  Expected<DeviceModule> loadModule(const std::string &Path) const;
+                     std::size_t NumBytes);
+  Error copyFromDevice(void *Destination, const DeviceBuffer &Source,
+                       std::size_t NumBytes);
 
   // Kernel resources and scalar storage must stay valid until the call returns.
   Error launch(const DeviceKernel &Kernel,
                const std::vector<KernelArgument> &KernelArguments,
-               const LaunchConfig &Config) const;
+               const LaunchConfig &Config);
 
   Expected<KernelProfile>
-  profile(const DeviceKernel &Kernel,
-          const std::vector<KernelArgument> &KernelArguments,
-          const LaunchConfig &Config, const std::set<KernelMetric> &Metrics,
-          const ProfilingImageResolver &ImageResolver) const;
+  launchAndProfile(const DeviceKernel &Kernel,
+                   const std::vector<KernelArgument> &KernelArguments,
+                   const LaunchConfig &Config,
+                   const std::set<KernelMetric> &Metrics,
+                   const ProfilingImageResolver &ImageResolver);
 
 private:
+  friend class Device;
+
   struct PreparedKernelLaunch;
 
-  DeviceContext(std::shared_ptr<detail::DeviceStateTy> DeviceState,
-                void *Stream);
+  DeviceStream(Device SelectedDevice,
+               std::shared_ptr<detail::DeviceStateTy> DeviceState,
+               void *Stream);
 
   Expected<PreparedKernelLaunch>
   prepareKernelLaunch(const DeviceKernel &Kernel,
                       const std::vector<KernelArgument> &KernelArguments,
                       const LaunchConfig &Config) const;
-  Error initializeProfiler(const ProfilingImageResolver &ImageResolver) const;
+  Error initializeProfiler(const ProfilingImageResolver &ImageResolver);
   Error enqueueKernel(PreparedKernelLaunch &Launch) const;
 
   Error ensureActive() const;
   Error validateBuffer(const DeviceBuffer &Buffer) const;
   Error validateKernel(const DeviceKernel &Kernel) const;
 
+  Device SelectedDevice;
   std::shared_ptr<detail::DeviceStateTy> DeviceState;
   void *Stream;
-  mutable std::unique_ptr<detail::KernelProfiler> Profiler;
+  std::unique_ptr<detail::KernelProfiler> Profiler;
 };
-
-Expected<int> getDeviceCount();
-Expected<DeviceInfoTy> getDeviceInfo(int DeviceID);
 
 } // namespace gpu_libm_bench::GPU_LIBM_BENCH_BACKEND
 
-#endif // GPU_LIBM_BENCH_COMMON_CONTEXT_HPP
+#endif // GPU_LIBM_BENCH_COMMON_STREAM_HPP

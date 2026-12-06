@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Integration tests for CUDA contexts, memory transfers, and kernel execution."""
+"""Integration tests for CUDA streams, memory transfers, and kernel execution."""
 
 import ctypes
 import os
@@ -30,7 +30,7 @@ import numpy as np
 import pytest
 from hydra import compose, initialize_config_module
 
-from gpu_libm_bench.backends import get_backend_module, resolve_profiling_image
+from gpu_libm_bench.backends import Backend, get_backend_module, resolve_profiling_image
 from gpu_libm_bench.compiler import paths
 from gpu_libm_bench.compiler.images import DeviceImage, resolve_device_image
 from gpu_libm_bench.compiler.targets import CompilationTarget
@@ -40,14 +40,19 @@ from gpu_libm_bench.configs import (
     register_config_schema,
     validate_experiment_config,
 )
-from gpu_libm_bench.devices import (
-    DeviceContext,
+from gpu_libm_bench.devices import DeviceContext
+from gpu_libm_bench.gpu import (
+    Device,
+    DeviceAttribute,
     DeviceKernel,
+    DeviceStream,
     KernelAttribute,
     KernelMetric,
     LaunchConfig,
+    get_device,
+    get_device_count,
 )
-from gpu_libm_bench.devices import context as context_module
+from gpu_libm_bench.gpu import stream as stream_module
 from gpu_libm_bench.kernels import KernelKind, KernelRequest, KernelSpec
 
 pytestmark = [pytest.mark.cuda, pytest.mark.execution]
@@ -59,10 +64,17 @@ def context() -> Iterator[DeviceContext]:
         yield value
 
 
+@pytest.fixture
+def stream() -> Iterator[DeviceStream]:
+    with get_device().create_stream() as value:
+        yield value
+
+
 @pytest.fixture(scope="module")
 def image() -> DeviceImage:
-    device_info = DeviceContext.get_device_info()
-    target = CompilationTarget("cuda", "nvptx64-nvidia-cuda", device_info.architecture)
+    target = CompilationTarget(
+        "cuda", "nvptx64-nvidia-cuda", get_device().get_architecture()
+    )
     configured = os.environ.get("GPU_LIBM_BENCH_DEVICE_IMAGE")
 
     return resolve_device_image(
@@ -92,46 +104,84 @@ def spec() -> KernelSpec:
 
 
 def load_kernel(
-    context: DeviceContext, image: DeviceImage, spec: KernelSpec
+    device: Device | DeviceContext, image: DeviceImage, spec: KernelSpec
 ) -> DeviceKernel:
-    module = context.load_module(image)
+    module = device.load_module(image)
     request = KernelRequest("llvm-libm", "expf", KernelKind.EVALUATION)
     return module.get_kernel(request.symbol, spec=spec)
 
 
-# Context lifetime
+# Stream lifetime
 
 
-def test_kernel_and_buffer_can_be_reused_after_context_release(
+def test_kernel_and_buffer_can_be_reused_after_stream_release(
     image: DeviceImage, spec: KernelSpec
 ) -> None:
     source = np.array([-1, 0, 1], dtype=np.float32)
     destination = np.empty_like(source)
+    device = get_device()
+    kernel = load_kernel(device, image, spec)
+    buffer = device.create_buffer(source.size, dtype=source.dtype)
 
-    with DeviceContext() as original:
-        assert not original.released
-        kernel = load_kernel(original, image, spec)
-        buffer = original.create_buffer(source.size, dtype=source.dtype)
-        original.copy_to_device(buffer, source)
+    with device.create_stream() as original:
+        assert not original.is_released()
+        selected_device = original.get_device()
+        original.copy_to_device(destination=buffer, source=source)
 
-    assert original.released
+    assert original.is_released()
     original.release()
+    assert original.get_device().get_id() == selected_device.get_id() == device.get_id()
+    assert selected_device.get_attribute(DeviceAttribute.WARP_SIZE) == 32
 
     with pytest.raises(RuntimeError, match="released"):
-        original.create_buffer(1, dtype=np.float32)
+        original.copy_to_device(destination=buffer, source=source)
 
-    with DeviceContext() as context:
-        output = context.create_buffer(destination.size, dtype=destination.dtype)
-        context.launch(
+    output = selected_device.create_buffer(destination.size, dtype=destination.dtype)
+    with get_device().create_stream() as stream:
+        stream.launch(
             kernel,
             np.uint64(source.size),
             output,
             buffer,
             config=LaunchConfig(block_dim=(32, 1, 1)),
         )
-        context.copy_to_host(destination, output)
+        stream.copy_from_device(destination=destination, source=output)
 
     np.testing.assert_allclose(destination, np.exp(source), rtol=4e-7)
+
+
+def test_stream_rejects_resources_from_another_cuda_device(
+    image: DeviceImage, spec: KernelSpec
+) -> None:
+    if get_device_count() < 2:
+        pytest.skip("At least two NVIDIA devices must be visible.")
+
+    device = get_device(0)
+    other_device = get_device(1)
+    kernel = load_kernel(device, image, spec)
+    buffer = device.create_buffer(1, dtype=np.float32)
+    foreign_buffer = other_device.create_buffer(1, dtype=np.float32)
+    host_array = np.zeros(1, dtype=np.float32)
+
+    with other_device.create_stream() as stream:
+        with pytest.raises(ValueError, match="different CUDA device"):
+            stream.copy_to_device(destination=buffer, source=host_array)
+        with pytest.raises(ValueError, match="different CUDA device"):
+            stream.copy_from_device(destination=host_array, source=buffer)
+        with pytest.raises(ValueError, match="different CUDA device"):
+            stream.launch(
+                kernel,
+                np.uint64(1),
+                foreign_buffer,
+                foreign_buffer,
+                config=LaunchConfig(),
+            )
+
+    with device.create_stream() as stream:
+        with pytest.raises(ValueError, match="different CUDA device"):
+            stream.launch(
+                kernel, np.uint64(1), buffer, foreign_buffer, config=LaunchConfig()
+            )
 
 
 def test_device_operations_restore_the_external_cuda_context(
@@ -148,12 +198,13 @@ def test_device_operations_restore_the_external_cuda_context(
         source = np.zeros(1, dtype=np.float32)
         destination = np.empty_like(source)
 
-        with DeviceContext() as context:
-            buffer = context.create_buffer(1, dtype=source.dtype)
-            kernel = load_kernel(context, image, spec)
+        device = get_device()
+        buffer = device.create_buffer(1, dtype=source.dtype)
+        kernel = load_kernel(device, image, spec)
 
-            context.copy_to_device(buffer, source)
-            context.launch_and_profile(
+        with device.create_stream() as stream:
+            stream.copy_to_device(destination=buffer, source=source)
+            stream.launch_and_profile(
                 kernel,
                 np.uint64(1),
                 buffer,
@@ -161,11 +212,14 @@ def test_device_operations_restore_the_external_cuda_context(
                 config=LaunchConfig(),
                 metrics=set(KernelMetric),
             )
-            context.copy_to_host(destination, buffer)
+            stream.copy_from_device(destination=destination, source=buffer)
 
             current = ctypes.c_void_p()
             assert driver.cuCtxGetCurrent(ctypes.byref(current)) == 0
             assert current.value == external.value
+
+        assert driver.cuCtxGetCurrent(ctypes.byref(current)) == 0
+        assert current.value == external.value
 
         assert kernel.get_attribute(KernelAttribute.MAX_THREADS_PER_BLOCK) > 0
         assert kernel.get_attribute(KernelAttribute.STATIC_SHARED_MEMORY_BYTES) >= 0
@@ -244,6 +298,12 @@ def test_module_lookup_rejects_missing_image_and_kernel_symbol(
     module = context.load_module(image)
     with pytest.raises(RuntimeError, match="missingKernel"):
         module.get_kernel("missingKernel", spec=spec)
+
+
+def test_device_rejects_image_from_another_backend(image: DeviceImage) -> None:
+    target = CompilationTarget(Backend.HIP, "amdgcn-amd-amdhsa", "gfx90a")
+    with pytest.raises(ValueError, match="backend does not match the device"):
+        get_device().load_module(replace(image, target=target))
 
 
 def test_launch_rejects_incompatible_arguments(
@@ -424,7 +484,7 @@ def test_profile_returns_only_requested_metrics_and_executes_kernel_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     image_resolver = Mock(wraps=resolve_profiling_image)
-    monkeypatch.setattr(context_module, "resolve_profiling_image", image_resolver)
+    monkeypatch.setattr(stream_module, "resolve_profiling_image", image_resolver)
     source = np.linspace(-1, 1, 1 << 16, dtype=np.float32)
     result = np.empty_like(source)
     buffer = context.create_buffer(source.size, dtype=source.dtype)
@@ -462,18 +522,22 @@ def test_profile_returns_only_requested_metrics_and_executes_kernel_once(
 
 @pytest.mark.parametrize("operation_name", ["launch", "cold_profile", "warm_profile"])
 def test_native_launch_and_profile_reject_invalid_arguments(
-    context: DeviceContext, image: DeviceImage, spec: KernelSpec, operation_name: str
+    stream: DeviceStream, image: DeviceImage, operation_name: str
 ) -> None:
-    native = context._native
-    kernel = load_kernel(context, image, spec)._native
-    buffer = native.create_buffer(4)
+    native = stream._native
+    device = get_backend_module("cuda").get_device()
+    module = device.load_module(image.image_path)
+    kernel = module.get_kernel(
+        KernelRequest("llvm-libm", "expf", KernelKind.EVALUATION).symbol
+    )
+    buffer = device.create_buffer(4)
     kernel_arguments = (np.uint64(1), buffer, buffer)
     source = np.zeros(1, dtype=np.float32)
     destination = np.empty_like(source)
-    native.copy_to_device(buffer, source)
+    native.copy_to_device(destination=buffer, source=source)
 
     if operation_name == "warm_profile":
-        native.profile(
+        native.launch_and_profile(
             kernel,
             kernel_arguments,
             (1, 1, 1),
@@ -486,13 +550,13 @@ def test_native_launch_and_profile_reject_invalid_arguments(
                 architecture=image.target.architecture,
             ),
         )
-        native.copy_to_device(buffer, source)
+        native.copy_to_device(destination=buffer, source=source)
 
     image_resolver = Mock(side_effect=AssertionError("unexpected image resolution"))
     operation = native.launch
     options = {}
     if operation_name != "launch":
-        operation = native.profile
+        operation = native.launch_and_profile
         options["metrics"] = {get_backend_module("cuda").KernelMetric.DURATION}
         options["profiling_image_resolver"] = image_resolver
 
@@ -544,12 +608,12 @@ def test_native_launch_and_profile_reject_invalid_arguments(
             )
 
     image_resolver.assert_not_called()
-    native.copy_to_host(destination, buffer)
+    native.copy_from_device(destination=destination, source=buffer)
     np.testing.assert_array_equal(destination, source)
 
 
 def test_native_launch_accepts_uint32_upper_bound_and_index_protocol(
-    context: DeviceContext, image: DeviceImage, spec: KernelSpec
+    stream: DeviceStream, image: DeviceImage
 ) -> None:
     class IndexValue:
         def __init__(self, value: int) -> None:
@@ -558,13 +622,17 @@ def test_native_launch_accepts_uint32_upper_bound_and_index_protocol(
         def __index__(self) -> int:
             return self._value
 
-    native = context._native
-    kernel = load_kernel(context, image, spec)._native
-    buffer = native.create_buffer(4)
+    native = stream._native
+    device = get_backend_module("cuda").get_device()
+    module = device.load_module(image.image_path)
+    kernel = module.get_kernel(
+        KernelRequest("llvm-libm", "expf", KernelKind.EVALUATION).symbol
+    )
+    buffer = device.create_buffer(4)
     kernel_arguments = (np.uint64(1), buffer, buffer)
     source = np.zeros(1, dtype=np.float32)
     destination = np.empty_like(source)
-    native.copy_to_device(buffer, source)
+    native.copy_to_device(destination=buffer, source=source)
 
     upper = (1 << 32) - 1
     for grid_dim, block_dim, dynamic_shared_memory_bytes in (
@@ -588,22 +656,51 @@ def test_native_launch_accepts_uint32_upper_bound_and_index_protocol(
         (IndexValue(1), 1, 1),
         IndexValue(0),
     )
-    native.copy_to_host(destination, buffer)
+    native.copy_from_device(destination=destination, source=buffer)
     np.testing.assert_allclose(destination, np.exp(source), rtol=4e-7)
 
 
-def test_native_execution_accepts_keyword_arguments(
-    context: DeviceContext, image: DeviceImage
+def test_native_profile_rejects_stream_released_by_image_resolver(
+    stream: DeviceStream, image: DeviceImage
 ) -> None:
-    native = context._native
+    backend = get_backend_module("cuda")
+    device = backend.get_device()
+    buffer = device.create_buffer(4)
+    module = device.load_module(image.image_path)
+    symbol = KernelRequest("llvm-libm", "expf", KernelKind.EVALUATION).symbol
+    kernel = module.get_kernel(symbol)
+
+    def release_stream_and_resolve_image() -> Path:
+        stream.release()
+        return resolve_profiling_image(
+            backend=image.target.backend, architecture=image.target.architecture
+        )
+
+    with pytest.raises(RuntimeError, match="device stream has been released"):
+        stream._native.launch_and_profile(
+            kernel,
+            (np.uint64(1), buffer, buffer),
+            (1, 1, 1),
+            (1, 1, 1),
+            0,
+            {backend.KernelMetric.DURATION},
+            profiling_image_resolver=release_stream_and_resolve_image,
+        )
+
+
+def test_native_execution_accepts_keyword_arguments(
+    stream: DeviceStream, image: DeviceImage
+) -> None:
+    native = stream._native
+    device = get_backend_module("cuda").get_device()
     source = np.array([-1, 0, 1], dtype=np.float32)
     destination = np.empty_like(source)
-    x = native.create_buffer(num_bytes=source.nbytes)
-    y = native.create_buffer(num_bytes=destination.nbytes)
+    x = device.create_buffer(num_bytes=source.nbytes)
+    y = device.create_buffer(num_bytes=destination.nbytes)
 
     native.copy_to_device(destination=x, source=source)
 
-    module = native.load_module(path=str(image.image_path))
+    module = device.load_module(image_path=image.image_path)
     symbol = KernelRequest("llvm-libm", "expf", KernelKind.EVALUATION).symbol
     kernel = module.get_kernel(symbol=symbol)
     launch_arguments = {
@@ -615,19 +712,19 @@ def test_native_execution_accepts_keyword_arguments(
     }
 
     native.launch(**launch_arguments)
-    native.copy_to_host(destination=destination, source=y)
+    native.copy_from_device(destination=destination, source=y)
 
     np.testing.assert_allclose(destination, np.exp(source), rtol=4e-7)
 
     metrics = {get_backend_module("cuda").KernelMetric.DURATION}
     with pytest.raises(RuntimeError, match="cast"):
-        native.profile(
+        native.launch_and_profile(
             **launch_arguments,
             metrics=metrics,
             profiling_image_resolver=object,
         )
 
-    profile = native.profile(
+    profile = native.launch_and_profile(
         **launch_arguments,
         metrics=metrics,
         profiling_image_resolver=partial(

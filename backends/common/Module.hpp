@@ -59,7 +59,7 @@ public:
       int ThreadsPerBlock, std::size_t DynamicSharedMemoryBytes = 0) const;
 
 private:
-  friend class DeviceContext;
+  friend class DeviceStream;
   friend class DeviceModule;
   friend class detail::KernelProfiler;
 
@@ -80,7 +80,7 @@ public:
   Expected<DeviceKernel> getKernel(const std::string &Symbol) const;
 
 private:
-  friend class DeviceContext;
+  friend class Device;
   friend class detail::KernelProfiler;
 
   explicit DeviceModule(std::shared_ptr<detail::ModuleState> Storage);

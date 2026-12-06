@@ -18,9 +18,8 @@
 
 from dataclasses import dataclass
 from itertools import islice
-from operator import index
 
-import numpy as np
+from ._validation import normalize_integer
 
 _UINT32_MAX = (1 << 32) - 1
 
@@ -47,7 +46,9 @@ class LaunchConfig:
                 raise ValueError(f"{name} must have exactly three dimensions")
 
             normalized = tuple(
-                _normalize_integer(dimension, f"{name} dimensions must be integers")
+                normalize_integer(
+                    dimension, message=f"{name} dimensions must be integers"
+                )
                 for dimension in raw
             )
 
@@ -59,9 +60,9 @@ class LaunchConfig:
 
             object.__setattr__(self, name, normalized)
 
-        dynamic_shared_memory_bytes = _normalize_integer(
+        dynamic_shared_memory_bytes = normalize_integer(
             self.dynamic_shared_memory_bytes,
-            "dynamic_shared_memory_bytes must be an integer",
+            message="dynamic_shared_memory_bytes must be an integer",
         )
         if dynamic_shared_memory_bytes < 0:
             raise ValueError("dynamic_shared_memory_bytes must be nonnegative")
@@ -69,12 +70,3 @@ class LaunchConfig:
         object.__setattr__(
             self, "dynamic_shared_memory_bytes", dynamic_shared_memory_bytes
         )
-
-
-def _normalize_integer(value: object, message: str) -> int:
-    if isinstance(value, (bool, np.bool_)):
-        raise TypeError(message)
-    try:
-        return index(value)  # type: ignore[arg-type]
-    except TypeError as error:
-        raise TypeError(message) from error
