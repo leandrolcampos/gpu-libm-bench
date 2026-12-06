@@ -31,9 +31,6 @@ from .._statistics import rotate_latin_square
 from ._planning import ThroughputLaunchPlan, ThroughputSearchPlan
 from ._runner import BATCH_SIZE_MAX, NUM_PASSES_MAX, KernelRunner, check_deadline
 
-_TIE_TOLERANCE = 0.0075
-
-
 # ===----------------------------------------------------------------------=== #
 # Calibration model
 # ===----------------------------------------------------------------------=== #
@@ -302,7 +299,8 @@ def _select_finalist(
         / (median(durations_ms) * 1e6)
         for calibration, durations_ms in durations.items()
     }
-    minimum_tied_rate = (1.0 - _TIE_TOLERANCE) * max(rates.values())
+    tie_tolerance = 0.0075
+    minimum_tied_rate = (1.0 - tie_tolerance) * max(rates.values())
     return min(
         (
             calibration

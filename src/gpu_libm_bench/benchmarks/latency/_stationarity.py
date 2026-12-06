@@ -41,8 +41,6 @@ from ._observations import DependencyCostDiscount, compute_latencies
 from ._runner import KernelRunner
 
 _BATCH_SIZE = 8
-_MIN_ROUNDS = 16
-_MAX_ROUNDS = 64
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -139,7 +137,9 @@ class LatencyStationarityChecker:
                 )
             self._domain = input_generator.domain
             self._batches = input_generator.batches(_BATCH_SIZE)
-            self._stages = plan_doubling_stages(_MIN_ROUNDS, _MAX_ROUNDS)
+            min_rounds = 16
+            max_rounds = 64
+            self._stages = plan_doubling_stages(min_rounds, max_rounds)
             self._alphas = spend_stage_alphas(
                 config.confidence_level, len(self._stages)
             )

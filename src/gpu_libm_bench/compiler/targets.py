@@ -33,11 +33,6 @@ from .toolchains import (
 if TYPE_CHECKING:
     from gpu_libm_bench.gpu import DeviceInfo
 
-_TARGET_TRIPLES = {
-    Backend.CUDA: "nvptx64-nvidia-cuda",
-    Backend.HIP: "amdgcn-amd-amdhsa",
-}
-
 
 @dataclass(frozen=True, slots=True)
 class CompilationTarget:
@@ -64,7 +59,11 @@ def resolve_target(
 ) -> CompilationTarget:
     backend = Backend(backend)
 
-    if target_triple != _TARGET_TRIPLES[backend]:
+    target_triples = {
+        Backend.CUDA: "nvptx64-nvidia-cuda",
+        Backend.HIP: "amdgcn-amd-amdhsa",
+    }
+    if target_triple != target_triples[backend]:
         raise ValueError(
             f"target triple {target_triple!r} does not match backend {backend!r}"
         )

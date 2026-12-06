@@ -35,12 +35,6 @@ from .configs import (
 from .distributions import Distribution
 from .types import FloatType, Scalar
 
-_INPUT_DTYPES: dict[str, FloatType] = {
-    "float": np.float32,
-    "double": np.float64,
-    "_Float16": np.float16,
-}
-
 
 @dataclass(frozen=True, slots=True)
 class InputBatch:
@@ -192,6 +186,11 @@ class RandomGenerator(InputGenerator):
 def _distributions_from_config(
     signature: SignatureConfig, parameters: Mapping[str, DistributionConfig]
 ) -> dict[str, Distribution[Scalar]]:
+    input_dtypes: dict[str, FloatType] = {
+        "float": np.float32,
+        "double": np.float64,
+        "_Float16": np.float16,
+    }
     arguments = [
         argument for argument in signature.arguments if argument.role == "input"
     ]
@@ -199,7 +198,7 @@ def _distributions_from_config(
     distributions: dict[str, Distribution[Scalar]] = {}
     for argument in arguments:
         try:
-            dtype = _INPUT_DTYPES[argument.type]
+            dtype = input_dtypes[argument.type]
         except KeyError as error:
             raise ValueError(
                 f"unsupported input type {argument.type!r} for input {argument.name!r}"

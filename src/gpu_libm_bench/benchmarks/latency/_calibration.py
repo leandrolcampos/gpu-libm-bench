@@ -30,10 +30,7 @@ from gpu_libm_bench.gpu import DeviceKernel
 from .._statistics import compute_trimmed_mean
 from ._runner import KernelRunner, check_deadline
 
-_UNROLL_TIE_TOLERANCE = 1.005
 _SHORT_CHAIN_LENGTH_FOR_PROBES = 64
-_MEDIUM_CHAIN_LENGTH_FOR_PROBES = 512
-_LONG_CHAIN_LENGTH_FOR_PROBES = 2048
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -384,19 +381,21 @@ def _select_long_chain_length_for_probes(
     alignment: int,
     max_chain_length: int,
 ) -> int:
+    medium_probe_length = 512
+    long_probe_length = 2048
     min_second_length = short_chain_length + alignment
     candidate_medium = min(
         max_chain_length,
         max(
             min_second_length,
-            round_up_to_multiple(_MEDIUM_CHAIN_LENGTH_FOR_PROBES, multiple=alignment),
+            round_up_to_multiple(medium_probe_length, multiple=alignment),
         ),
     )
     candidate_long = min(
         max_chain_length,
         max(
             min_second_length,
-            round_up_to_multiple(_LONG_CHAIN_LENGTH_FOR_PROBES, multiple=alignment),
+            round_up_to_multiple(long_probe_length, multiple=alignment),
         ),
     )
     max_short_median_ns = max(float(np.median(times)) for times in short_times_ns)
@@ -462,11 +461,12 @@ def _select_unroll_factor(
             f"{long_chain_length} calls"
         )
 
+    unroll_tie_ratio = 1.005
     best_score = min(scores[factor] for factor in valid_factors)
     tied = [
         factor
         for factor in valid_factors
-        if scores[factor] <= _UNROLL_TIE_TOLERANCE * best_score
+        if scores[factor] <= unroll_tie_ratio * best_score
     ]
 
     # Within a tie, maximize unrolling up to 4 to hide loop-control overhead on

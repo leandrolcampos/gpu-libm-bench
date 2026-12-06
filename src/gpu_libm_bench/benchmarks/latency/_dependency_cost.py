@@ -36,8 +36,6 @@ from ._runner import KernelRunner
 _NUM_PASSES = 2
 _SHORT_LENGTH = 16
 _LENGTHS = (8192, 32768, 131072)
-_BATCH_SIZE = 5
-_MAX_RELATIVE_SLOPE_DIFFERENCE = 0.05
 _IDENTITY_NAMES = {
     "float16": "idf16",
     "float32": "idf",
@@ -116,9 +114,10 @@ def estimate_dependency_cost(
     runner.validate_chain_parameters(num_passes=_NUM_PASSES, chain_length=max(lengths))
     timer_hz = device_info.timer_info.frequency_hz
     deadline = monotonic() + timeout_s
+    batch_size = 5
     batch = inputs.InputBatch(
         domain="identity",
-        inputs={input_spec.name: np.zeros(_BATCH_SIZE, dtype=input_spec.dtype)},
+        inputs={input_spec.name: np.zeros(batch_size, dtype=input_spec.dtype)},
     )
 
     observed_ticks: list[NDArray[np.uint64]] = []
@@ -368,7 +367,8 @@ def _fit_control_slope(
         return None, "timing increase too small to resolve"
 
     slopes = growth / np.diff(lengths)
-    if np.ptp(slopes) > _MAX_RELATIVE_SLOPE_DIFFERENCE * np.mean(slopes):
+    max_relative_slope_difference = 0.05
+    if np.ptp(slopes) > max_relative_slope_difference * np.mean(slopes):
         return None, "cycles/call varied across chain lengths"
 
     cycles_per_call, _ = np.polyfit(lengths, medians, deg=1)

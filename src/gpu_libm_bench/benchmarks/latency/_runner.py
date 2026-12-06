@@ -44,14 +44,6 @@ _SINGLE_THREAD_LAUNCH = LaunchConfig(
 )
 _CHAIN_PARAMETER_DTYPE = np.dtype(np.uint32)
 CHAIN_PARAMETER_MAX = int(np.iinfo(_CHAIN_PARAMETER_DTYPE).max)
-_LATENCY_ARGUMENTS = (
-    ("num_passes", False, _CHAIN_PARAMETER_DTYPE.name),
-    ("chain_length", False, _CHAIN_PARAMETER_DTYPE.name),
-    ("batch_size", False, "uint64"),
-    ("mask", True, None),
-    ("elapsed_ticks", True, "uint64"),
-    ("output", True, None),
-)
 
 
 class LatencyDeadlineExceeded(TimeoutError):
@@ -275,10 +267,18 @@ def check_deadline(deadline: float, domain: str, *, detail: str | None = None) -
 def _parse_latency_spec(
     spec: KernelSpec,
 ) -> tuple[dict[str, np.dtype[Any]], tuple[KernelArgument, ...]]:
+    expected_arguments = (
+        ("num_passes", False, _CHAIN_PARAMETER_DTYPE.name),
+        ("chain_length", False, _CHAIN_PARAMETER_DTYPE.name),
+        ("batch_size", False, "uint64"),
+        ("mask", True, None),
+        ("elapsed_ticks", True, "uint64"),
+        ("output", True, None),
+    )
     arguments = iter(spec.arguments)
     dtypes: dict[str, np.dtype[Any]] = {}
 
-    for name, is_pointer, expected_dtype in _LATENCY_ARGUMENTS:
+    for name, is_pointer, expected_dtype in expected_arguments:
         argument = next(arguments, None)
         if (
             argument is None

@@ -1030,7 +1030,7 @@ def test_runner_validates_chain_parameters_before_allocating(warmup: bool) -> No
     )  # type: ignore[arg-type]
     kernel = _make_kernel("expfLatency4", spec)
     batch = _input_generator().batch(1)
-    limit = 2**32 - 1
+    limit = int(np.iinfo(np.uint32).max)
     deadline = monotonic() + 60.0
 
     def launch(num_passes, chain_length):
@@ -1074,7 +1074,7 @@ def test_runner_validates_chain_parameters_before_allocating(warmup: bool) -> No
 def test_benchmark_checks_abi_limits_for_configured_contrasts(field, enabled) -> None:
     metric = _metric_config()
     metric.stationarity_check.enabled = enabled
-    limit = 2**32 - 1
+    limit = int(np.iinfo(np.uint32).max)
     maximum = (
         (limit - int(enabled)) if field == "num_passes" else limit // (1 + enabled)
     )
@@ -2088,7 +2088,7 @@ def test_latency_stream_remains_failed_after_stage_evaluation_error(phase, monke
         2e9,
     )
     config = _metric_config(collection=CollectionConfig(8, 16, 0.95, 0.1))
-    monkeypatch.setattr(latency._stationarity, "_MIN_ROUNDS", 2)
+    monkeypatch.setattr(latency._stationarity, "plan_doubling_stages", lambda *_: (2,))
     case, advance, read_result = _stream_case(phase, runner, generator, config)
     failed_evaluation = TimeoutError("evaluation failed")
     evaluate = (
@@ -2114,8 +2114,8 @@ def test_latency_stream_remains_failed_after_stage_evaluation_error(phase, monke
 @pytest.mark.parametrize(
     ("field", "limit", "message"),
     [
-        ("chain_length", 2**31 - 1, "chain_length"),
-        ("num_passes", 2**32 - 2, "num_passes"),
+        ("chain_length", int(np.iinfo(np.uint32).max) // 2, "chain_length"),
+        ("num_passes", int(np.iinfo(np.uint32).max) - 1, "num_passes"),
     ],
 )
 def test_direct_checker_validates_contrast_abi_limits(field, limit, message):

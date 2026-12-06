@@ -42,12 +42,6 @@ _NUM_PASSES_DTYPE = np.dtype(np.uint32)
 NUM_PASSES_MAX = int(np.iinfo(_NUM_PASSES_DTYPE).max)
 _BATCH_SIZE_DTYPE = np.dtype(np.uint64)
 BATCH_SIZE_MAX = int(np.iinfo(_BATCH_SIZE_DTYPE).max)
-_THROUGHPUT_ARGUMENTS = (
-    ("num_passes", False, _NUM_PASSES_DTYPE.name),
-    ("mask", False, "uint32"),
-    ("batch_size", False, _BATCH_SIZE_DTYPE.name),
-    ("checksums", True, None),
-)
 
 
 class ThroughputDeadlineExceeded(TimeoutError):
@@ -394,10 +388,16 @@ def check_deadline(deadline: float, domain: str, *, detail: str | None = None) -
 def parse_throughput_spec(
     spec: KernelSpec,
 ) -> tuple[np.dtype[Any], tuple[KernelArgument, ...]]:
+    expected_arguments = (
+        ("num_passes", False, _NUM_PASSES_DTYPE.name),
+        ("mask", False, "uint32"),
+        ("batch_size", False, _BATCH_SIZE_DTYPE.name),
+        ("checksums", True, None),
+    )
     arguments = iter(spec.arguments)
     checksum_dtype: np.dtype[Any] | None = None
 
-    for name, is_pointer, expected_dtype in _THROUGHPUT_ARGUMENTS:
+    for name, is_pointer, expected_dtype in expected_arguments:
         argument = next(arguments, None)
         if (
             argument is None

@@ -32,10 +32,6 @@ from gpu_libm_bench.gpu import (
 from ._runner import BATCH_SIZE_MAX, parse_throughput_spec
 
 _GROUPS_MULTIPLE = 4
-_TARGET_GROUPS_PER_THREAD = 16
-_FALLBACK_MEMORY_LIMIT_BYTES = 256 << 20
-_PROBE_UNROLL_FACTOR = 4
-_PROBE_BLOCK_SIZE = 256
 
 
 # ===----------------------------------------------------------------------=== #
@@ -182,10 +178,11 @@ def plan_throughput_geometries(
         np.dtype(argument.dtype).itemsize for argument in input_arguments
     )
     checksum_bytes_per_thread = checksum_dtype.itemsize
+    fallback_memory_limit_bytes = 256 << 20
     memory_limit_bytes = (
         floor(max_memory_ratio * device_info.total_memory_bytes)
         if device_info.total_memory_bytes > 0
-        else _FALLBACK_MEMORY_LIMIT_BYTES
+        else fallback_memory_limit_bytes
     )
 
     candidates: list[ThroughputLaunchPlan] = []
@@ -445,7 +442,8 @@ def _build_launch_plan(
     if max_groups < min_viable_groups:
         return None
 
-    base_groups = max(_TARGET_GROUPS_PER_THREAD, min_viable_groups)
+    target_groups_per_thread = 16
+    base_groups = max(target_groups_per_thread, min_viable_groups)
     num_groups_per_thread = min(base_groups, max_groups)
 
     return ThroughputLaunchPlan(
@@ -461,14 +459,17 @@ def _select_probe_candidate(
     *,
     resident_threads_by_block: Mapping[tuple[int, int], int],
 ) -> ThroughputLaunchPlan:
+    preferred_unroll_factor = 4
+    preferred_block_size = 256
+
     # A complete tie keeps the first candidate in canonical order.
     return min(
         candidates,
         key=lambda candidate: (
-            candidate.unroll_factor > _PROBE_UNROLL_FACTOR,
-            abs(candidate.unroll_factor - _PROBE_UNROLL_FACTOR),
+            candidate.unroll_factor > preferred_unroll_factor,
+            abs(candidate.unroll_factor - preferred_unroll_factor),
             -resident_threads_by_block[candidate.unroll_factor, candidate.block_size],
-            abs(candidate.block_size - _PROBE_BLOCK_SIZE),
+            abs(candidate.block_size - preferred_block_size),
             candidate.grid_size,
         ),
     )
