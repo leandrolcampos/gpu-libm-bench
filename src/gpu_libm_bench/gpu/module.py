@@ -48,9 +48,11 @@ class DeviceKernel:
         spec: KernelSpec,
         *,
         backend: "Backend",
-        symbol: str | None = None,
+        symbol: str,
     ) -> None:
-        if symbol is not None and not symbol.strip():
+        if not isinstance(symbol, str):
+            raise TypeError("kernel symbol must be a string")
+        if not symbol.strip():
             raise ValueError("kernel symbol must contain a non-whitespace character")
         self._native = native
         self._spec = spec
@@ -64,7 +66,7 @@ class DeviceKernel:
         return self._spec
 
     @property
-    def symbol(self) -> str | None:
+    def symbol(self) -> str:
         return self._symbol
 
     def get_attribute(self, attribute: KernelAttribute) -> int:

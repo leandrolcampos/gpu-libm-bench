@@ -31,7 +31,7 @@ from .toolchains import (
 )
 
 if TYPE_CHECKING:
-    from gpu_libm_bench.devices import DeviceInfo
+    from gpu_libm_bench.gpu import DeviceInfo
 
 _TARGET_TRIPLES = {
     Backend.CUDA: "nvptx64-nvidia-cuda",

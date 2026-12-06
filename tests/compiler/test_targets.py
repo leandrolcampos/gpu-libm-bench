@@ -23,7 +23,7 @@ import pytest
 
 from gpu_libm_bench.compiler import targets
 from gpu_libm_bench.compiler.toolchains import CUDAToolkit, LLVMToolchain, ROCmCoreSDK
-from gpu_libm_bench.devices import DeviceInfo, LaunchLimits, TimerInfo
+from gpu_libm_bench.gpu import DeviceInfo, LaunchLimits, TimerInfo
 
 
 @pytest.mark.parametrize(

@@ -22,7 +22,12 @@ from rich.console import Console
 from rich.table import Table
 
 from gpu_libm_bench.backends import BackendModuleNotFoundError
-from gpu_libm_bench.devices import DeviceContext
+from gpu_libm_bench.gpu import (
+    get_device,
+    get_device_count,
+    get_device_info,
+    get_supported_backends,
+)
 
 
 def main() -> int:
@@ -41,10 +46,10 @@ def main() -> int:
     table.add_column("Memory (MiB)", justify="right")
     failed = False
 
-    for backend in DeviceContext.supported_backends():
+    for backend in get_supported_backends():
         try:
-            for device_id in range(DeviceContext.device_count(backend=backend)):
-                device_info = DeviceContext.get_device_info(device_id, backend=backend)
+            for device_id in range(get_device_count(backend=backend)):
+                device_info = get_device_info(get_device(device_id, backend=backend))
                 table.add_row(
                     device_info.backend,
                     str(device_info.id),

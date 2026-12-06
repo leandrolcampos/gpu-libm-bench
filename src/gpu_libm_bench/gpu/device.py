@@ -26,8 +26,8 @@ from numpy.typing import DTypeLike
 from gpu_libm_bench.backends import Backend, get_backend_module
 from gpu_libm_bench.types import Scalar
 
-from ._validation import normalize_integer
-from .memory import DeviceBuffer, _buffer_dtype
+from ._validation import normalize_buffer_dtype, normalize_integer
+from .memory import DeviceBuffer
 from .module import DeviceModule
 from .profiling import TimerInfo
 
@@ -184,7 +184,7 @@ class Device:
         if num_elements < 0:
             raise ValueError("num_elements must be nonnegative")
 
-        resolved = _buffer_dtype(dtype)
+        resolved = normalize_buffer_dtype(dtype)
         return DeviceBuffer(
             self._native.create_buffer(num_elements * resolved.itemsize), resolved
         )

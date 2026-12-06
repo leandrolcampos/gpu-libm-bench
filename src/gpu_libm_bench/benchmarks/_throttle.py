@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from math import isfinite
 
 from gpu_libm_bench.configs import ThrottleConfig
-from gpu_libm_bench.devices import DeviceInfo
+from gpu_libm_bench.gpu import DeviceInfo
 
 
 @dataclass(frozen=True, slots=True)

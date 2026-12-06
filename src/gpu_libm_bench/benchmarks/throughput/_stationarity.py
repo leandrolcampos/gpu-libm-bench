@@ -20,7 +20,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
-from gpu_libm_bench.devices import LaunchConfig, LaunchLimits
+from gpu_libm_bench.gpu import LaunchConfig, LaunchLimits
 
 from .._statistics import RatioBounds, compute_paired_ratio_bounds
 from ._calibration import ThroughputCalibration

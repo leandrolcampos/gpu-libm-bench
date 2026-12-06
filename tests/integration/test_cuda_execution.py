@@ -40,7 +40,6 @@ from gpu_libm_bench.configs import (
     register_config_schema,
     validate_experiment_config,
 )
-from gpu_libm_bench.devices import DeviceContext
 from gpu_libm_bench.gpu import (
     Device,
     DeviceAttribute,
@@ -56,12 +55,6 @@ from gpu_libm_bench.gpu import stream as stream_module
 from gpu_libm_bench.kernels import KernelKind, KernelRequest, KernelSpec
 
 pytestmark = [pytest.mark.cuda, pytest.mark.execution]
-
-
-@pytest.fixture
-def context() -> Iterator[DeviceContext]:
-    with DeviceContext() as value:
-        yield value
 
 
 @pytest.fixture
@@ -103,9 +96,7 @@ def spec() -> KernelSpec:
     )
 
 
-def load_kernel(
-    device: Device | DeviceContext, image: DeviceImage, spec: KernelSpec
-) -> DeviceKernel:
+def load_kernel(device: Device, image: DeviceImage, spec: KernelSpec) -> DeviceKernel:
     module = device.load_module(image)
     request = KernelRequest("llvm-libm", "expf", KernelKind.EVALUATION)
     return module.get_kernel(request.symbol, spec=spec)
@@ -241,7 +232,7 @@ def test_device_operations_restore_the_external_cuda_context(
 
 @pytest.mark.parametrize("dtype", [np.float32, np.uint64])
 def test_copy_preserves_values_and_destination_tail(
-    context: DeviceContext, dtype: type[np.float32] | type[np.uint64]
+    stream: DeviceStream, dtype: type[np.float32] | type[np.uint64]
 ) -> None:
     source = np.arange(19, dtype=dtype)
     if dtype is np.uint64:
@@ -252,50 +243,60 @@ def test_copy_preserves_values_and_destination_tail(
 
     destination = np.full(source.size + 8, 99, dtype=dtype)
     initial = np.full(source.size + 5, 123, dtype=dtype)
-    buffer = context.create_buffer(initial.size, dtype=source.dtype)
-    context.copy_to_device(buffer, initial)
-    context.copy_to_device(buffer, source)
-    context.copy_to_host(destination, buffer)
+    buffer = stream.get_device().create_buffer(initial.size, dtype=source.dtype)
+    stream.copy_to_device(destination=buffer, source=initial)
+    stream.copy_to_device(destination=buffer, source=source)
+    stream.copy_from_device(destination=destination, source=buffer)
 
     np.testing.assert_array_equal(destination[: source.size], source)
     np.testing.assert_array_equal(destination[source.size : initial.size], initial[-5:])
     assert (destination[initial.size :] == 99).all()
 
 
-def test_copy_rejects_wrong_dtype_size_or_memory_layout(context: DeviceContext) -> None:
-    buffer = context.create_buffer(8, dtype=np.float32)
+def test_copy_rejects_wrong_dtype_size_or_memory_layout(stream: DeviceStream) -> None:
+    buffer = stream.get_device().create_buffer(8, dtype=np.float32)
 
     with pytest.raises(ValueError, match="same dtype"):
-        context.copy_to_device(buffer, np.zeros(8, dtype=np.float64))
+        stream.copy_to_device(destination=buffer, source=np.zeros(8, dtype=np.float64))
     with pytest.raises(ValueError, match="same dtype"):
-        context.copy_to_host(np.zeros(8, dtype=np.float64), buffer)
+        stream.copy_from_device(
+            destination=np.zeros(8, dtype=np.float64), source=buffer
+        )
 
     with pytest.raises(ValueError, match="capacity"):
-        context.copy_to_device(buffer, np.zeros(9, dtype=np.float32))
+        stream.copy_to_device(destination=buffer, source=np.zeros(9, dtype=np.float32))
     with pytest.raises(ValueError, match="capacity"):
-        context.copy_to_host(np.zeros(7, dtype=np.float32), buffer)
+        stream.copy_from_device(
+            destination=np.zeros(7, dtype=np.float32), source=buffer
+        )
 
     with pytest.raises(ValueError, match="source.*contiguous"):
-        context.copy_to_device(buffer, np.zeros(16, dtype=np.float32)[::2])
+        stream.copy_to_device(
+            destination=buffer, source=np.zeros(16, dtype=np.float32)[::2]
+        )
     with pytest.raises(ValueError, match="destination.*contiguous"):
-        context.copy_to_host(np.zeros(16, dtype=np.float32)[::2], buffer)
+        stream.copy_from_device(
+            destination=np.zeros(16, dtype=np.float32)[::2], source=buffer
+        )
 
     destination = np.zeros(8, dtype=np.float32)
     destination.flags.writeable = False
     with pytest.raises(ValueError, match="writable"):
-        context.copy_to_host(destination, buffer)
+        stream.copy_from_device(destination=destination, source=buffer)
 
 
 # Module loading and kernel launches
 
 
 def test_module_lookup_rejects_missing_image_and_kernel_symbol(
-    context: DeviceContext, image: DeviceImage, spec: KernelSpec, tmp_path: Path
+    stream: DeviceStream, image: DeviceImage, spec: KernelSpec, tmp_path: Path
 ) -> None:
     with pytest.raises(FileNotFoundError, match="missing.cubin"):
-        context.load_module(replace(image, image_path=tmp_path / "missing.cubin"))
+        stream.get_device().load_module(
+            replace(image, image_path=tmp_path / "missing.cubin")
+        )
 
-    module = context.load_module(image)
+    module = stream.get_device().load_module(image)
     with pytest.raises(RuntimeError, match="missingKernel"):
         module.get_kernel("missingKernel", spec=spec)
 
@@ -307,36 +308,38 @@ def test_device_rejects_image_from_another_backend(image: DeviceImage) -> None:
 
 
 def test_launch_rejects_incompatible_arguments(
-    context: DeviceContext, image: DeviceImage, spec: KernelSpec
+    stream: DeviceStream, image: DeviceImage, spec: KernelSpec
 ) -> None:
-    kernel = load_kernel(context, image, spec)
-    buffer = context.create_buffer(8, dtype=np.float32)
+    device = stream.get_device()
+    kernel = load_kernel(device, image, spec)
+    buffer = device.create_buffer(8, dtype=np.float32)
     config = LaunchConfig()
 
     with pytest.raises(ValueError, match="argument count"):
-        context.launch(kernel, buffer, config=config)
+        stream.launch(kernel, buffer, config=config)
     with pytest.raises(ValueError, match="wrong dtype"):
-        context.launch(kernel, np.int32(8), buffer, buffer, config=config)
+        stream.launch(kernel, np.int32(8), buffer, buffer, config=config)
     with pytest.raises(TypeError, match="expects a device buffer"):
-        context.launch(kernel, np.uint64(8), buffer, np.float32(0), config=config)
+        stream.launch(kernel, np.uint64(8), buffer, np.float32(0), config=config)
 
 
 def test_launch_observes_the_latest_host_copy(
-    context: DeviceContext, image: DeviceImage, spec: KernelSpec
+    stream: DeviceStream, image: DeviceImage, spec: KernelSpec
 ) -> None:
     source = np.empty(1 << 16, dtype=np.float32)
     destination = np.empty_like(source)
 
-    x = context.create_buffer(source.size, dtype=source.dtype)
-    y = context.create_buffer(destination.size, dtype=destination.dtype)
-    kernel = load_kernel(context, image, spec)
+    device = stream.get_device()
+    x = device.create_buffer(source.size, dtype=source.dtype)
+    y = device.create_buffer(destination.size, dtype=destination.dtype)
+    kernel = load_kernel(device, image, spec)
     config = LaunchConfig(grid_dim=(source.size // 256, 1, 1), block_dim=(256, 1, 1))
 
     for value in (-1, 1) * 16:
         source.fill(value)
-        context.copy_to_device(x, source)
-        context.launch(kernel, np.uint64(source.size), y, x, config=config)
-        context.copy_to_host(destination, y)
+        stream.copy_to_device(destination=x, source=source)
+        stream.launch(kernel, np.uint64(source.size), y, x, config=config)
+        stream.copy_from_device(destination=destination, source=y)
 
         np.testing.assert_allclose(destination, np.exp(np.float32(value)), rtol=4e-7)
 
@@ -350,20 +353,21 @@ def test_launch_observes_the_latest_host_copy(
     ],
 )
 def test_evaluation_writes_only_the_requested_output_range(
-    context: DeviceContext, image: DeviceImage, spec: KernelSpec, config: LaunchConfig
+    stream: DeviceStream, image: DeviceImage, spec: KernelSpec, config: LaunchConfig
 ) -> None:
     batch_size = prod(config.grid_dim) * prod(config.block_dim) - 7
     source = np.linspace(-2, 2, batch_size, dtype=np.float32)
     destination = np.full(batch_size + 11, np.nan, dtype=np.float32)
 
-    x = context.create_buffer(source.size, dtype=source.dtype)
-    y = context.create_buffer(destination.size, dtype=destination.dtype)
-    context.copy_to_device(x, source)
-    context.copy_to_device(y, destination)
+    device = stream.get_device()
+    x = device.create_buffer(source.size, dtype=source.dtype)
+    y = device.create_buffer(destination.size, dtype=destination.dtype)
+    stream.copy_to_device(destination=x, source=source)
+    stream.copy_to_device(destination=y, source=destination)
 
-    kernel = load_kernel(context, image, spec)
-    context.launch(kernel, np.uint64(batch_size), y, x, config=config)
-    context.copy_to_host(destination, y)
+    kernel = load_kernel(device, image, spec)
+    stream.launch(kernel, np.uint64(batch_size), y, x, config=config)
+    stream.copy_from_device(destination=destination, source=y)
 
     np.testing.assert_allclose(destination[:batch_size], np.exp(source), rtol=4e-7)
     assert np.isnan(destination[batch_size:]).all()
@@ -371,7 +375,7 @@ def test_evaluation_writes_only_the_requested_output_range(
 
 @pytest.mark.parametrize("unroll_factor", (1, 2, 4, 8))
 def test_expf_throughput_checksums_include_all_passes_and_tail_inputs(
-    context: DeviceContext, image: DeviceImage, spec: KernelSpec, unroll_factor: int
+    stream: DeviceStream, image: DeviceImage, spec: KernelSpec, unroll_factor: int
 ) -> None:
     config = LaunchConfig(grid_dim=(2, 2, 1), block_dim=(8, 2, 1))
     stride = prod(config.grid_dim) * prod(config.block_dim)
@@ -379,34 +383,35 @@ def test_expf_throughput_checksums_include_all_passes_and_tail_inputs(
     source = np.linspace(-3, 5, batch_sizes[-1], dtype=np.float32)
     values = np.empty_like(source)
     checksums = np.empty(stride, dtype=np.uint32)
-    x = context.create_buffer(source.size, dtype=source.dtype)
-    y = context.create_buffer(values.size, dtype=values.dtype)
-    output = context.create_buffer(checksums.size, dtype=checksums.dtype)
-    context.copy_to_device(x, source)
+    device = stream.get_device()
+    x = device.create_buffer(source.size, dtype=source.dtype)
+    y = device.create_buffer(values.size, dtype=values.dtype)
+    output = device.create_buffer(checksums.size, dtype=checksums.dtype)
+    stream.copy_to_device(destination=x, source=source)
 
-    evaluation = load_kernel(context, image, spec)
-    context.launch(
+    evaluation = load_kernel(device, image, spec)
+    stream.launch(
         evaluation,
         np.uint64(source.size),
         y,
         x,
         config=LaunchConfig(grid_dim=(source.size, 1, 1)),
     )
-    context.copy_to_host(values, y)
+    stream.copy_from_device(destination=values, source=y)
 
     kind = KernelKind.THROUGHPUT
     function = FunctionConfig("expf", load_function_signature_config("expf"), {})
     request = KernelRequest(
         image.library, function.name, kind, unroll_factor=unroll_factor
     )
-    kernel = context.load_module(image).get_kernel(
+    kernel = device.load_module(image).get_kernel(
         request.symbol, spec=KernelSpec.from_config(function, kind=kind)
     )
     bits = values.view(np.uint32)
     for num_passes in (1, 64):
         repeated_bits = bits * np.uint32(num_passes)
         for batch_size in batch_sizes:
-            context.launch(
+            stream.launch(
                 kernel,
                 np.uint32(num_passes),
                 np.uint32(0),
@@ -415,7 +420,7 @@ def test_expf_throughput_checksums_include_all_passes_and_tail_inputs(
                 x,
                 config=config,
             )
-            context.copy_to_host(checksums, output)
+            stream.copy_from_device(destination=checksums, source=output)
             expected = [
                 np.bitwise_xor.reduce(repeated_bits[thread:batch_size:stride])
                 for thread in range(stride)
@@ -450,13 +455,13 @@ def test_duration_rejects_unusable_support_image_before_launching_kernel(
     source = np.zeros(1, dtype=np.float32)
     result = np.empty_like(source)
     config = LaunchConfig()
-    with DeviceContext() as context:
-        buffer = context.create_buffer(1, dtype=source.dtype)
-        context.copy_to_device(buffer, source)
-        kernel = load_kernel(context, image, spec)
+    with get_device().create_stream() as stream:
+        buffer = stream.get_device().create_buffer(1, dtype=source.dtype)
+        stream.copy_to_device(destination=buffer, source=source)
+        kernel = load_kernel(stream.get_device(), image, spec)
 
         with pytest.raises(error, match=message):
-            context.launch_and_profile(
+            stream.launch_and_profile(
                 kernel,
                 np.uint64(1),
                 buffer,
@@ -465,11 +470,11 @@ def test_duration_rejects_unusable_support_image_before_launching_kernel(
                 metrics={KernelMetric.DURATION},
             )
 
-        context.copy_to_host(result, buffer)
+        stream.copy_from_device(destination=result, source=buffer)
         np.testing.assert_array_equal(result, source)
 
-        context.launch(kernel, np.uint64(1), buffer, buffer, config=config)
-        context.copy_to_host(result, buffer)
+        stream.launch(kernel, np.uint64(1), buffer, buffer, config=config)
+        stream.copy_from_device(destination=result, source=buffer)
         np.testing.assert_array_equal(result, np.exp(source))
 
 
@@ -477,7 +482,7 @@ def test_duration_rejects_unusable_support_image_before_launching_kernel(
     "metrics", [{KernelMetric.CLOCK_FREQUENCY}, {KernelMetric.DURATION}]
 )
 def test_profile_returns_only_requested_metrics_and_executes_kernel_once(
-    context: DeviceContext,
+    stream: DeviceStream,
     image: DeviceImage,
     spec: KernelSpec,
     metrics: set[KernelMetric],
@@ -487,13 +492,14 @@ def test_profile_returns_only_requested_metrics_and_executes_kernel_once(
     monkeypatch.setattr(stream_module, "resolve_profiling_image", image_resolver)
     source = np.linspace(-1, 1, 1 << 16, dtype=np.float32)
     result = np.empty_like(source)
-    buffer = context.create_buffer(source.size, dtype=source.dtype)
-    kernel = load_kernel(context, image, spec)
+    device = stream.get_device()
+    buffer = device.create_buffer(source.size, dtype=source.dtype)
+    kernel = load_kernel(device, image, spec)
     config = LaunchConfig(grid_dim=(source.size // 256, 1, 1), block_dim=(256, 1, 1))
 
     for requested_metrics in (metrics, set(KernelMetric), metrics):
-        context.copy_to_device(buffer, source)
-        profile = context.launch_and_profile(
+        stream.copy_to_device(destination=buffer, source=source)
+        profile = stream.launch_and_profile(
             kernel,
             np.uint64(source.size),
             buffer,
@@ -501,7 +507,7 @@ def test_profile_returns_only_requested_metrics_and_executes_kernel_once(
             config=config,
             metrics=requested_metrics,
         )
-        context.copy_to_host(result, buffer)
+        stream.copy_from_device(destination=result, source=buffer)
 
         np.testing.assert_allclose(result, np.exp(source), rtol=4e-7)
         if KernelMetric.CLOCK_FREQUENCY in requested_metrics:
@@ -516,7 +522,7 @@ def test_profile_returns_only_requested_metrics_and_executes_kernel_once(
             assert profile.duration_ms is None
 
     image_resolver.assert_called_once_with(
-        backend=context.backend, architecture=image.target.architecture
+        backend=device.backend, architecture=image.target.architecture
     )
 
 

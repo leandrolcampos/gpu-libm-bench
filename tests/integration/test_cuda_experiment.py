@@ -29,9 +29,9 @@ from gpu_libm_bench.configs import (
     register_config_schema,
     validate_experiment_config,
 )
-from gpu_libm_bench.devices import DeviceContext, DeviceModule
 from gpu_libm_bench.experiment import Experiment, ThroughputResults
 from gpu_libm_bench.experiment import experiment as experiment_module
+from gpu_libm_bench.gpu import DeviceModule, DeviceStream
 
 pytestmark = [pytest.mark.cuda, pytest.mark.execution]
 
@@ -118,23 +118,23 @@ def test_throughput_cuda_replays_reference_inputs_when_interleaved_or_checked(
     profiled: dict[str, list] = {}
     num_transfers = 0
     get_kernel = DeviceModule.get_kernel
-    copy_to_device = DeviceContext.copy_to_device
-    launch_and_profile = DeviceContext.launch_and_profile
+    copy_to_device = DeviceStream.copy_to_device
+    launch_and_profile = DeviceStream.launch_and_profile
 
     def track_kernel(module, symbol, *, spec):
         kernel = get_kernel(module, symbol, spec=spec)
         libraries[kernel] = module.image.library
         return kernel
 
-    def track_copy(context, destination, source):
+    def track_copy(stream, *, destination, source):
         nonlocal num_transfers
-        copy_to_device(context, destination, source)
+        copy_to_device(stream, destination=destination, source=source)
         resident[destination] = source
         num_transfers += 1
 
-    def track_launch(context, kernel, *args, config, metrics):
+    def track_launch(stream, kernel, *args, config, metrics):
         profile = launch_and_profile(
-            context, kernel, *args, config=config, metrics=metrics
+            stream, kernel, *args, config=config, metrics=metrics
         )
         num_passes, _, batch_size, _, device_input = args
         source = resident[device_input]
@@ -144,8 +144,8 @@ def test_throughput_cuda_replays_reference_inputs_when_interleaved_or_checked(
         return profile
 
     monkeypatch.setattr(DeviceModule, "get_kernel", track_kernel)
-    monkeypatch.setattr(DeviceContext, "copy_to_device", track_copy)
-    monkeypatch.setattr(DeviceContext, "launch_and_profile", track_launch)
+    monkeypatch.setattr(DeviceStream, "copy_to_device", track_copy)
+    monkeypatch.setattr(DeviceStream, "launch_and_profile", track_launch)
 
     def run(experiment_config):
         nonlocal num_transfers

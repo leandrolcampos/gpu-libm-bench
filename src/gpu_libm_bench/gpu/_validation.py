@@ -14,12 +14,15 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Shared validation for integer arguments in the GPU API."""
+"""Validation for arguments to the GPU API."""
 
 from operator import index
 from typing import SupportsIndex, cast
 
 import numpy as np
+from numpy.typing import DTypeLike
+
+from gpu_libm_bench.types import Scalar
 
 
 def normalize_integer(value: object, *, message: str) -> int:
@@ -29,3 +32,12 @@ def normalize_integer(value: object, *, message: str) -> int:
         return index(cast("SupportsIndex", value))
     except TypeError as error:
         raise TypeError(message) from error
+
+
+def normalize_buffer_dtype(dtype: DTypeLike) -> np.dtype[Scalar]:
+    resolved = np.dtype(dtype)
+    if resolved.kind not in "biufc" or not resolved.isnative:
+        raise TypeError(
+            f"device buffers require a native numeric dtype, got {resolved}"
+        )
+    return cast("np.dtype[Scalar]", resolved)

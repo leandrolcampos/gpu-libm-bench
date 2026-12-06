@@ -25,11 +25,11 @@ import numpy as np
 from numpy.typing import NDArray
 
 from gpu_libm_bench import inputs
-from gpu_libm_bench.devices import (
+from gpu_libm_bench.gpu import (
     DeviceBuffer,
-    DeviceContext,
     DeviceInfo,
     DeviceKernel,
+    DeviceStream,
     KernelMetric,
     LaunchConfig,
 )
@@ -76,19 +76,21 @@ class _LatencyBuffers:
 class KernelRunner:
     def __init__(
         self,
-        context: DeviceContext,
         spec: KernelSpec,
         *,
+        stream: DeviceStream,
+        device_info: DeviceInfo,
         throttle: ThrottlePolicy | None = None,
     ) -> None:
-        self._context = context
+        self._stream = stream
+        self._device_info = device_info
         self._dtypes, self._input_arguments = _parse_latency_spec(spec)
         self._throttle = ThrottlePolicy() if throttle is None else throttle
         self._buffers: _LatencyBuffers | None = None
 
     @property
     def device_info(self) -> DeviceInfo:
-        return self._context.device_info
+        return self._device_info
 
     @property
     def input_specs(self) -> tuple[KernelArgument, ...]:
@@ -132,7 +134,7 @@ class KernelRunner:
 
         for _ in range(launches):
             check_deadline(deadline, batch.domain, detail="during warmup")
-            self._context.launch(kernel, *arguments, config=_SINGLE_THREAD_LAUNCH)
+            self._stream.launch(kernel, *arguments, config=_SINGLE_THREAD_LAUNCH)
         check_deadline(deadline, batch.domain, detail="during warmup")
 
     def measure_batch(
@@ -159,7 +161,7 @@ class KernelRunner:
             batch_size=batch.size,
             buffers=buffers,
         )
-        min_clock_hz = self._throttle.minimum_clock_hz(self._context.device_info)
+        min_clock_hz = self._throttle.minimum_clock_hz(self._device_info)
 
         delay_s = self._throttle.initial_delay_s
         throttled_discards = 0
@@ -169,7 +171,7 @@ class KernelRunner:
         while True:
             check_deadline(deadline, batch.domain, detail=discard_summary)
             # One thread processes the batch and records one timing per tuple.
-            profile = self._context.launch_and_profile(
+            profile = self._stream.launch_and_profile(
                 kernel,
                 *arguments,
                 config=_SINGLE_THREAD_LAUNCH,
@@ -186,8 +188,8 @@ class KernelRunner:
             ):
                 throttled_discards += 1
             else:
-                self._context.copy_to_host(
-                    buffers.host_elapsed_ticks, buffers.elapsed_ticks
+                self._stream.copy_from_device(
+                    destination=buffers.host_elapsed_ticks, source=buffers.elapsed_ticks
                 )
                 check_deadline(deadline, batch.domain, detail=discard_summary)
                 # Detach from the reused host buffer before returning.
@@ -210,16 +212,17 @@ class KernelRunner:
         if self._buffers is not None and self._buffers.capacity >= required_size:
             return self._buffers
 
+        device = self._stream.get_device()
         dtypes = self._dtypes
         buffers = _LatencyBuffers(
             capacity=required_size,
-            mask=self._context.create_buffer(1, dtype=dtypes["mask"]),
-            elapsed_ticks=self._context.create_buffer(
+            mask=device.create_buffer(1, dtype=dtypes["mask"]),
+            elapsed_ticks=device.create_buffer(
                 required_size, dtype=dtypes["elapsed_ticks"]
             ),
-            output=self._context.create_buffer(required_size, dtype=dtypes["output"]),
+            output=device.create_buffer(required_size, dtype=dtypes["output"]),
             inputs=tuple(
-                self._context.create_buffer(required_size, dtype=argument.dtype)
+                device.create_buffer(required_size, dtype=argument.dtype)
                 for argument in self._input_arguments
             ),
             host_elapsed_ticks=np.empty(required_size, dtype=dtypes["elapsed_ticks"]),
@@ -227,7 +230,9 @@ class KernelRunner:
 
         # Zero mask in device memory preserves input bits while keeping a live
         # data dependency on the previous call.
-        self._context.copy_to_device(buffers.mask, np.zeros(1, dtype=dtypes["mask"]))
+        self._stream.copy_to_device(
+            destination=buffers.mask, source=np.zeros(1, dtype=dtypes["mask"])
+        )
         self._buffers = buffers
         return buffers
 
@@ -235,7 +240,7 @@ class KernelRunner:
         self, arrays: tuple[NDArray[Scalar], ...], buffers: _LatencyBuffers
     ) -> None:
         for destination, source in zip(buffers.inputs, arrays, strict=True):
-            self._context.copy_to_device(destination, source)
+            self._stream.copy_to_device(destination=destination, source=source)
 
     def _kernel_arguments(
         self,

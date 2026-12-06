@@ -21,12 +21,12 @@ from rich.text import Text
 
 from gpu_libm_bench.compiler.images import DeviceImageBuildInfo
 from gpu_libm_bench.configs import LatencyConfig, ThroughputConfig
-from gpu_libm_bench.devices import DeviceInfo
 from gpu_libm_bench.experiment import (
     ExperimentResult,
     LatencyResults,
     ThroughputResults,
 )
+from gpu_libm_bench.gpu import DeviceInfo
 
 from . import _latency, _throughput
 from ._layout import Indented

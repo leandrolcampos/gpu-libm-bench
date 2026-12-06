@@ -56,8 +56,8 @@ from gpu_libm_bench.configs import (
     ThrottleConfig,
     WarmupConfig,
 )
-from gpu_libm_bench.devices import DeviceInfo, LaunchLimits, TimerInfo
 from gpu_libm_bench.experiment import ExperimentResult, LatencyResults
+from gpu_libm_bench.gpu import DeviceInfo, LaunchLimits, TimerInfo
 from gpu_libm_bench.reporting.terminal import print_result
 
 

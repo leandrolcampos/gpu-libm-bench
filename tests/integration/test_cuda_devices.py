@@ -19,7 +19,6 @@
 import pytest
 
 from gpu_libm_bench.backends import get_backend_module
-from gpu_libm_bench.devices import DeviceContext
 from gpu_libm_bench.gpu import (
     DeviceAttribute,
     get_device,
@@ -69,10 +68,8 @@ def test_query_visible_devices() -> None:
         assert device_info.timer_info.counter_bits == 64
         assert device_info.timer_info.frequency_hz == 1_000_000_000
 
-        with DeviceContext(device_id) as context:
-            cached_device_info = context.device_info
-            assert cached_device_info == device_info
-            assert context.device_info is cached_device_info
+        with device.create_stream() as stream:
+            assert get_device_info(stream.get_device()) == device_info
 
 
 def test_negative_device_id_is_rejected() -> None:

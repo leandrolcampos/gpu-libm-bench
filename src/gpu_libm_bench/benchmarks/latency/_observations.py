@@ -24,7 +24,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 if TYPE_CHECKING:
-    from gpu_libm_bench.devices import TimerInfo
+    from gpu_libm_bench.gpu import TimerInfo
 
 
 @dataclass(frozen=True, slots=True)

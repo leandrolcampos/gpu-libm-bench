@@ -22,7 +22,7 @@ from math import floor, isfinite
 
 import numpy as np
 
-from gpu_libm_bench.devices import (
+from gpu_libm_bench.gpu import (
     DeviceInfo,
     DeviceKernel,
     KernelAttribute,

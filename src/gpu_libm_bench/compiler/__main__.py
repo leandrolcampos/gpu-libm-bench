@@ -30,7 +30,7 @@ from hydra.core.global_hydra import GlobalHydra
 from hydra.core.override_parser.overrides_parser import OverridesParser
 from hydra.core.override_parser.types import Override
 
-from gpu_libm_bench.backends import BackendModuleNotFoundError
+from gpu_libm_bench.backends import BackendModuleNotFoundError, get_backend_module
 from gpu_libm_bench.configs import (
     BackendConfig,
     BuildConfig,
@@ -38,7 +38,7 @@ from gpu_libm_bench.configs import (
     register_config_schema,
     validate_build_config,
 )
-from gpu_libm_bench.devices import DeviceContext, DeviceInfo
+from gpu_libm_bench.gpu import DeviceInfo, get_device, get_device_count, get_device_info
 
 from . import paths
 from ._cmake import CMakeBuild
@@ -320,17 +320,16 @@ def _get_device_info(
         return None
 
     try:
-        num_devices = DeviceContext.device_count(backend=backend.name)
+        get_backend_module(backend.name)
     except BackendModuleNotFoundError:
         build_backend(backend.name, backend_sdk=backend_sdk)
-        num_devices = DeviceContext.device_count(backend=backend.name)
 
-    if num_devices == 0:
+    if get_device_count(backend=backend.name) == 0:
         raise TargetUnavailableError(
             f"cannot infer an architecture for {backend.name}: "
             "no devices found; set backend.architecture"
         )
-    return DeviceContext.get_device_info(backend.device_id, backend=backend.name)
+    return get_device_info(get_device(backend.device_id, backend=backend.name))
 
 
 def _compile_library_kernels(

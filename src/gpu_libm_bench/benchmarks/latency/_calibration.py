@@ -25,7 +25,7 @@ from numpy.typing import NDArray
 
 from gpu_libm_bench import inputs
 from gpu_libm_bench.configs import LatencyChainConfig, LatencyConfig
-from gpu_libm_bench.devices import DeviceKernel
+from gpu_libm_bench.gpu import DeviceKernel
 
 from .._statistics import compute_trimmed_mean
 from ._runner import KernelRunner, check_deadline

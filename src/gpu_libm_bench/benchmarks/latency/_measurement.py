@@ -24,7 +24,7 @@ from numpy.typing import NDArray
 
 from gpu_libm_bench import inputs
 from gpu_libm_bench.configs import CollectionConfig
-from gpu_libm_bench.devices import DeviceInfo, DeviceKernel
+from gpu_libm_bench.gpu import DeviceInfo, DeviceKernel
 
 from .._batch_stream import next_checked_batch
 from .._config_validation import validate_collection_config

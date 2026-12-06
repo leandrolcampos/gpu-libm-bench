@@ -25,7 +25,7 @@ from numpy.typing import NDArray
 
 from gpu_libm_bench import inputs
 from gpu_libm_bench.configs import StationarityCheckConfig
-from gpu_libm_bench.devices import DeviceKernel
+from gpu_libm_bench.gpu import DeviceKernel
 
 from .._batch_stream import next_checked_batch
 from .._config_validation import validate_stationarity_config

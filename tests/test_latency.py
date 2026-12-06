@@ -44,7 +44,8 @@ from gpu_libm_bench.configs import (
     ThrottleConfig,
     WarmupConfig,
 )
-from gpu_libm_bench.devices import (
+from gpu_libm_bench.distributions import Uniform
+from gpu_libm_bench.gpu import (
     DeviceBuffer,
     DeviceInfo,
     KernelMetric,
@@ -53,7 +54,6 @@ from gpu_libm_bench.devices import (
     LaunchLimits,
     TimerInfo,
 )
-from gpu_libm_bench.distributions import Uniform
 from gpu_libm_bench.kernels import KernelArgument, KernelKind, KernelSpec
 
 
@@ -149,7 +149,7 @@ def _make_kernels(
     }
 
 
-class _FakeContext:
+class _FakeStream:
     def __init__(
         self,
         on_launch,
@@ -162,22 +162,27 @@ class _FakeContext:
         self.created_buffers: list[tuple[int, np.dtype]] = []
         self.launches: list[tuple[str, int, int, int]] = []
 
-    def create_buffer(self, size: int, *, dtype) -> DeviceBuffer:
+    def get_device(self) -> Mock:
+        return Mock(create_buffer=self._create_buffer)
+
+    def _create_buffer(self, size: int, *, dtype) -> DeviceBuffer:
         resolved = np.dtype(dtype)
         array = np.zeros(size, dtype=resolved)
-        native = SimpleNamespace(size_bytes=size * resolved.itemsize)
+        native = SimpleNamespace(num_bytes=size * resolved.itemsize)
         buffer = DeviceBuffer(native, resolved)
         self._storage[id(buffer)] = array
         self.created_buffers.append((size, resolved))
         return buffer
 
-    def copy_to_device(self, destination: DeviceBuffer, source: np.ndarray) -> None:
+    def copy_to_device(self, *, destination: DeviceBuffer, source: np.ndarray) -> None:
         target = self._storage[id(destination)]
         if target.size < source.size:
             raise ValueError("copy exceeds destination capacity")
         target[: source.size] = source
 
-    def copy_to_host(self, destination: np.ndarray, source: DeviceBuffer) -> None:
+    def copy_from_device(
+        self, *, destination: np.ndarray, source: DeviceBuffer
+    ) -> None:
         backing = self._storage[id(source)]
         if destination.size < backing.size:
             raise ValueError("copy exceeds destination capacity")
@@ -425,7 +430,7 @@ def test_latency_calibration_accepts_zero_fixed_cost() -> None:
 
 
 def test_calibrate_workload_skips_probes_in_fixed_mode() -> None:
-    context = _FakeContext(lambda *_: (np.zeros(1, dtype=np.uint64), 2e9))
+    stream = _FakeStream(lambda *_: (np.zeros(1, dtype=np.uint64), 2e9))
     metric = _metric_config(
         batch=LatencyBatchConfig(
             min_size=16, max_size=16, min_duration_ms=2.0, max_duration_ms=10.0
@@ -443,8 +448,9 @@ def test_calibrate_workload_skips_probes_in_fixed_mode() -> None:
         ),
     )
     benchmark = latency.LatencyBenchmark(
-        context,  # type: ignore[arg-type]
         _make_kernels((4,)),  # type: ignore[arg-type]
+        stream=stream,
+        device_info=stream.device_info,
         config=metric,
     )
     calibration_batch = _input_generator().batch(8)
@@ -453,7 +459,7 @@ def test_calibrate_workload_skips_probes_in_fixed_mode() -> None:
         calibration_batch, timer_quantum_ns=32.0, deadline=monotonic() + 60.0
     )
 
-    assert context.launches == []
+    assert stream.launches == []
     assert calibration.unroll_factor == 4
     assert calibration.num_passes == 2
     assert calibration.chain_length == 512
@@ -470,8 +476,9 @@ def test_calibrate_batch_only_leaves_chain_step_unset() -> None:
     )
     metric.warmup = replace(metric.warmup, initial_launches=0)
     benchmark = latency.LatencyBenchmark(
-        _FakeContext(on_launch),  # type: ignore[arg-type]
         _make_kernels((4,)),  # type: ignore[arg-type]
+        stream=_FakeStream(on_launch),
+        device_info=_device_info(),
         config=metric,
     )
 
@@ -493,8 +500,9 @@ def test_calibrate_batch_only_rejects_zero_duration() -> None:
         metric.chain, unroll_factors=[4], min_length=64, max_length=64
     )
     benchmark = latency.LatencyBenchmark(
-        _FakeContext(on_launch),  # type: ignore[arg-type]
         _make_kernels((4,)),  # type: ignore[arg-type]
+        stream=_FakeStream(on_launch),
+        device_info=_device_info(),
         config=metric,
     )
 
@@ -538,7 +546,7 @@ def test_calibrate_workload_selects_unroll_chain_and_batch_size(
         )
         return ticks, clock_hz
 
-    context = _FakeContext(on_launch)
+    stream = _FakeStream(on_launch)
     metric = _metric_config(
         collection=CollectionConfig(
             min_observations=2048,
@@ -548,8 +556,9 @@ def test_calibrate_workload_selects_unroll_chain_and_batch_size(
         )
     )
     benchmark = latency.LatencyBenchmark(
-        context,  # type: ignore[arg-type]
         _make_kernels(),  # type: ignore[arg-type]
+        stream=stream,
+        device_info=stream.device_info,
         config=metric,
     )
     calibration_batch = _input_generator().batch(16)
@@ -577,8 +586,9 @@ def test_calibrate_workload_rejects_all_invalid_unroll_probes() -> None:
         return np.full(batch_size, 100, dtype=np.uint64), 2e9
 
     benchmark = latency.LatencyBenchmark(
-        _FakeContext(on_launch),  # type: ignore[arg-type]
         _make_kernels(),  # type: ignore[arg-type]
+        stream=_FakeStream(on_launch),
+        device_info=_device_info(),
         config=_metric_config(),
     )
 
@@ -607,10 +617,11 @@ def test_calibrate_workload_ignores_single_preempted_probe_tuple() -> None:
             ticks[-1] += 130_000
         return ticks, clock_hz
 
-    context = _FakeContext(on_launch)
+    stream = _FakeStream(on_launch)
     benchmark = latency.LatencyBenchmark(
-        context,  # type: ignore[arg-type]
         _make_kernels(),  # type: ignore[arg-type]
+        stream=stream,
+        device_info=stream.device_info,
         config=_metric_config(),
     )
 
@@ -643,8 +654,9 @@ def test_calibrate_workload_ranks_all_factors_in_the_same_unit(
         throttle=ThrottleConfig(min_clock_ratio=0.0, initial_delay_s=0.0),
     )
     benchmark = latency.LatencyBenchmark(
-        _FakeContext(on_launch),  # type: ignore[arg-type]
         _make_kernels((1, 4)),  # type: ignore[arg-type]
+        stream=_FakeStream(on_launch),
+        device_info=_device_info(),
         config=metric,
     )
 
@@ -669,8 +681,9 @@ def test_calibration_pairs_timings_for_each_input_tuple() -> None:
     metric.chain.unroll_factors = [4]
     metric.warmup.initial_launches = 0
     benchmark = latency.LatencyBenchmark(
-        _FakeContext(on_launch),  # type: ignore[arg-type]
         _make_kernels((4,)),  # type: ignore[arg-type]
+        stream=_FakeStream(on_launch),
+        device_info=_device_info(),
         config=metric,
     )
     calibration = benchmark.calibrate_workload(
@@ -688,15 +701,16 @@ def test_calibrate_workload_aligns_short_probes_for_all_factors() -> None:
     def on_launch(_name, _num_passes, chain_length, batch_size, _inputs, _profile):
         return np.full(batch_size, 10 * chain_length, dtype=np.uint64), 2e9
 
-    context = _FakeContext(on_launch)
+    stream = _FakeStream(on_launch)
     metric = _metric_config()
     metric.chain = replace(
         metric.chain, unroll_factors=[8, 4], min_length=17, max_length=24
     )
     metric.warmup = replace(metric.warmup, initial_launches=0)
     benchmark = latency.LatencyBenchmark(
-        context,  # type: ignore[arg-type]
         _make_kernels((8, 4)),  # type: ignore[arg-type]
+        stream=stream,
+        device_info=stream.device_info,
         config=metric,
     )
 
@@ -704,7 +718,7 @@ def test_calibrate_workload_aligns_short_probes_for_all_factors() -> None:
         _input_generator().batch(8), timer_quantum_ns=32.0, deadline=monotonic() + 60.0
     )
 
-    assert [(name, length) for name, _, length, _ in context.launches] == [
+    assert [(name, length) for name, _, length, _ in stream.launches] == [
         ("expfLatency4", 8),
         ("expfLatency8", 8),
         ("expfLatency4", 24),
@@ -732,7 +746,7 @@ def test_calibrate_workload_aligns_to_configured_factors(
         step = 10 if unroll == winner else 20
         return np.full(batch_size, step * length, dtype=np.uint64), 2e9
 
-    context = _FakeContext(on_launch)
+    stream = _FakeStream(on_launch)
     metric = _metric_config()
     metric.chain = replace(
         metric.chain,
@@ -742,15 +756,16 @@ def test_calibrate_workload_aligns_to_configured_factors(
     )
     metric.warmup = replace(metric.warmup, initial_launches=1)
     benchmark = latency.LatencyBenchmark(
-        context,  # type: ignore[arg-type]
         _make_kernels(factors),  # type: ignore[arg-type]
+        stream=stream,
+        device_info=stream.device_info,
         config=metric,
     )
     calibration = benchmark.calibrate_workload(
         _input_generator().batch(8), timer_quantum_ns=32.0, deadline=monotonic() + 60.0
     )
 
-    assert [length for _, _, length, _ in context.launches] == [
+    assert [length for _, _, length, _ in stream.launches] == [
         warmup,
         *[short] * len(factors),
         *[long] * len(factors),
@@ -884,8 +899,9 @@ def test_calibrate_workload_includes_paired_fixed_cost_in_batch_size(factors) ->
     )
     metric.batch = replace(metric.batch, min_duration_ms=0.0059, max_duration_ms=0.0061)
     benchmark = latency.LatencyBenchmark(
-        _FakeContext(on_launch),  # type: ignore[arg-type]
         _make_kernels(factors),  # type: ignore[arg-type]
+        stream=_FakeStream(on_launch),
+        device_info=_device_info(),
         config=metric,
     )
     calibration = benchmark.calibrate_workload(
@@ -911,7 +927,7 @@ def test_calibrate_workload_probe_long_length_is_order_independent(
 
     runs = []
     for factors in ([1, 4], [4, 1]):
-        context = _FakeContext(on_launch)
+        stream = _FakeStream(on_launch)
         metric = _metric_config()
         metric.chain = replace(
             metric.chain,
@@ -921,8 +937,9 @@ def test_calibrate_workload_probe_long_length_is_order_independent(
         )
         metric.warmup = replace(metric.warmup, initial_launches=1)
         benchmark = latency.LatencyBenchmark(
-            context,  # type: ignore[arg-type]
             _make_kernels((1, 4)),  # type: ignore[arg-type]
+            stream=stream,
+            device_info=stream.device_info,
             config=metric,
         )
         benchmark.calibrate_workload(
@@ -930,7 +947,7 @@ def test_calibrate_workload_probe_long_length_is_order_independent(
             timer_quantum_ns=32.0,
             deadline=monotonic() + 60.0,
         )
-        runs.append([(name, length) for name, _, length, _ in context.launches])
+        runs.append([(name, length) for name, _, length, _ in stream.launches])
 
     assert runs[0] == runs[1]
     assert runs[0] == [
@@ -959,8 +976,9 @@ def test_calibrate_workload_preserves_slope_ranks(
     metric.chain = replace(metric.chain, unroll_factors=[4])
     metric.warmup = replace(metric.warmup, initial_launches=0)
     benchmark = latency.LatencyBenchmark(
-        _FakeContext(on_launch),  # type: ignore[arg-type]
         _make_kernels((4,)),  # type: ignore[arg-type]
+        stream=_FakeStream(on_launch),
+        device_info=_device_info(),
         config=metric,
     )
     calibration_batch = _input_generator().batch(batch_size)
@@ -982,10 +1000,11 @@ def test_calibrate_workload_preserves_slope_ranks(
 
 
 def test_calibrate_workload_rejects_empty_batch_before_launch() -> None:
-    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
+    stream = _FakeStream(lambda *_: pytest.fail("unexpected launch"))
     benchmark = latency.LatencyBenchmark(
-        context,  # type: ignore[arg-type]
         _make_kernels(),  # type: ignore[arg-type]
+        stream=stream,
+        device_info=stream.device_info,
         config=_metric_config(),
     )
     with pytest.raises(ValueError, match="latency inputs must be nonempty"):
@@ -994,7 +1013,7 @@ def test_calibrate_workload_rejects_empty_batch_before_launch() -> None:
             timer_quantum_ns=32.0,
             deadline=monotonic() + 60.0,
         )
-    assert not context.created_buffers
+    assert not stream.created_buffers
 
 
 # ===----------------------------------------------------------------------=== #
@@ -1004,9 +1023,11 @@ def test_calibrate_workload_rejects_empty_batch_before_launch() -> None:
 
 @pytest.mark.parametrize("warmup", [False, True])
 def test_runner_validates_chain_parameters_before_allocating(warmup: bool) -> None:
-    context = _FakeContext(lambda *_: (np.array([100], dtype=np.uint64), 2e9))
+    stream = _FakeStream(lambda *_: (np.array([100], dtype=np.uint64), 2e9))
     spec = _latency_spec()
-    runner = latency._runner.KernelRunner(context, spec)  # type: ignore[arg-type]
+    runner = latency._runner.KernelRunner(
+        spec, stream=stream, device_info=stream.device_info
+    )  # type: ignore[arg-type]
     kernel = _make_kernel("expfLatency4", spec)
     batch = _input_generator().batch(1)
     limit = 2**32 - 1
@@ -1042,10 +1063,10 @@ def test_runner_validates_chain_parameters_before_allocating(warmup: bool) -> No
         with pytest.raises(ValueError, match=name):
             launch(*values)
 
-    assert context.created_buffers == []
-    assert context.launches == []
+    assert stream.created_buffers == []
+    assert stream.launches == []
     launch(limit, limit)
-    assert context.launches == [("expfLatency4", limit, limit, 1)]
+    assert stream.launches == [("expfLatency4", limit, limit, 1)]
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -1057,9 +1078,11 @@ def test_benchmark_checks_abi_limits_for_configured_contrasts(field, enabled) ->
     maximum = (
         (limit - int(enabled)) if field == "num_passes" else limit // (1 + enabled)
     )
-    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
+    stream = _FakeStream(lambda *_: pytest.fail("unexpected launch"))
     setattr(metric.chain, field, maximum)
-    latency.LatencyBenchmark(context, _make_kernels(), config=metric)  # type: ignore[arg-type]
+    latency.LatencyBenchmark(
+        _make_kernels(), stream=stream, device_info=stream.device_info, config=metric
+    )  # type: ignore[arg-type]
 
     setattr(metric.chain, field, maximum + 1)
     message = rf"metric\.chain\.{field} is {maximum + 1} and must be at most {maximum}"
@@ -1069,8 +1092,13 @@ def test_benchmark_checks_abi_limits_for_configured_contrasts(field, enabled) ->
         )
         message += f" because the stationarity check {action}"
     with pytest.raises(ValueError, match=f"^{message}$"):
-        latency.LatencyBenchmark(context, _make_kernels(), config=metric)  # type: ignore[arg-type]
-    assert not context.created_buffers
+        latency.LatencyBenchmark(
+            _make_kernels(),
+            stream=stream,
+            device_info=stream.device_info,
+            config=metric,
+        )  # type: ignore[arg-type]
+    assert not stream.created_buffers
 
 
 @pytest.mark.parametrize(
@@ -1085,14 +1113,15 @@ def test_instrumental_calibration_checks_abi_before_probing(
     monkeypatch, constant, value, match
 ):
     monkeypatch.setattr(latency._dependency_cost, constant, value)
-    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
+    stream = _FakeStream(lambda *_: pytest.fail("unexpected launch"))
     with pytest.raises(ValueError, match=match):
         latency.estimate_dependency_cost(
-            context,  # type: ignore[arg-type]
+            stream=stream,
+            device_info=stream.device_info,
             control_unroll16=_make_kernel("idfLatency16"),  # type: ignore[arg-type]
             control_unroll64=_make_kernel("idfLatency64"),  # type: ignore[arg-type]
         )
-    assert not context.created_buffers
+    assert not stream.created_buffers
 
 
 def test_measure_batch_reuses_buffers_and_retries_throttled_launches(
@@ -1107,12 +1136,13 @@ def test_measure_batch_reuses_buffers_and_retries_throttled_launches(
         ticks = np.full(batch_size, chain_length * 10, dtype=np.uint64)
         return ticks, next(clocks)
 
-    context = _FakeContext(on_launch)
+    stream = _FakeStream(on_launch)
     spec = _latency_spec()
     kernel = _make_kernel("expfLatency4", spec)
     runner = latency._runner.KernelRunner(
-        context,  # type: ignore[arg-type]
         spec,
+        stream=stream,
+        device_info=stream.device_info,
         throttle=ThrottlePolicy(min_clock_ratio=0.75, initial_delay_s=0.01),
     )
     generator = _input_generator()
@@ -1125,7 +1155,7 @@ def test_measure_batch_reuses_buffers_and_retries_throttled_launches(
         deadline=monotonic() + 60.0,
         require_clock=True,
     )
-    created_after_first = len(context.created_buffers)
+    created_after_first = len(stream.created_buffers)
 
     ticks_small, clock_small = runner.measure_batch(
         kernel,  # type: ignore[arg-type]
@@ -1141,17 +1171,18 @@ def test_measure_batch_reuses_buffers_and_retries_throttled_launches(
     assert clock_large == 2_000_000_000.0
     assert clock_small == 2_000_000_000.0
     assert sleep_mock.call_count == 2
-    assert len(context.created_buffers) == created_after_first
+    assert len(stream.created_buffers) == created_after_first
 
 
 def test_warmup_checks_deadline_only_when_launching(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(latency._runner, "monotonic", lambda: 10.0)
-    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
+    stream = _FakeStream(lambda *_: pytest.fail("unexpected launch"))
     benchmark = latency.LatencyBenchmark(
-        context,  # type: ignore[arg-type]
         _make_kernels(),  # type: ignore[arg-type]
+        stream=stream,
+        device_info=stream.device_info,
         config=_metric_config(),
     )
     batch = _input_generator().batch(4)
@@ -1247,7 +1278,7 @@ def test_dependency_cost_estimate_allows_partial_inconclusive_estimate() -> None
 def test_estimate_dependency_cost_rejects_mismatched_control_symbols(
     symbol16, symbol64, bad_unroll
 ):
-    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
+    stream = _FakeStream(lambda *_: pytest.fail("unexpected launch"))
     control16 = _make_kernel("idfLatency16")
     control64 = _make_kernel("idfLatency64")
     control16.symbol = symbol16
@@ -1257,9 +1288,12 @@ def test_estimate_dependency_cost_rejects_mismatched_control_symbols(
         match=rf"control_unroll{bad_unroll} must have symbol 'idfLatency{bad_unroll}'",
     ):
         latency.estimate_dependency_cost(
-            context, control_unroll16=control16, control_unroll64=control64
+            stream=stream,
+            device_info=stream.device_info,
+            control_unroll16=control16,
+            control_unroll64=control64,
         )
-    assert context.created_buffers == []
+    assert stream.created_buffers == []
 
 
 @pytest.mark.parametrize(
@@ -1288,10 +1322,11 @@ def test_estimate_dependency_cost_cancels_loop_bubble_and_extracts_timer_quantum
             ticks[1] += quantum_ticks
         return ticks, clock_hz
 
-    context = _FakeContext(on_launch)
+    stream = _FakeStream(on_launch)
     spec = _latency_spec(input_type)
     estimate = latency.estimate_dependency_cost(
-        context,  # type: ignore[arg-type]
+        stream=stream,
+        device_info=stream.device_info,
         control_unroll16=_make_kernel(f"{identity}Latency16", spec),  # type: ignore[arg-type]
         control_unroll64=_make_kernel(f"{identity}Latency64", spec),  # type: ignore[arg-type]
         warmup_launches=2,
@@ -1304,10 +1339,10 @@ def test_estimate_dependency_cost_cancels_loop_bubble_and_extracts_timer_quantum
     assert estimate.cycles_per_call_u64 == pytest.approx(4.125, rel=1e-3)
     assert estimate.cycles_per_call == pytest.approx(4.0, rel=1e-3)
 
-    assert estimate.device_info == context.device_info
+    assert estimate.device_info == stream.device_info
     assert estimate.control_dtype == dtype
 
-    warmup, second_warmup, short, *long_probes = context.launches
+    warmup, second_warmup, short, *long_probes = stream.launches
     assert warmup == second_warmup == (f"{identity}Latency16", 2, 16, 1)
     assert short == (f"{identity}Latency16", 2, 16, 5)
     lengths = estimate.lengths
@@ -1346,9 +1381,10 @@ def test_estimate_dependency_cost_reports_inconclusive_on_invalid_growth(
         ticks = np.full(batch_size, value, dtype=np.uint64)
         return ticks, clock_hz
 
-    context = _FakeContext(on_launch)
+    stream = _FakeStream(on_launch)
     estimate = latency.estimate_dependency_cost(
-        context,  # type: ignore[arg-type]
+        stream=stream,
+        device_info=stream.device_info,
         control_unroll16=_make_kernel("idfLatency16"),  # type: ignore[arg-type]
         control_unroll64=_make_kernel("idfLatency64"),  # type: ignore[arg-type]
         warmup_launches=0,
@@ -1379,9 +1415,10 @@ def test_instrumental_timeout_keeps_each_completed_probe(
             raise TimeoutError("control measurement timed out")
         return np.full(batch_size, ticks, dtype=np.uint64), 2e9
 
-    context = _FakeContext(on_launch)
+    stream = _FakeStream(on_launch)
     estimate = latency.estimate_dependency_cost(
-        context,  # type: ignore[arg-type]
+        stream=stream,
+        device_info=stream.device_info,
         control_unroll16=_make_kernel("idfLatency16"),  # type: ignore[arg-type]
         control_unroll64=_make_kernel("idfLatency64"),  # type: ignore[arg-type]
         warmup_launches=0,
@@ -1390,7 +1427,7 @@ def test_instrumental_timeout_keeps_each_completed_probe(
     assert estimate.cycles_per_call is None
     assert estimate.failure_reason == "control measurement timed out"
     assert estimate.timer_quantum_ns == pytest.approx(quantum)
-    assert estimate.device_info == context.device_info
+    assert estimate.device_info == stream.device_info
     assert estimate.control_dtype == "float32"
 
 
@@ -1484,10 +1521,11 @@ def test_stationarity_checker_detects_drift_and_uses_latin_square_order() -> Non
             discount_dependency_cost=False,
         ),
     )
-    context = _FakeContext(on_launch)
+    stream = _FakeStream(on_launch)
     benchmark = latency.LatencyBenchmark(
-        context,  # type: ignore[arg-type]
         _make_kernels((4,)),  # type: ignore[arg-type]
+        stream=stream,
+        device_info=stream.device_info,
         config=metric,
     )
     calibration = latency.LatencyCalibration(
@@ -1539,8 +1577,9 @@ def test_stationarity_continues_when_a_contrast_is_near_the_margin(
         return np.full(batch_size, ticks, dtype=np.uint64), 2e9
 
     benchmark = latency.LatencyBenchmark(
-        _FakeContext(on_launch),  # type: ignore[arg-type]
         _make_kernels(),  # type: ignore[arg-type]
+        stream=_FakeStream(on_launch),
+        device_info=_device_info(),
         config=_metric_config(),
     )
     checker = benchmark.create_stationarity_checker(
@@ -1561,12 +1600,13 @@ def test_stationarity_continues_when_a_contrast_is_near_the_margin(
 
 
 def test_disabled_stationarity_does_not_open_input_stream() -> None:
-    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
+    stream = _FakeStream(lambda *_: pytest.fail("unexpected launch"))
     metric = _metric_config()
     metric.stationarity_check = replace(metric.stationarity_check, enabled=False)
     benchmark = latency.LatencyBenchmark(
-        context,  # type: ignore[arg-type]
         _make_kernels(),  # type: ignore[arg-type]
+        stream=stream,
+        device_info=stream.device_info,
         config=metric,
     )
     generator = Mock(spec=inputs.InputGenerator)
@@ -1607,8 +1647,9 @@ def test_stationarity_rejects_nonpositive_discounted_mean(
         return np.full(batch_size, step_ns * chain_length, dtype=np.uint64), 2e9
 
     benchmark = latency.LatencyBenchmark(
-        _FakeContext(on_launch),  # type: ignore[arg-type]
         _make_kernels(),  # type: ignore[arg-type]
+        stream=_FakeStream(on_launch),
+        device_info=_device_info(),
         dependency_cost=latency.DependencyCostEstimate(
             (8192,), 32.0, cycles_per_call=4.0
         ),
@@ -1655,8 +1696,9 @@ def test_stationarity_reports_inconclusive_at_maximum_rounds() -> None:
         return np.full(batch_size, step_ns * chain_length, dtype=np.uint64), 2e9
 
     benchmark = latency.LatencyBenchmark(
-        _FakeContext(on_launch),  # type: ignore[arg-type]
         _make_kernels(),  # type: ignore[arg-type]
+        stream=_FakeStream(on_launch),
+        device_info=_device_info(),
         config=_metric_config(),
     )
     checker = benchmark.create_stationarity_checker(
@@ -1782,8 +1824,9 @@ def test_collector_and_checker_converge_at_first_stage_for_low_variance_workload
         cycles_per_call=4.0,
     )
     benchmark = latency.LatencyBenchmark(
-        _FakeContext(on_launch),  # type: ignore[arg-type]
         _make_kernels(),  # type: ignore[arg-type]
+        stream=_FakeStream(on_launch),
+        device_info=_device_info(),
         dependency_cost=dependency_cost,
         config=_metric_config(),
     )
@@ -1842,8 +1885,9 @@ def test_collector_expands_stages_when_variance_is_high() -> None:
         ),
     )
     benchmark = latency.LatencyBenchmark(
-        _FakeContext(on_launch),  # type: ignore[arg-type]
         _make_kernels(),  # type: ignore[arg-type]
+        stream=_FakeStream(on_launch),
+        device_info=_device_info(),
         config=metric,
     )
     calibration = latency.LatencyCalibration(
@@ -1891,8 +1935,9 @@ def test_collector_preserves_contiguous_input_prefix_across_non_dividing_batches
         ),
     )
     benchmark = latency.LatencyBenchmark(
-        _FakeContext(on_launch),  # type: ignore[arg-type]
         _make_kernels(),  # type: ignore[arg-type]
+        stream=_FakeStream(on_launch),
+        device_info=_device_info(),
         config=metric,
     )
     calibration = latency.LatencyCalibration(
@@ -2074,9 +2119,11 @@ def test_latency_stream_remains_failed_after_stage_evaluation_error(phase, monke
     ],
 )
 def test_direct_checker_validates_contrast_abi_limits(field, limit, message):
-    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
+    stream = _FakeStream(lambda *_: pytest.fail("unexpected launch"))
     spec = _latency_spec()
-    runner = latency._runner.KernelRunner(context, spec)  # type: ignore[arg-type]
+    runner = latency._runner.KernelRunner(
+        spec, stream=stream, device_info=stream.device_info
+    )  # type: ignore[arg-type]
     kernel = _make_kernel("expfLatency1", spec)
     calibration = latency.LatencyCalibration(
         unroll_factor=1,
@@ -2160,13 +2207,14 @@ def test_collector_can_stop_at_second_stage_within_one_launch() -> None:
             np.array([8, 12], dtype=np.uint64), batch_size
         ) * chain_length, 2e9
 
-    context = _FakeContext(on_launch)
+    stream = _FakeStream(on_launch)
     metric = _metric_config(
         collection=CollectionConfig(4, 32, 0.95, 0.35),
     )
     benchmark = latency.LatencyBenchmark(
-        context,  # type: ignore[arg-type]
         _make_kernels(),  # type: ignore[arg-type]
+        stream=stream,
+        device_info=stream.device_info,
         config=metric,
     )
     collector = benchmark.create_collector(
@@ -2187,7 +2235,7 @@ def test_collector_can_stop_at_second_stage_within_one_launch() -> None:
         latency.LatencyStationarityResult(latency.LatencyStationarityStatus.DISABLED, 0)
     )
 
-    assert [batch_size for _, _, _, batch_size in context.launches] == [20]
+    assert [batch_size for _, _, _, batch_size in stream.launches] == [20]
     assert measurement.num_observations == 8
     assert measurement.num_observations_by_batch == (8,)
     np.testing.assert_array_equal(measurement.elapsed_ticks, [512, 768] * 4)
@@ -2197,13 +2245,14 @@ def test_collector_reports_context_on_nonpositive_discounted_mean() -> None:
     def on_launch(_name, _num_passes, chain_length, batch_size, _inputs, _profile):
         return np.full(batch_size, 2 * chain_length, dtype=np.uint64), 2e9
 
-    context = _FakeContext(on_launch)
+    stream = _FakeStream(on_launch)
     metric = _metric_config(
         collection=CollectionConfig(4, 16, 0.95, 0.015),
     )
     benchmark = latency.LatencyBenchmark(
-        context,  # type: ignore[arg-type]
         _make_kernels(),  # type: ignore[arg-type]
+        stream=stream,
+        device_info=stream.device_info,
         dependency_cost=latency.DependencyCostEstimate(
             (8192,), 32.0, cycles_per_call=4.0
         ),
@@ -2260,15 +2309,13 @@ def test_public_constructors_reject_positional_fields(
     ("symbol4", "symbol8", "error"),
     [
         ("myLatencyFunctionLatency4", "myLatencyFunctionLatency8", None),
-        (None, None, None),
-        ("expfLatency4", None, r"missing latency kernel symbols.*\[8\]"),
         ("expfLatency8", "expfLatency8", "symbol 'expfLatency8'.*unroll factor 4"),
         ("expfLatency4", "sinfLatency8", "symbols must name the same function"),
         ("Latency4", "Latency8", "symbol 'Latency4'.*unroll factor 4"),
     ],
 )
 def test_benchmark_validates_workload_symbols(symbol4, symbol8, error):
-    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
+    stream = _FakeStream(lambda *_: pytest.fail("unexpected launch"))
     metric = _metric_config()
     metric.chain.unroll_factors = [4, 8]
     kernels = _make_kernels((4, 8))
@@ -2276,16 +2323,20 @@ def test_benchmark_validates_workload_symbols(symbol4, symbol8, error):
     kernels[8].symbol = symbol8
 
     if error is None:
-        latency.LatencyBenchmark(context, kernels, config=metric)
+        latency.LatencyBenchmark(
+            kernels, stream=stream, device_info=stream.device_info, config=metric
+        )
     else:
         with pytest.raises(ValueError, match=error):
-            latency.LatencyBenchmark(context, kernels, config=metric)
-    assert context.created_buffers == []
+            latency.LatencyBenchmark(
+                kernels, stream=stream, device_info=stream.device_info, config=metric
+            )
+    assert stream.created_buffers == []
 
 
-@pytest.mark.parametrize("symbol", ["expfLatency4", None])
-def test_benchmark_rejects_using_same_kernel_for_multiple_factors(symbol):
-    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
+def test_benchmark_rejects_using_same_kernel_for_multiple_factors():
+    symbol = "expfLatency4"
+    stream = _FakeStream(lambda *_: pytest.fail("unexpected launch"))
     metric = _metric_config()
     metric.chain.unroll_factors = [4, 8]
     kernel = _make_kernel("expfLatency4")
@@ -2293,7 +2344,12 @@ def test_benchmark_rejects_using_same_kernel_for_multiple_factors(symbol):
     with pytest.raises(
         ValueError, match="same latency kernel.*multiple unroll factors"
     ):
-        latency.LatencyBenchmark(context, {4: kernel, 8: kernel}, config=metric)
+        latency.LatencyBenchmark(
+            {4: kernel, 8: kernel},
+            stream=stream,
+            device_info=stream.device_info,
+            config=metric,
+        )
 
 
 @pytest.mark.parametrize(
@@ -2306,8 +2362,8 @@ def test_benchmark_rejects_using_same_kernel_for_multiple_factors(symbol):
     ],
 )
 def test_benchmark_checks_active_discount_metadata(mismatch, error):
-    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
-    device = replace(context.device_info)
+    stream = _FakeStream(lambda *_: pytest.fail("unexpected launch"))
+    device = replace(stream.device_info)
     dtype = "f4"
     if mismatch == "device":
         device = replace(device, id=device.id + 1)
@@ -2326,22 +2382,31 @@ def test_benchmark_checks_active_discount_metadata(mismatch, error):
     metric.chain.discount_dependency_cost = True
     if error is None:
         latency.LatencyBenchmark(
-            context, _make_kernels(), config=metric, dependency_cost=estimate
+            _make_kernels(),
+            stream=stream,
+            device_info=stream.device_info,
+            config=metric,
+            dependency_cost=estimate,
         )
     else:
         with pytest.raises(ValueError, match=error):
             latency.LatencyBenchmark(
-                context, _make_kernels(), config=metric, dependency_cost=estimate
+                _make_kernels(),
+                stream=stream,
+                device_info=stream.device_info,
+                config=metric,
+                dependency_cost=estimate,
             )
 
 
 def test_benchmark_uses_private_configuration_snapshot() -> None:
     metric = _metric_config()
     metric.chain = replace(metric.chain, unroll_factors=[1, 4])
-    context = _FakeContext(lambda *_: pytest.fail("unexpected launch"))
+    stream = _FakeStream(lambda *_: pytest.fail("unexpected launch"))
     benchmark = latency.LatencyBenchmark(
-        context,
         _make_kernels((1, 4)),
+        stream=stream,
+        device_info=stream.device_info,
         config=metric,  # type: ignore[arg-type]
     )
     metric.chain.unroll_factors[:] = [1]
@@ -2396,21 +2461,23 @@ def test_latency_calibration_rejects_noninteger_factors_and_lengths(factor, leng
 
 
 def test_benchmark_validates_kernel_specs_and_required_unroll_factors() -> None:
-    context = _FakeContext(lambda *_: (np.zeros(1, dtype=np.uint64), 2e9))
+    stream = _FakeStream(lambda *_: (np.zeros(1, dtype=np.uint64), 2e9))
     metric = _metric_config()
 
     with pytest.raises(ValueError, match="missing latency kernels"):
         latency.LatencyBenchmark(
-            context,  # type: ignore[arg-type]
             _make_kernels((1, 2, 4)),  # type: ignore[arg-type]
+            stream=stream,
+            device_info=stream.device_info,
             config=metric,
         )
 
     bad_spec = KernelSpec((KernelArgument("wrong", "uint32", False),))
     with pytest.raises(ValueError, match="latency protocol"):
         latency.LatencyBenchmark(
-            context,  # type: ignore[arg-type]
             _make_kernels((1, 2, 4, 8), spec=bad_spec),  # type: ignore[arg-type]
+            stream=stream,
+            device_info=stream.device_info,
             config=metric,
         )
 
@@ -2418,8 +2485,9 @@ def test_benchmark_validates_kernel_specs_and_required_unroll_factors() -> None:
     mixed[8] = _make_kernel("expfLatency8", _latency_spec("double"))
     with pytest.raises(ValueError, match="same kernel spec"):
         latency.LatencyBenchmark(
-            context,  # type: ignore[arg-type]
             mixed,  # type: ignore[arg-type]
+            stream=stream,
+            device_info=stream.device_info,
             config=metric,
         )
 
@@ -2695,8 +2763,9 @@ def test_analyze_records_dependency_cost_skip_reason(
         stationarity_check=replace(metric.stationarity_check, enabled=False),
     )
     benchmark = latency.LatencyBenchmark(
-        _FakeContext(on_launch),  # type: ignore[arg-type]
         _make_kernels(),  # type: ignore[arg-type]
+        stream=_FakeStream(on_launch),
+        device_info=_device_info(),
         dependency_cost=estimate,
         config=metric,
     )

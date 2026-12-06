@@ -26,10 +26,12 @@ import pytest
 
 from gpu_libm_bench.compiler.images import resolve_device_image
 from gpu_libm_bench.compiler.targets import CompilationTarget
-from gpu_libm_bench.devices import (
-    DeviceContext,
+from gpu_libm_bench.gpu import (
     DeviceModule,
+    DeviceStream,
     LaunchConfig,
+    get_device,
+    get_device_count,
 )
 from gpu_libm_bench.kernels import KernelArgument, KernelSpec
 
@@ -37,38 +39,44 @@ pytestmark = [pytest.mark.cuda, pytest.mark.execution]
 
 
 @pytest.fixture
-def context() -> Iterator[DeviceContext]:
-    if DeviceContext.device_count() == 0:
+def stream() -> Iterator[DeviceStream]:
+    if get_device_count() == 0:
         pytest.skip("No NVIDIA devices are visible to the CUDA driver.")
 
-    with DeviceContext() as context:
-        yield context
+    with get_device().create_stream() as stream:
+        yield stream
 
 
 @pytest.fixture
-def profiling_module(context: DeviceContext) -> DeviceModule:
+def profiling_module(stream: DeviceStream) -> DeviceModule:
+    device = stream.get_device()
     target = CompilationTarget(
-        context.backend, "nvptx64-nvidia-cuda", context.device_info.architecture
+        device.backend,
+        "nvptx64-nvidia-cuda",
+        device.get_architecture(),
     )
     configured = os.environ.get("GPU_LIBM_BENCH_PROFILING_IMAGE")
     image = resolve_device_image(
         "support", target=target, image_path=Path(configured) if configured else None
     )
-    return context.load_module(image)
+    return device.load_module(image)
 
 
 @pytest.mark.parametrize(("released", "timed_out"), [(1, 0), (0, 1)])
 def test_block_stream_release_and_timeout(
-    context: DeviceContext,
+    stream: DeviceStream,
     profiling_module: DeviceModule,
     released: int,
     timed_out: int,
 ) -> None:
-    released_buffer = context.create_buffer(1, dtype=np.uint32)
-    timeout_buffer = context.create_buffer(1, dtype=np.uint32)
+    device = stream.get_device()
+    released_buffer = device.create_buffer(1, dtype=np.uint32)
+    timeout_buffer = device.create_buffer(1, dtype=np.uint32)
     result = np.array([99], dtype=np.uint32)
-    context.copy_to_device(released_buffer, np.array([released], dtype=np.uint32))
-    context.copy_to_device(timeout_buffer, result)
+    stream.copy_to_device(
+        destination=released_buffer, source=np.array([released], dtype=np.uint32)
+    )
+    stream.copy_to_device(destination=timeout_buffer, source=result)
 
     kernel = profiling_module.get_kernel(
         "blockStream",
@@ -81,25 +89,25 @@ def test_block_stream_release_and_timeout(
         ),
     )
 
-    context.launch(
+    stream.launch(
         kernel,
         released_buffer,
         timeout_buffer,
         np.uint64(100_000),
         config=LaunchConfig(block_dim=(2, 2, 2)),
     )
-    context.copy_to_host(result, timeout_buffer)
+    stream.copy_from_device(destination=result, source=timeout_buffer)
 
     assert result[0] == timed_out
 
 
 def test_clock_counters_recorded_on_processor_id_zero(
-    context: DeviceContext, profiling_module: DeviceModule
+    stream: DeviceStream, profiling_module: DeviceModule
 ) -> None:
     driver = ctypes.CDLL("libcuda.so.1")
     device = ctypes.c_int()
     multiprocessor_count = ctypes.c_int()
-    assert driver.cuDeviceGet(ctypes.byref(device), context.device_id) == 0
+    assert driver.cuDeviceGet(ctypes.byref(device), stream.get_device().get_id()) == 0
     assert (
         driver.cuDeviceGetAttribute(ctypes.byref(multiprocessor_count), 16, device) == 0
     )
@@ -108,9 +116,11 @@ def test_clock_counters_recorded_on_processor_id_zero(
     cycles = np.zeros(1, dtype=np.uint64)
     recorded = np.zeros(1, dtype=np.uint32)
     arrays = (steady, cycles, recorded)
-    buffers = tuple(context.create_buffer(1, dtype=array.dtype) for array in arrays)
+    buffers = tuple(
+        stream.get_device().create_buffer(1, dtype=array.dtype) for array in arrays
+    )
     for buffer, array in zip(buffers, arrays, strict=True):
-        context.copy_to_device(buffer, array)
+        stream.copy_to_device(destination=buffer, source=array)
 
     kernel = profiling_module.get_kernel(
         "recordClockCounters",
@@ -123,13 +133,13 @@ def test_clock_counters_recorded_on_processor_id_zero(
         ),
     )
 
-    context.launch(
+    stream.launch(
         kernel,
         *buffers,
         config=LaunchConfig(grid_dim=(multiprocessor_count.value, 1, 1)),
     )
     for buffer, array in zip(buffers, arrays, strict=True):
-        context.copy_to_host(array, buffer)
+        stream.copy_from_device(destination=array, source=buffer)
 
     assert recorded[0] == 1
     assert steady[0] > 0

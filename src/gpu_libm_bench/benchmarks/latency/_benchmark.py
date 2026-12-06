@@ -21,7 +21,7 @@ from copy import deepcopy
 
 from gpu_libm_bench import inputs
 from gpu_libm_bench.configs import LatencyConfig
-from gpu_libm_bench.devices import DeviceContext, DeviceKernel
+from gpu_libm_bench.gpu import DeviceInfo, DeviceKernel, DeviceStream
 
 from .._throttle import ThrottlePolicy
 from . import _calibration
@@ -36,9 +36,10 @@ from ._stationarity import LatencyStationarityChecker
 class LatencyBenchmark:
     def __init__(
         self,
-        context: DeviceContext,
         kernels: Mapping[int, DeviceKernel],
         *,
+        stream: DeviceStream,
+        device_info: DeviceInfo,
         dependency_cost: DependencyCostEstimate | None = None,
         config: LatencyConfig,
     ) -> None:
@@ -65,8 +66,9 @@ class LatencyBenchmark:
                 )
 
         runner = KernelRunner(
-            context,
             first_spec,
+            stream=stream,
+            device_info=device_info,
             throttle=ThrottlePolicy.from_config(config.throttle),
         )
 
@@ -152,21 +154,9 @@ def _validate_workload_symbols(kernels: Mapping[int, DeviceKernel]) -> None:
     if len({id(kernel) for kernel in kernels.values()}) != len(kernels):
         raise ValueError("the same latency kernel cannot serve multiple unroll factors")
 
-    symbols = {
-        factor: symbol
-        for factor, kernel in kernels.items()
-        if (symbol := kernel.symbol) is not None
-    }
-    if not symbols:
-        return
-    if len(symbols) != len(kernels):
-        missing = [factor for factor in kernels if factor not in symbols]
-        raise ValueError(
-            f"missing latency kernel symbols for unroll factors: {missing}"
-        )
-
     functions = set()
-    for factor, symbol in symbols.items():
+    for factor, kernel in kernels.items():
+        symbol = kernel.symbol
         suffix = f"Latency{factor}"
         function = symbol.removesuffix(suffix)
         if not symbol.endswith(suffix) or not function:

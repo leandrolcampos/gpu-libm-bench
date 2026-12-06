@@ -32,8 +32,8 @@ from gpu_libm_bench.backends import Backend, BackendModuleNotFoundError, _loadin
 from gpu_libm_bench.compiler import paths
 from gpu_libm_bench.compiler.images import DeviceImage
 from gpu_libm_bench.compiler.targets import CompilationTarget
-from gpu_libm_bench.devices import (
-    DeviceContext,
+from gpu_libm_bench.gpu import (
+    Device,
     DeviceInfo,
     DeviceKernel,
     DeviceModule,
@@ -41,8 +41,9 @@ from gpu_libm_bench.devices import (
     LaunchConfig,
     LaunchLimits,
     TimerInfo,
+    get_device,
+    get_device_count,
 )
-from gpu_libm_bench.gpu import Device, get_device
 from gpu_libm_bench.gpu import device as device_module
 from gpu_libm_bench.gpu import module as module_module
 from gpu_libm_bench.kernels import KernelSpec
@@ -167,7 +168,9 @@ def test_kernel_attributes_are_queried_and_cached_individually(
     monkeypatch.setattr(module_module, "get_backend_module", load_backend)
     native = Mock()
     native.get_attribute.side_effect = (256, 1 << 40, 0)
-    kernel = DeviceKernel(native, KernelSpec(arguments=()), backend=Backend.CUDA)
+    kernel = DeviceKernel(
+        native, KernelSpec(arguments=()), backend=Backend.CUDA, symbol="testKernel"
+    )
 
     native.get_attribute.assert_not_called()
     load_backend.assert_not_called()
@@ -189,9 +192,11 @@ def test_kernel_attributes_are_queried_and_cached_individually(
 def test_kernel_occupancy_is_cached_by_launch_configuration() -> None:
     native = Mock()
     native.get_max_active_blocks_per_multiprocessor.return_value = 0
-    kernel = DeviceKernel(native, KernelSpec(arguments=()), backend=Backend.CUDA)
+    kernel = DeviceKernel(
+        native, KernelSpec(arguments=()), backend=Backend.CUDA, symbol="testKernel"
+    )
 
-    assert kernel.symbol is None
+    assert kernel.symbol == "testKernel"
 
     assert kernel.get_max_active_blocks_per_multiprocessor(threads_per_block=128) == 0
     assert (
@@ -233,6 +238,13 @@ def test_device_kernel_rejects_blank_symbol(symbol: str) -> None:
         )
 
 
+def test_device_kernel_rejects_missing_symbol() -> None:
+    with pytest.raises(TypeError, match="kernel symbol must be a string"):
+        DeviceKernel(
+            Mock(), KernelSpec(arguments=()), backend=Backend.CUDA, symbol=None
+        )
+
+
 def test_device_module_retains_requested_kernel_symbol() -> None:
     native = Mock()
     target = CompilationTarget("cuda", "nvptx64-nvidia-cuda", "sm_90")
@@ -252,7 +264,7 @@ def test_import_does_not_load_cuda(tmp_path: Path) -> None:
         [
             sys.executable,
             "-c",
-            "import sys; import gpu_libm_bench.devices; "
+            "import sys; import gpu_libm_bench.gpu; "
             "assert 'gpu_libm_bench.backends._cuda' not in sys.modules",
         ],
         cwd=tmp_path,
@@ -280,10 +292,10 @@ def test_query_discovers_and_reuses_backend(
     path = directory / "_cuda.py"
     path.write_text("def get_device_count():\n    return 2\n")
 
-    assert DeviceContext.device_count() == 2
+    assert get_device_count() == 2
 
     path.unlink()
-    assert DeviceContext.device_count() == 2
+    assert get_device_count() == 2
 
 
 def test_missing_backend_has_an_actionable_diagnostic(
@@ -302,7 +314,7 @@ def test_missing_backend_has_an_actionable_diagnostic(
         BackendModuleNotFoundError,
         match="python -m gpu_libm_bench.compiler backend backend=cuda",
     ) as error:
-        DeviceContext.device_count()
+        get_device_count()
 
     assert module_name in str(error.value)
     assert str(tmp_path / "backends/cuda/python") in str(error.value)
@@ -325,7 +337,7 @@ def test_backend_dependency_failure_is_preserved(
     monkeypatch.setattr(_loading, "import_module", broken_module)
 
     with pytest.raises(RuntimeError) as caught:
-        DeviceContext.device_count()
+        get_device_count()
 
     assert caught.value.__cause__ is error
     assert not isinstance(caught.value, BackendModuleNotFoundError)

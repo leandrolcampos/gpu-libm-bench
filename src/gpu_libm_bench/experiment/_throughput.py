@@ -32,7 +32,7 @@ from gpu_libm_bench.benchmarks.throughput import (
 )
 from gpu_libm_bench.compiler.images import DeviceImageBuildInfo
 from gpu_libm_bench.configs import FunctionConfig, ThroughputConfig
-from gpu_libm_bench.devices import DeviceContext, DeviceInfo
+from gpu_libm_bench.gpu import DeviceInfo, DeviceStream
 from gpu_libm_bench.inputs import InputGenerator
 from gpu_libm_bench.kernels import KernelKind, KernelRequest, KernelSpec
 
@@ -100,12 +100,13 @@ def validate_results(
 
 
 def run(
-    context: DeviceContext,
     function: FunctionConfig,
     image_build_infos: Sequence[DeviceImageBuildInfo],
     input_generators: Mapping[str, InputGenerator],
     config: ThroughputConfig,
     *,
+    stream: DeviceStream,
+    device_info: DeviceInfo,
     ordering_rng: np.random.Generator,
 ) -> tuple[ThroughputResults, ...]:
     validate_throughput_config(config)
@@ -118,7 +119,13 @@ def run(
             raise ValueError(f"duplicate throughput library: {library!r}")
         seen.add(library)
 
-    benchmarks = _prepare_benchmarks(context, function, image_build_infos, config)
+    benchmarks = _prepare_benchmarks(
+        function,
+        image_build_infos,
+        stream=stream,
+        device_info=device_info,
+        config=config,
+    )
     results: dict[str, list[ThroughputResult]] = {library: [] for library in libraries}
     last_library: str | None = None
     for generator in input_generators.values():
@@ -214,17 +221,20 @@ def _measure_domain(
 
 
 def _prepare_benchmarks(
-    context: DeviceContext,
     function: FunctionConfig,
     image_build_infos: Sequence[DeviceImageBuildInfo],
+    *,
+    stream: DeviceStream,
+    device_info: DeviceInfo,
     config: ThroughputConfig,
 ) -> dict[str, ThroughputBenchmark]:
     kind = KernelKind.THROUGHPUT
     spec = KernelSpec.from_config(function, kind=kind)
+    device = stream.get_device()
     benchmarks = {}
     for info in image_build_infos:
         library = info.image.library
-        module = context.load_module(info.image)
+        module = device.load_module(info.image)
         kernels = {
             factor: module.get_kernel(
                 KernelRequest(
@@ -234,5 +244,7 @@ def _prepare_benchmarks(
             )
             for factor in config.geometry.unroll_factors
         }
-        benchmarks[library] = ThroughputBenchmark(context, kernels, config=config)
+        benchmarks[library] = ThroughputBenchmark(
+            kernels, stream=stream, device_info=device_info, config=config
+        )
     return benchmarks

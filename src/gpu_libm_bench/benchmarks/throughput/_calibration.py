@@ -22,7 +22,7 @@ from math import ceil, floor, isfinite
 from statistics import median
 
 from gpu_libm_bench.configs import ThroughputConfig, ThroughputPassesConfig
-from gpu_libm_bench.devices import DeviceKernel
+from gpu_libm_bench.gpu import DeviceKernel
 from gpu_libm_bench.inputs import InputGenerator
 
 from .._batch_stream import next_checked_batch

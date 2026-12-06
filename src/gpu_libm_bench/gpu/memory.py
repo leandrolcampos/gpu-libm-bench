@@ -16,10 +16,9 @@
 
 """Typed device memory resources."""
 
-from typing import TYPE_CHECKING, Generic, TypeVar, cast
+from typing import TYPE_CHECKING, Generic, TypeVar
 
 import numpy as np
-from numpy.typing import DTypeLike
 
 from gpu_libm_bench.types import Scalar
 
@@ -46,17 +45,3 @@ class DeviceBuffer(Generic[T]):  # noqa: UP046 -- Keep the scalar type invariant
     @property
     def num_bytes(self) -> int:
         return self._native.num_bytes
-
-    @property
-    def size(self) -> int:
-        # Preserve the legacy name until the consumers migrate in stage 7.
-        return self.num_elements
-
-
-def _buffer_dtype(dtype: DTypeLike) -> np.dtype[Scalar]:
-    resolved = np.dtype(dtype)
-    if resolved.kind not in "biufc" or not resolved.isnative:
-        raise TypeError(
-            f"device buffers require a native numeric dtype, got {resolved}"
-        )
-    return cast("np.dtype[Scalar]", resolved)

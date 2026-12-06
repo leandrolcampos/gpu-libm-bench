@@ -19,7 +19,7 @@
 import numpy as np
 import pytest
 
-from gpu_libm_bench.devices import TimerInfo
+from gpu_libm_bench.gpu import TimerInfo
 
 
 def test_timer_info_requires_keyword_arguments() -> None:

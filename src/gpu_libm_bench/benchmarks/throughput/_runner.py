@@ -24,11 +24,11 @@ import numpy as np
 from numpy.typing import NDArray
 
 from gpu_libm_bench import inputs
-from gpu_libm_bench.devices import (
+from gpu_libm_bench.gpu import (
     DeviceBuffer,
-    DeviceContext,
     DeviceInfo,
     DeviceKernel,
+    DeviceStream,
     KernelMetric,
     LaunchConfig,
 )
@@ -62,12 +62,14 @@ class ThroughputDeadlineExceeded(TimeoutError):
 class KernelRunner:
     def __init__(
         self,
-        context: DeviceContext,
         spec: KernelSpec,
         *,
+        stream: DeviceStream,
+        device_info: DeviceInfo,
         throttle: ThrottlePolicy | None = None,
     ) -> None:
-        self._context = context
+        self._stream = stream
+        self._device_info = device_info
         self._checksum_dtype, self._input_arguments = parse_throughput_spec(spec)
         self._throttle = ThrottlePolicy() if throttle is None else throttle
         self._input_buffers: tuple[DeviceBuffer[Scalar], ...] | None = None
@@ -80,7 +82,7 @@ class KernelRunner:
 
     @property
     def device_info(self) -> DeviceInfo:
-        return self._context.device_info
+        return self._device_info
 
     @property
     def input_tuple_bytes(self) -> int:
@@ -161,7 +163,7 @@ class KernelRunner:
 
         self._invalidate_loaded_inputs()
         for destination, source in zip(buffers, arrays, strict=True):
-            self._context.copy_to_device(destination, source)
+            self._stream.copy_to_device(destination=destination, source=source)
 
         self._loaded_domain = batch.domain
         self._loaded_batch_size = total_size
@@ -202,7 +204,7 @@ class KernelRunner:
 
         for _ in range(launches):
             check_deadline(deadline, domain, detail="during warmup")
-            self._context.launch(kernel, *arguments, config=launch_config)
+            self._stream.launch(kernel, *arguments, config=launch_config)
         check_deadline(deadline, domain, detail="during warmup")
 
     def measure_launch(
@@ -227,7 +229,7 @@ class KernelRunner:
             batch_size=batch_size,
             checksum_buffer=checksum_buffer,
         )
-        min_clock_hz = self._throttle.minimum_clock_hz(self._context.device_info)
+        min_clock_hz = self._throttle.minimum_clock_hz(self._device_info)
 
         delay_s = self._throttle.initial_delay_s
         throttled_discards = 0
@@ -237,7 +239,7 @@ class KernelRunner:
         while True:
             check_deadline(deadline, domain, detail=discard_summary)
             # CUDA records clock counters outside the duration events.
-            profile = self._context.launch_and_profile(
+            profile = self._stream.launch_and_profile(
                 kernel,
                 *arguments,
                 config=launch_config,
@@ -312,8 +314,9 @@ class KernelRunner:
         self._input_capacity = 0
         self._invalidate_loaded_inputs()
 
+        device = self._stream.get_device()
         buffers = tuple(
-            self._context.create_buffer(required_size, dtype=argument.dtype)
+            device.create_buffer(required_size, dtype=argument.dtype)
             for argument in self._input_arguments
         )
         self._input_buffers = buffers
@@ -332,7 +335,8 @@ class KernelRunner:
         self._checksum_buffer = None
         self._checksum_capacity = 0
 
-        buffer = self._context.create_buffer(required_size, dtype=self._checksum_dtype)
+        device = self._stream.get_device()
+        buffer = device.create_buffer(required_size, dtype=self._checksum_dtype)
         self._checksum_buffer = buffer
         self._checksum_capacity = required_size
         return buffer

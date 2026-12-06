@@ -38,7 +38,7 @@ from gpu_libm_bench.compiler.toolchains import (
     ROCmCoreSDK,
 )
 from gpu_libm_bench.configs import BackendConfig, LibraryBitcodeConfig, LibraryConfig
-from gpu_libm_bench.devices import DeviceInfo, LaunchLimits, TimerInfo
+from gpu_libm_bench.gpu import DeviceInfo, LaunchLimits, TimerInfo
 
 
 @pytest.fixture
@@ -63,9 +63,11 @@ def compiler(llvm: LLVMToolchain, tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(build_cli, "build_backend", Mock())
     monkeypatch.setattr(build_cli, "configure_backend", Mock())
 
-    monkeypatch.setattr(build_cli.DeviceContext, "device_count", Mock(return_value=1))
+    monkeypatch.setattr(build_cli, "get_backend_module", Mock())
+    monkeypatch.setattr(build_cli, "get_device_count", Mock(return_value=1))
+    monkeypatch.setattr(build_cli, "get_device", Mock())
     monkeypatch.setattr(
-        build_cli.DeviceContext,
+        build_cli,
         "get_device_info",
         Mock(
             return_value=DeviceInfo(
@@ -321,12 +323,15 @@ def test_kernel_command_preserves_build_selection(
     build_cli.resolve_llvm.assert_called_once_with(llvm.root)
 
     if architecture is None:
-        build_cli.DeviceContext.get_device_info.assert_called_once_with(
-            3, backend="cuda"
+        build_cli.get_device.assert_called_once_with(3, backend="cuda")
+        build_cli.get_device_info.assert_called_once_with(
+            build_cli.get_device.return_value
         )
     else:
-        build_cli.DeviceContext.device_count.assert_not_called()
-        build_cli.DeviceContext.get_device_info.assert_not_called()
+        build_cli.get_backend_module.assert_not_called()
+        build_cli.get_device_count.assert_not_called()
+        build_cli.get_device.assert_not_called()
+        build_cli.get_device_info.assert_not_called()
 
 
 @pytest.mark.parametrize("mode", ["--configure-only", "--tidy"])
@@ -384,17 +389,14 @@ def test_configure_and_tidy_use_each_selected_build_directory(
 
 
 def test_no_device_requires_explicit_architecture(compiler) -> None:
-    build_cli.DeviceContext.device_count.return_value = 0
+    build_cli.get_device_count.return_value = 0
 
     with pytest.raises(TargetUnavailableError, match="set backend.architecture"):
         compiler("kernels", "backend=cuda")
 
 
 def test_architecture_discovery_builds_only_a_missing_backend(compiler) -> None:
-    build_cli.DeviceContext.device_count.side_effect = [
-        BackendModuleNotFoundError("missing"),
-        1,
-    ]
+    build_cli.get_backend_module.side_effect = BackendModuleNotFoundError("missing")
 
     compiler("kernels", "backend=cuda")
 
@@ -402,6 +404,19 @@ def test_architecture_discovery_builds_only_a_missing_backend(compiler) -> None:
         "cuda",
         backend_sdk=build_cli.resolve_backend_sdk.return_value,
     )
+    build_cli.get_device_count.assert_called_once_with(backend="cuda")
+
+
+def test_architecture_discovery_propagates_backend_dependency_failure(compiler) -> None:
+    failure = ImportError("libcuda.so.1 could not be opened")
+    build_cli.get_backend_module.side_effect = failure
+
+    with pytest.raises(ImportError, match="libcuda.so.1") as error:
+        compiler("kernels", "backend=cuda")
+
+    assert error.value is failure
+    build_cli.build_backend.assert_not_called()
+    build_cli.get_device_count.assert_not_called()
 
 
 @pytest.mark.parametrize("explicit_backend", [False, True])

@@ -41,7 +41,7 @@ from gpu_libm_bench.compiler.toolchains import (
     resolve_llvm,
 )
 from gpu_libm_bench.configs import ExperimentConfig, LatencyConfig, ThroughputConfig
-from gpu_libm_bench.devices import DeviceContext, DeviceInfo
+from gpu_libm_bench.gpu import DeviceInfo, get_device, get_device_info
 
 from . import _latency, _libraries, _throughput
 
@@ -150,44 +150,47 @@ class Experiment:
         )
         self._prepare_backend(backend_sdk)
 
-        with DeviceContext(backend.device_id, backend=backend.name) as context:
-            device_info = context.device_info
-            llvm = resolve_llvm(
-                Path(config.llvm.root) if config.llvm.root is not None else None
-            )
-            target = resolve_target(
-                backend=backend.name,
-                target_triple=backend.target_triple,
-                architecture=backend.architecture,
-                llvm=llvm,
-                device_info=device_info,
-                backend_sdk=backend_sdk,
-            )
+        device = get_device(backend.device_id, backend=backend.name)
+        device_info = get_device_info(device)
+        llvm = resolve_llvm(
+            Path(config.llvm.root) if config.llvm.root is not None else None
+        )
+        target = resolve_target(
+            backend=backend.name,
+            target_triple=backend.target_triple,
+            architecture=backend.architecture,
+            llvm=llvm,
+            device_info=device_info,
+            backend_sdk=backend_sdk,
+        )
 
-            image_build_infos = self._prepare_images(
-                llvm=llvm, target=target, backend_sdk=backend_sdk
-            )
+        image_build_infos = self._prepare_images(
+            llvm=llvm, target=target, backend_sdk=backend_sdk
+        )
 
-            # TODO: Replace this temporary message with progress reporting.
-            print("Running benchmark. This may take a few minutes...", file=sys.stderr)
-            results: tuple[_latency.LatencyResults | _throughput.ThroughputResults, ...]
+        # TODO: Replace this temporary message with progress reporting.
+        print("Running benchmark. This may take a few minutes...", file=sys.stderr)
+        results: tuple[_latency.LatencyResults | _throughput.ThroughputResults, ...]
+        with device.create_stream() as stream:
             match metric:
                 case LatencyConfig():
                     results = _latency.run(
-                        context,
                         config.function,
                         image_build_infos,
                         self._input_generators,
                         metric,
+                        stream=stream,
+                        device_info=device_info,
                         ordering_rng=self.ordering_rng,
                     )
                 case ThroughputConfig():
                     results = _throughput.run(
-                        context,
                         config.function,
                         image_build_infos,
                         self._input_generators,
                         metric,
+                        stream=stream,
+                        device_info=device_info,
                         ordering_rng=self.ordering_rng,
                     )
                 case _:
