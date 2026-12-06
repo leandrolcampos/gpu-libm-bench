@@ -41,7 +41,8 @@ from gpu_libm_bench.inputs import InputBatch
 from gpu_libm_bench.kernels import KernelKind, KernelRequest, KernelSpec
 from gpu_libm_bench.types import Scalar
 
-from ._throttle import ThrottlePolicy
+from .._throttle import ThrottlePolicy
+from ._runner import ThroughputDeadlineExceeded as ThroughputDeadlineExceeded
 
 _THROUGHPUT_PREFIX_ARGUMENTS = (
     ("num_passes", False, "uint32"),
