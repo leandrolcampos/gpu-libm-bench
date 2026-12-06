@@ -35,7 +35,8 @@ from gpu_libm_bench.devices import (
 from gpu_libm_bench.kernels import KernelArgument, KernelSpec
 from gpu_libm_bench.types import Scalar
 
-from .._throttle import ThrottlePolicy
+from .._batch_stream import prepare_input_arrays
+from .._throttle import ThrottlePolicy, format_discard_summary
 
 _NUM_PASSES_DTYPE = np.dtype(np.uint32)
 NUM_PASSES_MAX = int(np.iinfo(_NUM_PASSES_DTYPE).max)
@@ -150,7 +151,7 @@ class KernelRunner:
         batch: inputs.InputBatch,
         *,
         extra_batch: inputs.InputBatch | None = None,
-    ) -> int:
+    ) -> None:
         arrays = self._prepare_input_arrays(batch, extra_batch=extra_batch)
         total_size = arrays[0].size
         buffers = self._ensure_input_buffers(total_size)
@@ -162,7 +163,6 @@ class KernelRunner:
         self._loaded_domain = batch.domain
         self._loaded_batch_size = total_size
         self._loaded_inputs_token = object()
-        return total_size
 
     def release_buffers(self) -> None:
         self._input_buffers = None
@@ -260,7 +260,7 @@ class KernelRunner:
                 check_deadline(deadline, domain, detail=discard_summary)
                 return duration_ms, clock_hz
 
-            discard_summary = _format_discard_summary(
+            discard_summary = format_discard_summary(
                 throttled_discards=throttled_discards,
                 unavailable_discards=unavailable_discards,
                 min_clock_hz=min_clock_hz,
@@ -279,7 +279,9 @@ class KernelRunner:
         *,
         extra_batch: inputs.InputBatch | None = None,
     ) -> tuple[NDArray[Scalar], ...]:
-        primary = self._extract_batch_arrays(batch)
+        primary = prepare_input_arrays(
+            batch, input_specs=self._input_arguments, metric_name="throughput"
+        )
         if extra_batch is None:
             return primary
 
@@ -288,39 +290,13 @@ class KernelRunner:
                 f"throughput extra batch domain {extra_batch.domain!r} does not "
                 f"match batch domain {batch.domain!r}"
             )
-        secondary = self._extract_batch_arrays(extra_batch)
+        secondary = prepare_input_arrays(
+            extra_batch, input_specs=self._input_arguments, metric_name="throughput"
+        )
         return tuple(
             np.concatenate((first, second))
             for first, second in zip(primary, secondary, strict=True)
         )
-
-    def _extract_batch_arrays(
-        self, batch: inputs.InputBatch
-    ) -> tuple[NDArray[Scalar], ...]:
-        expected_names = {argument.name for argument in self._input_arguments}
-        actual_names = batch.inputs.keys()
-        if actual_names != expected_names:
-            raise ValueError(
-                f"throughput inputs for domain {batch.domain!r} must match the kernel "
-                f"input names (missing {sorted(expected_names - actual_names)}, "
-                f"unexpected {sorted(actual_names - expected_names)})"
-            )
-        if batch.size == 0:
-            raise ValueError(
-                f"throughput inputs must be nonempty for domain {batch.domain!r}"
-            )
-
-        arrays: list[NDArray[Scalar]] = []
-        for argument in self._input_arguments:
-            source = batch.inputs[argument.name]
-            if source.dtype != np.dtype(argument.dtype):
-                raise ValueError(
-                    f"throughput input {argument.name!r} must have dtype "
-                    f"{argument.dtype}"
-                )
-            arrays.append(np.ascontiguousarray(source))
-
-        return tuple(arrays)
 
     def _ensure_input_buffers(
         self, required_size: int
@@ -458,22 +434,3 @@ def parse_throughput_spec(
 
 def _num_threads(launch_config: LaunchConfig) -> int:
     return prod(launch_config.grid_dim) * prod(launch_config.block_dim)
-
-
-def _format_discard_summary(
-    *, throttled_discards: int, unavailable_discards: int, min_clock_hz: float
-) -> str | None:
-    parts = []
-    if throttled_discards:
-        launches = "launch" if throttled_discards == 1 else "launches"
-        parts.append(
-            f"discarded {throttled_discards} {launches} with GPU clock "
-            f"below {min_clock_hz / 1e9:g} GHz"
-        )
-    if unavailable_discards:
-        launches = "launch" if unavailable_discards == 1 else "launches"
-        parts.append(
-            f"discarded {unavailable_discards} {launches} because the GPU clock "
-            "was unavailable"
-        )
-    return ", ".join(parts) if parts else None
