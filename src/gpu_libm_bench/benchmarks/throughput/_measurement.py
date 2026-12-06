@@ -16,6 +16,7 @@
 
 """Sequential throughput confirmation over independent input batches."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from gpu_libm_bench import inputs
@@ -118,19 +119,9 @@ class ThroughputCollector:
         self._kernel = kernel
         self._calibration = calibration
         self._domain = input_generator.domain
-        self._extra_batches = None
-        if any(variant.name == "2x_groups" for variant in self._variants):
-            if stationarity_generator is None:
-                raise ValueError("2x_groups requires a stationarity input generator")
-            if stationarity_generator is input_generator:
-                raise ValueError("2x_groups requires a separate stationarity stream")
-            if stationarity_generator.domain != self._domain:
-                raise ValueError(
-                    f"throughput stationarity input generator for domain "
-                    f"{stationarity_generator.domain!r} must match domain "
-                    f"{self._domain!r}"
-                )
-            self._extra_batches = stationarity_generator.batches(calibration.batch_size)
+        self._extra_batches = self._open_extra_batches(
+            input_generator, stationarity_generator=stationarity_generator
+        )
         self._batches = input_generator.batches(calibration.batch_size)
 
         self._max_relative_error = config.max_relative_error
@@ -202,6 +193,27 @@ class ThroughputCollector:
             stage_alpha=self._alphas[self._stage_index],
             stationarity=self._stationarity,
         )
+
+    def _open_extra_batches(
+        self,
+        input_generator: inputs.InputGenerator,
+        *,
+        stationarity_generator: inputs.InputGenerator | None,
+    ) -> Iterator[inputs.InputBatch] | None:
+        if not any(variant.name == "2x_groups" for variant in self._variants):
+            return None
+        if stationarity_generator is None:
+            raise ValueError("2x_groups requires a stationarity input generator")
+        if stationarity_generator is input_generator:
+            raise ValueError("2x_groups requires a separate stationarity stream")
+        if stationarity_generator.domain != self._domain:
+            raise ValueError(
+                f"throughput stationarity input generator for domain "
+                f"{stationarity_generator.domain!r} must match domain "
+                f"{self._domain!r}"
+            )
+
+        return stationarity_generator.batches(self._calibration.batch_size)
 
     def _next_round(self) -> _PendingRound:
         batch = next_checked_batch(

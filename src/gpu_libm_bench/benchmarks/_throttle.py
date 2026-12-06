@@ -58,3 +58,22 @@ class ThrottlePolicy:
         if consecutive_discards >= 4:
             return delay_s + min(1.5 * delay_s, 0.5)
         return delay_s
+
+
+def format_discard_summary(
+    *, throttled_discards: int, unavailable_discards: int, min_clock_hz: float
+) -> str | None:
+    parts = []
+    if throttled_discards:
+        launches = "launch" if throttled_discards == 1 else "launches"
+        parts.append(
+            f"discarded {throttled_discards} {launches} with GPU clock "
+            f"below {min_clock_hz / 1e9:g} GHz"
+        )
+    if unavailable_discards:
+        launches = "launch" if unavailable_discards == 1 else "launches"
+        parts.append(
+            f"discarded {unavailable_discards} {launches} because the GPU clock "
+            "was unavailable"
+        )
+    return ", ".join(parts) if parts else None

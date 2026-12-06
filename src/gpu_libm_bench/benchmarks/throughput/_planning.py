@@ -149,6 +149,7 @@ def plan_throughput_geometries(
         max_memory_ratio=max_memory_ratio,
     )
 
+    # The probe uses the first candidate in canonical order to break a full tie.
     ordered_unrolls = sorted(unroll_factors)
     ordered_blocks = sorted(block_sizes, reverse=True)
     ordered_waves = sorted(waves_per_grid)
@@ -172,10 +173,9 @@ def plan_throughput_geometries(
         else _FALLBACK_MEMORY_LIMIT_BYTES
     )
 
-    candidates_by_key: dict[tuple[int, int, int], ThroughputLaunchPlan] = {}
+    candidates: list[ThroughputLaunchPlan] = []
     resident_threads_by_block: dict[tuple[int, int], int] = {}
     saw_viable_block = False
-    max_grid_size = device_info.launch_limits.max_grid_dim[0]
 
     for unroll_factor in ordered_unrolls:
         kernel = kernels[unroll_factor]
@@ -186,32 +186,26 @@ def plan_throughput_geometries(
             continue
         saw_viable_block = True
 
-        for block_size, resident_blocks in viable_blocks:
-            resident_threads_by_block[unroll_factor, block_size] = (
-                resident_blocks * block_size
+        resident_threads_by_block.update(
+            {
+                (unroll_factor, block_size): resident_blocks * block_size
+                for block_size, resident_blocks in viable_blocks
+            }
+        )
+        candidates.extend(
+            _plan_candidates_for_unroll(
+                device_info,
+                unroll_factor=unroll_factor,
+                viable_blocks=viable_blocks,
+                waves_per_grid=ordered_waves,
+                min_batch_size=min_batch_size,
+                input_tuple_bytes=input_tuple_bytes,
+                checksum_bytes_per_thread=checksum_bytes_per_thread,
+                memory_limit_bytes=memory_limit_bytes,
             )
-            for waves in ordered_waves:
-                grid_size = min(
-                    waves * device_info.multiprocessor_count * resident_blocks,
-                    max_grid_size,
-                )
-                key = (unroll_factor, block_size, grid_size)
-                if key in candidates_by_key:
-                    continue
+        )
 
-                candidate = _build_launch_plan(
-                    unroll_factor=unroll_factor,
-                    block_size=block_size,
-                    grid_size=grid_size,
-                    min_batch_size=min_batch_size,
-                    input_tuple_bytes=input_tuple_bytes,
-                    checksum_bytes_per_thread=checksum_bytes_per_thread,
-                    memory_limit_bytes=memory_limit_bytes,
-                )
-                if candidate is not None:
-                    candidates_by_key[key] = candidate
-
-    if not candidates_by_key:
+    if not candidates:
         if not saw_viable_block:
             raise RuntimeError(
                 "throughput planning found no viable block size for any configured "
@@ -224,16 +218,11 @@ def plan_throughput_geometries(
             "metric.batch.min_size, or reduce metric.geometry.waves_per_grid."
         )
 
-    candidates = tuple(
-        candidates_by_key[key]
-        for key in sorted(
-            candidates_by_key, key=lambda item: (item[0], -item[1], item[2])
-        )
-    )
+    ordered_candidates = tuple(candidates)
     return ThroughputSearchPlan(
-        candidates=candidates,
+        candidates=ordered_candidates,
         probe_candidate=_select_probe_candidate(
-            candidates, resident_threads_by_block=resident_threads_by_block
+            ordered_candidates, resident_threads_by_block=resident_threads_by_block
         ),
         input_tuple_bytes=input_tuple_bytes,
         checksum_bytes_per_thread=checksum_bytes_per_thread,
@@ -362,6 +351,41 @@ def _find_viable_blocks(
             return [(block_size, resident_blocks)]
 
     return []
+
+
+def _plan_candidates_for_unroll(
+    device_info: DeviceInfo,
+    *,
+    unroll_factor: int,
+    viable_blocks: Sequence[tuple[int, int]],
+    waves_per_grid: Sequence[int],
+    min_batch_size: int,
+    input_tuple_bytes: int,
+    checksum_bytes_per_thread: int,
+    memory_limit_bytes: int,
+) -> list[ThroughputLaunchPlan]:
+    candidates = []
+    max_grid_size = device_info.launch_limits.max_grid_dim[0]
+    for block_size, resident_blocks in viable_blocks:
+        blocks_per_wave = device_info.multiprocessor_count * resident_blocks
+        # Clamping can make different wave counts produce the same grid.
+        grid_sizes = dict.fromkeys(
+            min(waves * blocks_per_wave, max_grid_size) for waves in waves_per_grid
+        )
+        for grid_size in grid_sizes:
+            candidate = _build_launch_plan(
+                unroll_factor=unroll_factor,
+                block_size=block_size,
+                grid_size=grid_size,
+                min_batch_size=min_batch_size,
+                input_tuple_bytes=input_tuple_bytes,
+                checksum_bytes_per_thread=checksum_bytes_per_thread,
+                memory_limit_bytes=memory_limit_bytes,
+            )
+            if candidate is not None:
+                candidates.append(candidate)
+
+    return candidates
 
 
 def _build_launch_plan(

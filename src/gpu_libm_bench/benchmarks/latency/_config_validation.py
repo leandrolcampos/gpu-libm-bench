@@ -121,41 +121,7 @@ def _validate_chain_config(
             message += " because the stationarity check doubles the chain length"
         raise ValueError(message)
 
-    alignment = lcm(*chain.unroll_factors)
-    needs_probes = len(chain.unroll_factors) > 1 or chain.min_length < chain.max_length
-    if needs_probes and chain.max_length < 2 * alignment:
-        raise ValueError(
-            f"metric.chain.max_length is {chain.max_length}. With unroll factors "
-            f"{chain.unroll_factors}, set it to at least {2 * alignment} calls so "
-            "calibration can measure two chain lengths divisible by every factor."
-        )
-    for factor in chain.unroll_factors:
-        next_multiple = round_up_to_multiple(chain.min_length, multiple=factor)
-        if next_multiple > chain.max_length:
-            previous_multiple = next_multiple - factor
-            if not needs_probes:
-                length = (
-                    next_multiple
-                    if next_multiple <= length_limit
-                    else previous_multiple
-                )
-                correction = (
-                    f"Set both min_length and max_length to {length} to keep the "
-                    "chain length fixed"
-                )
-            elif next_multiple > length_limit:
-                correction = f"Lower min_length to {previous_multiple}"
-            elif previous_multiple < 1:
-                correction = f"Raise max_length to {next_multiple}"
-            else:
-                correction = (
-                    f"Lower min_length to {previous_multiple} or raise max_length "
-                    f"to {next_multiple}"
-                )
-            raise ValueError(
-                f"metric.chain length range [{chain.min_length}, {chain.max_length}] "
-                f"contains no multiple of unroll factor {factor}. {correction}."
-            )
+    _validate_chain_alignment(chain, length_limit=length_limit)
     require_positive(chain.min_pass_duration_us, "metric.chain.min_pass_duration_us")
     if (
         not isfinite(chain.max_pass_duration_us)
@@ -172,3 +138,41 @@ def _validate_chain_config(
     require_open_unit_interval(
         chain.max_quantization_error, "metric.chain.max_quantization_error"
     )
+
+
+def _validate_chain_alignment(chain: LatencyChainConfig, *, length_limit: int) -> None:
+    alignment = lcm(*chain.unroll_factors)
+    needs_probes = len(chain.unroll_factors) > 1 or chain.min_length < chain.max_length
+    if needs_probes and chain.max_length < 2 * alignment:
+        raise ValueError(
+            f"metric.chain.max_length is {chain.max_length}. With unroll factors "
+            f"{chain.unroll_factors}, set it to at least {2 * alignment} calls so "
+            "calibration can measure two chain lengths divisible by every factor."
+        )
+    for factor in chain.unroll_factors:
+        next_multiple = round_up_to_multiple(chain.min_length, multiple=factor)
+        if next_multiple <= chain.max_length:
+            continue
+
+        previous_multiple = next_multiple - factor
+        if not needs_probes:
+            length = (
+                next_multiple if next_multiple <= length_limit else previous_multiple
+            )
+            correction = (
+                f"Set both min_length and max_length to {length} to keep the "
+                "chain length fixed"
+            )
+        elif next_multiple > length_limit:
+            correction = f"Lower min_length to {previous_multiple}"
+        elif previous_multiple < 1:
+            correction = f"Raise max_length to {next_multiple}"
+        else:
+            correction = (
+                f"Lower min_length to {previous_multiple} or raise max_length "
+                f"to {next_multiple}"
+            )
+        raise ValueError(
+            f"metric.chain length range [{chain.min_length}, {chain.max_length}] "
+            f"contains no multiple of unroll factor {factor}. {correction}."
+        )
