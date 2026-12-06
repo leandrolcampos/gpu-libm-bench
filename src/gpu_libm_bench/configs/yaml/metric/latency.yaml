@@ -43,7 +43,7 @@ collection:
   min_observations: 2048
   max_observations: 32768
   confidence_level: 0.95
-  max_relative_error_of_mean: 0.015
+  max_relative_error: 0.015
 
 stationarity_check:
   enabled: true

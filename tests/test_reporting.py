@@ -292,6 +292,7 @@ def test_domain_tables_preserve_widths_and_values(experiment: ExperimentResult) 
         stdev=765432.1,
         min=10000000.0,
         max=15000000.0,
+        num_observations=2_048,
     )
     large = replace(
         experiment,
@@ -313,13 +314,19 @@ def test_domain_tables_preserve_widths_and_values(experiment: ExperimentResult) 
     row = next(line for line in output.splitlines() if "1.2346e+07" in line)
     assert len(row) > 40
     assert "7.6543e+05" in row and "1.5e+07" in row
+    assert row.split("│")[6].strip() == "2,048"
 
 
 @pytest.mark.parametrize(
     ("estimate", "expected"),
     [
         (
-            DependencyCostEstimate((8192, 32768, 131072), 32.0, cycles_per_call=6.0),
+            DependencyCostEstimate(
+                (8192, 32768, 131072),
+                32.0,
+                cycles_per_call=6.0,
+                control_dtype="float32",
+            ),
             "6 cycles/call",
         ),
         (
@@ -359,8 +366,9 @@ def test_dependency_cost_is_reported_once_in_details(experiment, estimate, expec
     output = _render(experiment, show_details=True)
     assert output.count(label) == 1
     assert output.count("timer quantum") == 1
+    control = "float32, " if estimate.control_dtype is not None else ""
     assert (
-        f"{label}: {expected} (float, estimated timer quantum 32 ns, "
+        f"{label}: {expected} ({control}estimated timer quantum 32 ns, "
         "lengths 8192, 32768, 131072)\n\n  Domain: core"
     ) in output
 
@@ -462,7 +470,7 @@ def test_report_shows_collection_observation_range(
         config=replace(config, metric=replace(metric, collection=collection)),
     )
 
-    assert "(2048–32768 observations)" in _render(experiment, show_details=True)
+    assert "(2,048–32,768 observations)" in _render(experiment, show_details=True)
 
 
 def test_report_identifies_libraries_with_different_measurement_settings(
@@ -501,7 +509,7 @@ def test_report_identifies_libraries_with_different_measurement_settings(
     )[0]
     assert "chain length 512" in original
     assert "Estimates:" not in original
-    assert "chain length 1024, 1 pass," in variant
+    assert "chain length 1,024, 1 pass," in variant
     assert (
         "      Estimates: median chain step 5 ns/call, p90 fixed cost 0 ns" in variant
     )
@@ -589,14 +597,14 @@ def test_report_stationarity_details(
     rounds = "1 round" if num_rounds == 1 else f"{num_rounds} rounds"
     assert f"    Stationarity: {label} ({rounds})\n" in details
     assert (
-        "      2x chain (length 1024): equivalence bounds" in details
+        "      2x chain (length 1,024): equivalence bounds" in details
     ) == has_contrasts
     assert (
         "      +1 pass (3 passes): equivalence bounds [0.99, 1.01]" in details
     ) == has_contrasts
     if status is LatencyStationarityStatus.DRIFT_DETECTED:
         assert (
-            "      2x chain (length 1024): equivalence bounds [1.035, 1.045], "
+            "      2x chain (length 1,024): equivalence bounds [1.035, 1.045], "
             "drift bounds [1.03, 1.05]\n"
         ) in details
         assert (
@@ -608,3 +616,116 @@ def test_report_stationarity_details(
     assert "2x_chain" not in details and "plus_1_pass" not in details
     if reason is not None:
         assert f"      Reason: {reason}\n" in details
+
+
+@pytest.mark.parametrize("calibrated", [False, True])
+def test_throughput_report_renders_aggregate_and_details(
+    experiment: ExperimentResult, calibrated: bool
+) -> None:
+    from hydra import compose, initialize_config_module
+
+    from gpu_libm_bench.benchmarks.throughput import (
+        ThroughputCalibration,
+        ThroughputContrastResult,
+        ThroughputMeasurement,
+        ThroughputStationarityResult,
+        ThroughputStationarityStatus,
+        analyze,
+    )
+    from gpu_libm_bench.benchmarks.throughput._planning import ThroughputLaunchPlan
+    from gpu_libm_bench.configs import (
+        register_config_schema,
+        validate_experiment_config,
+    )
+    from gpu_libm_bench.experiment import ThroughputResults
+
+    register_config_schema()
+    overrides = ["function=expf", "metric=throughput", "backend=cuda"]
+    if not calibrated:
+        overrides.extend(
+            [
+                "metric.stationarity_check.enabled=false",
+                "metric.passes.min_passes=16",
+                "metric.passes.max_passes=16",
+            ]
+        )
+    with initialize_config_module(config_module="gpu_libm_bench.configs.yaml"):
+        metric = validate_experiment_config(
+            compose(config_name="experiment_config", overrides=overrides)
+        ).metric
+
+    plan = ThroughputLaunchPlan(
+        unroll_factor=4, block_size=128, grid_size=16, num_groups_per_thread=4
+    )
+    calibration = ThroughputCalibration(
+        launch_plan=plan,
+        num_passes=16,
+        fixed_cost_ms=0.01 if calibrated else None,
+        pass_step_ms=0.1 if calibrated else None,
+    )
+    stationarity = (
+        ThroughputStationarityResult(
+            status=ThroughputStationarityStatus.INCONCLUSIVE,
+            num_rounds=2,
+            contrasts=(
+                ThroughputContrastResult(
+                    name="2x_passes",
+                    num_passes=32,
+                    batch_size=plan.batch_size,
+                    launch_config=plan.launch_config,
+                    bounds=RatioBounds(estimate=1.0, lower_bound=0.9, upper_bound=1.2),
+                ),
+            ),
+            inconclusive_reason=(
+                "maximum observations reached without a stationarity decision"
+            ),
+        )
+        if calibrated
+        else ThroughputStationarityResult(
+            status=ThroughputStationarityStatus.DISABLED, num_rounds=0
+        )
+    )
+    library = experiment.results_for(LatencyResults)[0]
+    durations_ms = (1.0, 2.0) if calibrated else (1.0,) * 2_048
+    measurement = ThroughputMeasurement(
+        domain=next(iter(library)),
+        device_info=experiment.device_info,
+        calibration=calibration,
+        durations_ms=durations_ms,
+        clock_hz_by_batch=(2e9,) * len(durations_ms),
+        stage_alpha=0.05,
+        stationarity=stationarity,
+    )
+    report = replace(
+        experiment,
+        config=replace(experiment.config, metric=metric),
+        results=(ThroughputResults(library.image_build_info, (analyze(measurement),)),),
+    )
+
+    summary = _render(report)
+    assert "Throughput (Gcall/s)" in summary
+    assert "Aggregate" in summary
+    assert ("0.34953" if calibrated else "0.52429") in summary
+    assert "Observations" in summary and "Stationarity" in summary
+    row = next(line for line in summary.splitlines() if "llvm-libm" in line)
+    assert row.split("│")[6].strip() == ("2" if calibrated else "2,048")
+    assert "Precision of aggregate" not in summary
+
+    details = _render(report, show_details=True)
+    assert "total calls / total GPU time" in details
+    assert "Precision of aggregate: CI [" in details
+    assert "16 blocks/grid, batch size 32,768, 4 groups/thread, 16 passes" in details
+    assert "Mean clock frequency: 2 GHz" in details
+    assert "L2 cache" not in details
+    if calibrated:
+        assert ", inf] Gcall/s" in details
+        assert "approx. standard error 0.11651 Gcall/s" in details
+        assert "max relative error unbounded" in details
+        assert "Estimates: fixed cost 0.01 ms, pass step 0.1 ms/pass" in details
+        assert "Stationarity: inconclusive (maximum observations reached" in details
+        assert "2x_passes: [0.9, 1.2]" in details
+    else:
+        assert "CI [0.52429, 0.52429] Gcall/s" in details
+        assert "approx. standard error 0 Gcall/s, max relative error 0%" in details
+        assert "Estimates:" not in details
+        assert "Stationarity: disabled" in details

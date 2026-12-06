@@ -19,18 +19,15 @@
 import subprocess
 import sys
 from dataclasses import replace
-from math import exp, log, sqrt
 from pathlib import Path
-from statistics import mean, stdev
 from unittest.mock import MagicMock, Mock, call
 
 import numpy as np
 import pytest
 from hydra import compose, initialize_config_module
-from rich.console import Console
 
 from gpu_libm_bench import inputs
-from gpu_libm_bench.benchmarks import latency, throughput
+from gpu_libm_bench.benchmarks import latency
 from gpu_libm_bench.compiler.backends import BackendModuleNotFoundError
 from gpu_libm_bench.compiler.images import DeviceImageBuildInfo
 from gpu_libm_bench.compiler.libraries import ResolvedLibrary
@@ -42,7 +39,6 @@ from gpu_libm_bench.configs import (
     LatencyConfig,
     LibraryConfig,
     RandomGeneratorConfig,
-    ThroughputConfig,
     register_config_schema,
     validate_experiment_config,
 )
@@ -66,7 +62,6 @@ from gpu_libm_bench.experiment import (
 )
 from gpu_libm_bench.experiment import experiment as experiment_module
 from gpu_libm_bench.kernels import KernelKind, KernelSpec
-from gpu_libm_bench.reporting.terminal import print_result
 
 
 @pytest.fixture
@@ -400,26 +395,6 @@ def test_latency_libraries_require_matching_domains(
 
 
 # Input generation
-
-
-def test_throughput_requires_at_least_two_confirmation_generators(
-    execution,
-) -> None:
-    register_config_schema()
-    with initialize_config_module(config_module="gpu_libm_bench.configs.yaml"):
-        composed = compose(
-            config_name="experiment_config",
-            overrides=[
-                "function=expf",
-                "metric=throughput",
-                "backend=cuda",
-                "metric.confirmation.repetitions=1",
-            ],
-        )
-
-    config = validate_experiment_config(composed)
-    with pytest.raises(ValueError, match=r"metric\.confirmation\.repetitions must"):
-        Experiment(config).run()
 
 
 def test_experiment_init_is_metric_agnostic_and_canonicalizes_domain_streams() -> None:
@@ -1181,226 +1156,119 @@ def test_latency_warmup_and_collection_share_turn_budget(
     assert warmed.measurement_deadlines == [warmed.warmup.call_args.kwargs["deadline"]]
 
 
-@pytest.mark.parametrize(
-    ("outcome", "gain_threshold", "expected_evidence"),
-    [
-        ("decline", 0.05, "Relevant gains ruled out in tested contrasts"),
-        ("gain", 0.05, "Relevant gain detected: larger batch"),
-        ("gain", 0.25, "Relevant gains ruled out in tested contrasts"),
-        ("custom", 0.05, "Relevant gain not ruled out: larger batch"),
-        ("partial", 0.05, "Relevant gains ruled out in tested contrasts"),
-        ("timeout", 0.05, "Incomplete larger batch contrast collection"),
-        ("max_unroll", 0.05, "No viable parallelism contrast"),
-        ("invalid_threshold", -0.01, None),
-    ],
-)
-def test_throughput_selects_a_complete_search_winner_and_confirms_its_rate(
-    execution,
-    monkeypatch: pytest.MonkeyPatch,
-    outcome: str,
-    gain_threshold: float,
-    expected_evidence: str | None,
+@pytest.mark.parametrize("slow_turn_s", [2.0, 3.0])
+def test_throughput_interleaves_libraries_with_resident_warmup_and_case_budgets(
+    execution, monkeypatch: pytest.MonkeyPatch, slow_turn_s: float
 ) -> None:
-    custom_confirmation = outcome == "custom"
-    confirmation_overrides = (
-        [
-            "metric.confirmation.repetitions=3",
-            "metric.confirmation.confidence_level=0.9",
-            "metric.confirmation.batch_volume_growth_ratio=0.25",
-            "metric.confirmation.max_waves_per_grid=1",
-        ]
-        if custom_confirmation
-        else []
-    )
+    register_config_schema()
     with initialize_config_module(config_module="gpu_libm_bench.configs.yaml"):
-        composed = compose(
-            config_name="experiment_config",
-            overrides=[
-                "function=expf",
-                "metric=throughput",
-                "backend=cuda",
-                "run.domains=[core]",
-                "metric.sample.size=2",
-                "metric.num_passes=1",
-                "metric.search.max_candidates=4",
-                "metric.search.batch_volume_to_l2_ratios=[0.75,3.0]",
-                "metric.search.warps_per_block=[8]",
-                "metric.search.waves_per_grid=[1,3]",
-                f"metric.confirmation.relative_gain_threshold={gain_threshold}",
-                *confirmation_overrides,
-            ],
+        config = validate_experiment_config(
+            compose(
+                config_name="experiment_config",
+                overrides=[
+                    "function=expf",
+                    "metric=throughput",
+                    "backend=cuda",
+                    "run.domains=[core]",
+                    "metric.case_timeout_s=5",
+                    "metric.geometry.unroll_factors=[4]",
+                    "metric.geometry.block_sizes=[32]",
+                    "metric.geometry.waves_per_grid=[1]",
+                    "metric.batch.min_size=128",
+                    "metric.passes.min_passes=4",
+                    "metric.passes.max_passes=4",
+                    "metric.collection.min_observations=2",
+                    "metric.collection.max_observations=2",
+                    "metric.stationarity_check.enabled=false",
+                    "metric.warmup.between_kernel_launches=1",
+                    "metric.throttle.min_clock_ratio=0",
+                ],
+            )
         )
-    config = validate_experiment_config(composed)
-    assert isinstance(config.metric, ThroughputConfig)
     context, _ = execution
-    context.device_info = replace(
-        context.device_info,
-        multiprocessor_count=2,
-        total_memory_bytes=1 << 30,
-        l2_cache_size_bytes=48 << 10,
-        launch_limits=(
-            replace(context.device_info.launch_limits, max_grid_dim=(2, 1, 1))
-            if outcome == "max_unroll"
-            else context.device_info.launch_limits
-        ),
-    )
-    context.load_module.side_effect = None
-    kernel = context.load_module.return_value.get_kernel.return_value
-    kernel.info = KernelInfo(256, 16, 0, 0)
-    kernel.spec = KernelSpec.from_config(config.function, kind=KernelKind.THROUGHPUT)
-    kernel.max_active_blocks_per_multiprocessor.return_value = 1
-    monkeypatch.setattr(
-        experiment_module._libraries,
-        "select_libraries",
-        Mock(
-            side_effect=lambda configuration, **_: tuple(
-                ResolvedLibrary(library, Path("/libm.bc"))
-                for library in configuration.run.libraries or configuration.libraries
-            )
-        ),
-    )
-    measured_inputs = {library: [] for library in config.libraries}
-    winning_unroll_factor = 8 if outcome == "max_unroll" else 2
-    reference_batch_size = 9 << 10
+    context.device_info = replace(context.device_info, total_memory_bytes=1 << 30)
+    experiment = Experiment(_two_library_config(config))
+    experiment.ordering_rng = Mock()
+    experiment.ordering_rng.permutation.side_effect = [
+        np.array(["other", "llvm-libm"]),
+        np.array(["other", "llvm-libm"]),
+        np.array(["llvm-libm", "other"]),
+    ]
 
-    def benchmark(
-        context, kernel, launch, *, sample_size, num_passes, warmup_runs, **kwargs
-    ):
-        def measure(domain, batches):
-            observed = measured_inputs[launch.request.library]
-            search = len(observed) < config.metric.search.max_candidates
-            rate = (
-                100.0 if launch.request.unroll_factor == winning_unroll_factor else 50.0
+    def load_module(image):
+        def get_kernel(symbol, *, spec):
+            kernel = Mock(
+                spec=DeviceKernel,
+                symbol=symbol,
+                library=image.library,
+                info=KernelInfo(256, 16, 0, 0),
             )
-            timed_out = (
-                search and outcome == "partial" and launch.request.unroll_factor == 4
-            )
-            if timed_out:
-                rate = 200.0
-            if not search:
-                timed_out = (
-                    outcome == "timeout" and launch.batch_size > reference_batch_size
-                )
-                rate = 101.0
-                if launch.batch_size > reference_batch_size:
-                    if outcome == "decline":
-                        rate = 75.0
-                    elif outcome == "gain":
-                        rate = 120.0
-                    elif custom_confirmation:
-                        repetition = sum(
-                            size == launch.batch_size for size, _ in observed
-                        )
-                        rate = (90.0, 112.0)[repetition % 2]
-            observed.append(
-                (launch.batch_size, tuple(batch.inputs["x"] for batch in batches))
-            )
-            return throughput.ThroughputMeasurement(
-                domain=domain,
-                attempts=tuple(
-                    throughput.ThroughputAttempt(
-                        index, launch.batch_size / rate / 1e6, None, None
-                    )
-                    for index in range(1 if timed_out else sample_size)
-                ),
-                device_info=context.device_info,
-                num_passes=num_passes,
-                launch=launch,
-                sample_size=sample_size,
-                warmup_runs=warmup_runs,
-                min_clock_frequency_hz=0,
-                timed_out=timed_out,
-            )
+            kernel.spec = spec
+            kernel.max_active_blocks_per_multiprocessor.return_value = 1
+            return kernel
 
-        return Mock(measure=measure)
+        module = Mock()
+        module.get_kernel.side_effect = get_kernel
+        return module
 
-    monkeypatch.setattr(_throughput._experiment, "ThroughputBenchmark", benchmark)
+    events = []
+    now = 0.0
 
-    if expected_evidence is None:
+    def record(phase, kernel, size):
+        nonlocal now
+        data = context.copy_to_device.call_args.args[1][: int(size)]
+        events.append((phase, kernel.library, context.copy_to_device.call_count, data))
+        now += (
+            0.5
+            if phase == "warmup"
+            else slow_turn_s
+            if kernel.library == "other"
+            else 1.0
+        )
+
+    def launch(kernel, num_passes, mask, size, *buffers, **kwargs):
+        record("warmup", kernel, size)
+
+    def profile(kernel, num_passes, mask, size, *buffers, **kwargs):
+        record("measure", kernel, size)
+        return KernelProfile(duration_ms=1.0, clock_frequency_hz=2e9)
+
+    from gpu_libm_bench.benchmarks.throughput import _runner
+
+    context.load_module.side_effect = load_module
+    context.launch.side_effect = launch
+    context.launch_and_profile.side_effect = profile
+    monkeypatch.setattr(_throughput, "monotonic", lambda: now)
+    monkeypatch.setattr(_runner, "monotonic", lambda: now)
+
+    if slow_turn_s == 3.0:
         with pytest.raises(
-            ValueError, match=r"metric\.confirmation\.relative_gain_threshold must"
+            TimeoutError,
+            match=r"expf \(other\): throughput confirmation.*5 s case budget",
         ):
-            Experiment(config).run()
+            experiment.run()
         return
 
-    experiment = Experiment(config).run()
-
-    libraries = experiment.results_for(ThroughputResults)
-    first_library, second_library = measured_inputs.values()
-    for (size, inputs_a), (other_size, inputs_b) in zip(
-        first_library, second_library, strict=True
-    ):
-        assert size == other_size
-        np.testing.assert_array_equal(inputs_a, inputs_b)
-    for _, batches in first_library[1:4]:
-        np.testing.assert_array_equal(batches, first_library[0][1])
-    for library in libraries:
-        result = library["core"]
-        assert result.search_winner is not None
-        assert (
-            result.search_winner.measurement.launch.request.unroll_factor
-            == winning_unroll_factor
-        )
-        confirmation = result.confirmation
-        assert confirmation is not None
-        repetitions = 3 if custom_confirmation else 5
-        assert len(confirmation.reference_measurements) == repetitions
-        assert result.reported_result is not None
-        assert (
-            result.reported_result.measurement.launch
-            == result.search_winner.measurement.launch
-        )
-        assert result.reported_result.aggregate == pytest.approx(101.0)
-        assert result.reported_result.measurement.num_observations == 2 * repetitions
-        if custom_confirmation:
-            batch_contrast, grid_contrast, *_ = confirmation.contrasts
-            assert batch_contrast.launch is not None
-            assert batch_contrast.launch.batch_size == reference_batch_size * 5 // 4
-            assert grid_contrast.launch is None
-
-            log_ratios = [
-                log((90, 112)[index % 2] / 101) for index in range(repetitions)
-            ]
-            bounds = batch_contrast.ratio_bounds
-            assert bounds is not None
-            half_width = 1.885618083 * stdev(log_ratios) / sqrt(repetitions)
-            assert bounds.lower == pytest.approx(exp(mean(log_ratios) - half_width))
-            assert bounds.upper == pytest.approx(exp(mean(log_ratios) + half_width))
-
-    console = Console(width=132)
-    with console.capture() as captured:
-        print_result(experiment, show_details=True, console=console)
-    output = captured.get()
-    assert f"Local stability: {expected_evidence}" in output
-    if custom_confirmation:
-        assert "one-sided 90% bounds" in output
-        assert "Passes: 1" in output
-        assert "Warmup runs: 10" in output
-        assert (
-            "Launches: 2 accepted launches per repetition (sample.size) "
-            "× 3 repetitions (confirmation.repetitions)." in output
-        )
-
-        with console.capture() as captured:
-            print_result(experiment, show_details=False, console=console)
-
-        output = captured.get()
-        assert "Aggregate" in output
-        assert "Accepted launches" in output
-        assert "2 × 3" in output
-        assert "Candidates" in output
-        assert "Local stability" not in output
-
-    if outcome == "decline":
-        confirmation_inputs = first_library[4][1]
-        assert not np.array_equal(confirmation_inputs, first_library[0][1])
-        assert not np.array_equal(confirmation_inputs, first_library[8][1])
-        np.testing.assert_array_equal(confirmation_inputs, first_library[6][1])
-        library_name = next(iter(config.libraries))
-        measured_inputs[library_name] = []
-        isolated = replace(config, run=replace(config.run, libraries=[library_name]))
-        Experiment(isolated).run()
-        for (_, joint), (_, solo) in zip(
-            first_library, measured_inputs[library_name], strict=True
-        ):
-            np.testing.assert_array_equal(joint, solo)
+    results = experiment.run().results_for(ThroughputResults)
+    assert [result.image_build_info.image.library for result in results] == [
+        "other",
+        "llvm-libm",
+    ]
+    assert context.load_module.call_count == 2
+    assert [event[:3] for event in events] == [
+        ("measure", "other", 1),
+        ("warmup", "llvm-libm", 2),
+        ("measure", "llvm-libm", 2),
+        ("measure", "llvm-libm", 3),
+        ("warmup", "other", 4),
+        ("measure", "other", 4),
+    ]
+    _, sampling, _ = experiment._input_generators["core"].spawn(3)
+    batch_size = results[0]["core"].measurement.calibration.batch_size
+    batches = tuple(sampling.batches(batch_size, num_batches=2))
+    for _, _, transfer, data in events:
+        np.testing.assert_array_equal(data, batches[(transfer - 1) // 2].inputs["x"])
+    assert [result["core"].num_observations for result in results] == [2, 2]
+    assert [result["core"].aggregate for result in results] == [
+        4 * batch_size / 1e6
+    ] * 2

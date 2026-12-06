@@ -20,28 +20,45 @@ defaults:
 
 name: throughput
 unit: Gcall/s
+case_timeout_s: 60.0
 
-sample:
-  size: 16
-  timeout_s: 60.0
+batch:
+  min_size: 1048576
+  max_memory_ratio: 0.05
 
-num_passes: 64
-warmup_runs: 10
+geometry:
+  unroll_factors: [1, 2, 4, 8]
+  block_sizes: [128, 256, 512, 1024]
+  waves_per_grid: [1, 2]
+
+passes:
+  min_passes: 8
+  max_passes: 65536
+  min_launch_duration_ms: 1.0
+  max_launch_duration_ms: 10.0
+  max_fixed_cost_ratio: 0.01
+
+search:
+  num_finalists: 4
+  screening_launches: 3
+  min_screening_duration_ms: 0.35
+  max_screening_duration_ms: 2.0
+
+collection:
+  min_observations: 16
+  max_observations: 64
+  confidence_level: 0.95
+  max_relative_error: 0.01
+
+stationarity_check:
+  enabled: true
+  confidence_level: 0.95
+  relative_tolerance: 0.03
+
+warmup:
+  initial_launches: 6
+  between_kernel_launches: 2
 
 throttle:
   min_clock_ratio: 0.75
   initial_delay_s: 0.05
-
-search:
-  max_candidates: 64
-  batch_volume_to_l2_ratios: [0.75, 2.25]
-  fallback_batch_volumes_mib: [32, 64]
-  warps_per_block: [4, 8, 16, 32]
-  waves_per_grid: [1, 2]
-
-confirmation:
-  repetitions: 5
-  confidence_level: 0.95
-  relative_gain_threshold: 0.05
-  batch_volume_growth_ratio: 0.5
-  max_waves_per_grid: 8

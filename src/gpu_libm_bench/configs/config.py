@@ -81,17 +81,11 @@ class MetricConfig:
 
 
 @dataclass
-class SampleConfig:
-    size: int
-    timeout_s: float
-
-
-@dataclass
 class CollectionConfig:
     min_observations: int
     max_observations: int
     confidence_level: float
-    max_relative_error_of_mean: float
+    max_relative_error: float
 
 
 @dataclass
@@ -146,31 +140,46 @@ class LatencyConfig(MetricConfig):
 
 
 @dataclass
-class ThroughputSearchConfig:
-    max_candidates: int
-    batch_volume_to_l2_ratios: list[float]
-    fallback_batch_volumes_mib: list[int]
-    warps_per_block: list[int]
+class ThroughputBatchConfig:
+    min_size: int
+    max_memory_ratio: float
+
+
+@dataclass
+class ThroughputGeometryConfig:
+    unroll_factors: list[int]
+    block_sizes: list[int]
     waves_per_grid: list[int]
 
 
 @dataclass
-class ThroughputConfirmationConfig:
-    repetitions: int
-    confidence_level: float
-    relative_gain_threshold: float
-    batch_volume_growth_ratio: float
-    max_waves_per_grid: int
+class ThroughputPassesConfig:
+    min_passes: int
+    max_passes: int
+    min_launch_duration_ms: float
+    max_launch_duration_ms: float
+    max_fixed_cost_ratio: float
+
+
+@dataclass
+class ThroughputSearchConfig:
+    num_finalists: int
+    screening_launches: int
+    min_screening_duration_ms: float
+    max_screening_duration_ms: float
 
 
 @dataclass
 class ThroughputConfig(MetricConfig):
-    sample: SampleConfig
-    num_passes: int
-    warmup_runs: int
-    throttle: ThrottleConfig
+    case_timeout_s: float
+    batch: ThroughputBatchConfig
+    geometry: ThroughputGeometryConfig
+    passes: ThroughputPassesConfig
     search: ThroughputSearchConfig
-    confirmation: ThroughputConfirmationConfig
+    collection: CollectionConfig
+    stationarity_check: StationarityCheckConfig
+    warmup: WarmupConfig
+    throttle: ThrottleConfig
 
 
 # ===----------------------------------------------------------------------=== #
@@ -182,19 +191,19 @@ class ThroughputConfig(MetricConfig):
 class BackendConfig:
     name: str
     target_triple: str
-    architecture: str | None
-    device_id: int
-    sdk_root: str | None
+    architecture: str | None = None
+    device_id: int = 0
+    sdk_root: str | None = None
 
 
 @dataclass
 class LLVMConfig:
-    root: str | None
+    root: str | None = None
 
 
 @dataclass
 class LibraryBitcodeConfig:
-    bitcode_path: str | None
+    bitcode_path: str | None = None
 
 
 @dataclass
@@ -235,7 +244,7 @@ class BuildConfig:
 @dataclass
 class RunConfig:
     seed: int
-    domains: list[str] | None
+    domains: list[str] | None = None
     libraries: list[str] | None = None
 
 

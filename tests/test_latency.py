@@ -110,7 +110,7 @@ def _metric_config(**overrides) -> LatencyConfig:
             min_observations=64,
             max_observations=256,
             confidence_level=0.95,
-            max_relative_error_of_mean=0.015,
+            max_relative_error=0.015,
         ),
         stationarity_check=StationarityCheckConfig(
             enabled=True,
@@ -544,7 +544,7 @@ def test_calibrate_workload_selects_unroll_chain_and_batch_size(
             min_observations=2048,
             max_observations=32768,
             confidence_level=0.95,
-            max_relative_error_of_mean=0.015,
+            max_relative_error=0.015,
         )
     )
     benchmark = latency.LatencyBenchmark(
@@ -1401,7 +1401,8 @@ def test_timer_quantum_estimate_depends_on_the_sampled_grid(
     ticks: list[int], quantum: int
 ) -> None:
     assert latency._dependency_cost._estimate_timer_quantum_ns(
-        [np.array(ticks, dtype=np.uint64)], 1_000_000_000
+        elapsed_ticks_by_launch=[np.array(ticks, dtype=np.uint64)],
+        timer_hz=1_000_000_000,
     ) == pytest.approx(quantum)
 
 
@@ -1837,7 +1838,7 @@ def test_collector_expands_stages_when_variance_is_high() -> None:
             min_observations=16,
             max_observations=64,
             confidence_level=0.95,
-            max_relative_error_of_mean=0.01,
+            max_relative_error=0.01,
         ),
     )
     benchmark = latency.LatencyBenchmark(
@@ -1886,7 +1887,7 @@ def test_collector_preserves_contiguous_input_prefix_across_non_dividing_batches
             min_observations=16,
             max_observations=32,
             confidence_level=0.95,
-            max_relative_error_of_mean=0.01,
+            max_relative_error=0.01,
         ),
     )
     benchmark = latency.LatencyBenchmark(
@@ -2111,8 +2112,8 @@ def test_direct_latency_streams_validate_config_before_opening_generator():
     generator = Mock(domain="core")
     runner = Mock()
     config = _metric_config()
-    config.collection.max_relative_error_of_mean = nan
-    with pytest.raises(ValueError, match="max_relative_error_of_mean"):
+    config.collection.max_relative_error = nan
+    with pytest.raises(ValueError, match="max_relative_error"):
         _stream_case("collect", runner, generator, config)
     config.stationarity_check.relative_tolerance = -1.0
     with pytest.raises(ValueError, match="relative_tolerance"):
@@ -2521,9 +2522,9 @@ def test_benchmark_validates_kernel_specs_and_required_unroll_factors() -> None:
         (
             lambda c: replace(
                 c,
-                collection=replace(c.collection, max_relative_error_of_mean=0.0),
+                collection=replace(c.collection, max_relative_error=0.0),
             ),
-            "max_relative_error_of_mean",
+            "max_relative_error",
         ),
         (
             lambda c: replace(

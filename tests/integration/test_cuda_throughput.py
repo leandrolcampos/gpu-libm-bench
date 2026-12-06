@@ -14,20 +14,77 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Integration tests for throughput measurements of scalar signatures."""
+"""CUDA throughput kernel, measurement, and buffer lifetime integration tests."""
 
 import os
+import weakref
 from pathlib import Path
+from time import monotonic
 
 import numpy as np
 import pytest
+from hydra import compose, initialize_config_module
 from numpy.typing import NDArray
 
+from gpu_libm_bench.benchmarks._throttle import ThrottlePolicy
+from gpu_libm_bench.benchmarks.throughput import ThroughputCollector, analyze
+from gpu_libm_bench.benchmarks.throughput._calibration import calibrate_workload
+from gpu_libm_bench.benchmarks.throughput._planning import (
+    ThroughputLaunchPlan,
+    ThroughputSearchPlan,
+)
+from gpu_libm_bench.benchmarks.throughput._runner import KernelRunner
+from gpu_libm_bench.compiler.images import resolve_device_image
 from gpu_libm_bench.compiler.targets import CompilationTarget
-from gpu_libm_bench.devices import DeviceContext, DeviceImage, LaunchConfig
-from gpu_libm_bench.kernels import KernelArgument, KernelSpec
+from gpu_libm_bench.configs import (
+    ExperimentConfig,
+    ThroughputConfig,
+    register_config_schema,
+    validate_experiment_config,
+)
+from gpu_libm_bench.devices import (
+    DeviceContext,
+    DeviceImage,
+    DeviceModule,
+    LaunchConfig,
+)
+from gpu_libm_bench.inputs import InputGenerator
+from gpu_libm_bench.kernels import KernelArgument, KernelKind, KernelSpec
 
 pytestmark = [pytest.mark.cuda, pytest.mark.execution]
+
+
+@pytest.fixture
+def exp2f_config() -> ExperimentConfig:
+    register_config_schema()
+    with initialize_config_module(config_module="gpu_libm_bench.configs.yaml"):
+        return validate_experiment_config(
+            compose(
+                config_name="experiment_config",
+                overrides=[
+                    "backend=cuda",
+                    "function=exp2f",
+                    "metric=throughput",
+                    "metric.passes.min_passes=4",
+                    "metric.passes.max_passes=4",
+                    "metric.warmup.initial_launches=0",
+                    "metric.search.screening_launches=1",
+                    "metric.collection.min_observations=2",
+                    "metric.collection.max_observations=2",
+                ],
+            )
+        )
+
+
+def _load_production_module(context: DeviceContext) -> DeviceModule:
+    target = CompilationTarget(
+        "cuda", "nvptx64-nvidia-cuda", context.device_info.architecture
+    )
+    configured = os.environ.get("GPU_LIBM_BENCH_DEVICE_IMAGE")
+    image = resolve_device_image(
+        "llvm-libm", target=target, image_path=Path(configured) if configured else None
+    )
+    return context.load_module(image)
 
 
 @pytest.mark.parametrize(
@@ -118,3 +175,154 @@ def test_throughput_preserves_all_arguments_for_scalar_signatures(
     assert num_observed_calls[0] == batch_size * num_passes
     np.testing.assert_array_equal(trace.reshape(expected_inputs.shape), expected_inputs)
     assert checksum[0] == np.bitwise_xor.reduce(return_bits + return_bits)
+
+
+def test_production_throughput_checksums_cover_full_groups_and_scalar_tail(
+    exp2f_config: ExperimentConfig,
+) -> None:
+    num_passes, unroll_factor = 4, 4
+    spec = KernelSpec.from_config(exp2f_config.function, kind=KernelKind.THROUGHPUT)
+
+    with DeviceContext() as context:
+        block_size = context.device_info.warp_size
+        num_threads = 2 * block_size
+        batch_size = num_threads * (unroll_factor + 1) + 3
+        exponents = np.arange(batch_size) % 17 - 8
+        values = exponents.astype(np.float32)
+        kernel = _load_production_module(context).get_kernel(
+            "exp2fThroughput4", spec=spec
+        )
+        inputs = context.create_buffer(batch_size, dtype=np.float32)
+        checksums = context.create_buffer(num_threads, dtype=np.uint32)
+        observed = np.empty(num_threads, dtype=np.uint32)
+
+        context.copy_to_device(inputs, values)
+        context.launch(
+            kernel,
+            np.uint32(num_passes),
+            np.uint32(0),
+            np.uint64(batch_size),
+            checksums,
+            inputs,
+            config=LaunchConfig(grid_dim=(2, 1, 1), block_dim=(block_size, 1, 1)),
+        )
+        context.copy_to_host(observed, checksums)
+
+    output_bits = np.ldexp(np.ones(batch_size, dtype=np.float32), exponents).view(
+        np.uint32
+    )
+    # Each thread adds the passes for an input and XORs the sums for its strided inputs.
+    expected = np.zeros(num_threads, dtype=np.uint32)
+    np.bitwise_xor.at(
+        expected,
+        np.arange(batch_size) % num_threads,
+        output_bits * np.uint32(num_passes),
+    )
+    np.testing.assert_array_equal(observed, expected)
+
+
+def test_throughput_search_and_confirmation_stay_within_runner_memory_budget(
+    exp2f_config: ExperimentConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = exp2f_config.metric
+    assert isinstance(config, ThroughputConfig)
+    spec = KernelSpec.from_config(exp2f_config.function, kind=KernelKind.THROUGHPUT)
+    function = exp2f_config.function
+    calibration_gen, sampling_gen, stationarity_gen = InputGenerator.from_config(
+        function.domains["core"].generator,
+        function.signature,
+        domain="core",
+        rng=np.random.default_rng(42),
+    ).spawn(3)
+
+    with DeviceContext() as context:
+        block_size = context.device_info.warp_size
+        kernel = _load_production_module(context).get_kernel(
+            "exp2fThroughput1", spec=spec
+        )
+        runner = KernelRunner(
+            context, spec, throttle=ThrottlePolicy(min_clock_ratio=0.0)
+        )
+        smaller_grid = ThroughputLaunchPlan(
+            unroll_factor=1,
+            block_size=block_size,
+            grid_size=1,
+            num_groups_per_thread=16,
+        )
+        larger_grid = ThroughputLaunchPlan(
+            unroll_factor=1, block_size=block_size, grid_size=3, num_groups_per_thread=4
+        )
+        input_bytes = smaller_grid.batch_size * runner.input_tuple_bytes
+        checksum_bytes = smaller_grid.num_threads * runner.checksum_bytes_per_thread
+        plan = ThroughputSearchPlan(
+            candidates=(smaller_grid, larger_grid),
+            probe_candidate=smaller_grid,
+            input_tuple_bytes=runner.input_tuple_bytes,
+            checksum_bytes_per_thread=runner.checksum_bytes_per_thread,
+            memory_limit_bytes=2 * input_bytes + 2 * checksum_bytes,
+        )
+        assert 2 * input_bytes + 3 * checksum_bytes > plan.memory_limit_bytes
+
+        live_bytes = 0
+        peak_bytes = 0
+        create_buffer = context.create_buffer
+
+        def release(size: int) -> None:
+            nonlocal live_bytes
+            live_bytes -= size
+
+        def track_buffer(size, *, dtype):
+            nonlocal live_bytes, peak_bytes
+            buffer = create_buffer(size, dtype=dtype)
+            live_bytes += buffer.num_bytes
+            peak_bytes = max(peak_bytes, live_bytes)
+            weakref.finalize(buffer, release, buffer.num_bytes)
+            return buffer
+
+        monkeypatch.setattr(context, "create_buffer", track_buffer)
+        measure_launch = runner.measure_launch
+
+        def measure_search_launch(*args, **kwargs):
+            _, clock_hz = measure_launch(*args, **kwargs)
+            # Execute both grids and keep the winner independent of GPU timing.
+            grid_size = kwargs["launch_config"].grid_dim[0]
+            return (1.0 if grid_size == 1 else 2.0), clock_hz
+
+        with monkeypatch.context() as search:
+            search.setattr(runner, "measure_launch", measure_search_launch)
+            calibration = calibrate_workload(
+                runner,
+                {1: kernel},
+                search_plan=plan,
+                input_generator=calibration_gen,
+                deadline=monotonic() + 10,
+                config=config,
+            )
+
+        assert calibration.launch_plan == smaller_grid
+        assert peak_bytes == input_bytes + 3 * checksum_bytes < plan.memory_limit_bytes
+        assert live_bytes == 0
+
+        collector = ThroughputCollector(
+            runner,
+            kernel,
+            calibration=calibration,
+            input_generator=sampling_gen,
+            stationarity_generator=stationarity_gen,
+            memory_limit_bytes=plan.memory_limit_bytes,
+            stationarity_check=config.stationarity_check,
+            config=config.collection,
+        )
+        deadline = monotonic() + 10
+        while not collector.is_finished:
+            collector.measure_next_round(deadline=deadline)
+
+        result = analyze(collector.build_measurement())
+        assert result.num_observations == 2
+        assert [
+            contrast.name for contrast in result.measurement.stationarity.contrasts
+        ] == ["2x_passes", "2x_groups", "2x_grid"]
+        assert peak_bytes == plan.memory_limit_bytes
+        assert live_bytes == plan.memory_limit_bytes
+        runner.release_buffers()
+        assert live_bytes == 0

@@ -115,7 +115,7 @@ def main() -> None:
                     config_name="build_config",
                     overrides=[
                         f"backend={backend}",
-                        *([f"library={library}"] if library is not None else []),
+                        *([f"+library={library}"] if library is not None else []),
                         *overrides,
                     ],
                 )

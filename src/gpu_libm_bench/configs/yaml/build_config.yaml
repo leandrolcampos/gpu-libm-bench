@@ -16,9 +16,7 @@
 
 defaults:
   - build_schema
-  - backend: null
-  - library: null
+  - backend: ???
   - _self_
 
-llvm:
-  root: null
+llvm: {}

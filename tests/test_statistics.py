@@ -169,14 +169,22 @@ def test_rotate_latin_square_rotates_cyclically_and_validates_inputs() -> None:
 
 
 def test_compute_paired_ratio_bounds_supports_symmetric_and_asymmetric_alphas() -> None:
-    reference = (100.0, 102.0, 98.0, 101.0)
-    contrast = (101.0, 104.0, 97.0, 103.0)
-    log_ratios = [log(c) - log(r) for r, c in zip(reference, contrast, strict=True)]
+    reference_observations = (100.0, 102.0, 98.0, 101.0)
+    contrast_observations = (101.0, 104.0, 97.0, 103.0)
+    log_ratios = [
+        log(contrast_value) - log(reference_value)
+        for reference_value, contrast_value in zip(
+            reference_observations, contrast_observations, strict=True
+        )
+    ]
     center = mean(log_ratios)
     standard_error_of_mean = stdev(log_ratios) / sqrt(len(log_ratios))
 
     symmetric = compute_paired_ratio_bounds(
-        reference, contrast, lower_alpha=0.025, upper_alpha=0.025
+        reference_observations=reference_observations,
+        contrast_observations=contrast_observations,
+        lower_alpha=0.025,
+        upper_alpha=0.025,
     )
     t_sym = float(t.ppf(0.975, 3))
     assert symmetric.estimate == pytest.approx(exp(center))
@@ -188,7 +196,10 @@ def test_compute_paired_ratio_bounds_supports_symmetric_and_asymmetric_alphas() 
     )
 
     asymmetric = compute_paired_ratio_bounds(
-        reference, contrast, lower_alpha=0.025 / 3, upper_alpha=0.025
+        reference_observations=reference_observations,
+        contrast_observations=contrast_observations,
+        lower_alpha=0.025 / 3,
+        upper_alpha=0.025,
     )
     t_low = float(t.ppf(1.0 - 0.025 / 3, 3))
     assert asymmetric.estimate == pytest.approx(exp(center))
@@ -202,7 +213,7 @@ def test_compute_paired_ratio_bounds_supports_symmetric_and_asymmetric_alphas() 
 
 
 @pytest.mark.parametrize(
-    ("reference", "contrast"),
+    ("reference_observations", "contrast_observations"),
     [
         ((10.0, 20.0), (10.0,)),
         ((10.0,), (10.0,)),
@@ -212,9 +223,12 @@ def test_compute_paired_ratio_bounds_supports_symmetric_and_asymmetric_alphas() 
     ],
 )
 def test_compute_paired_ratio_bounds_rejects_invalid_observations(
-    reference: tuple[float, ...], contrast: tuple[float, ...]
+    reference_observations: tuple[float, ...], contrast_observations: tuple[float, ...]
 ) -> None:
     with pytest.raises(ValueError):
         compute_paired_ratio_bounds(
-            reference, contrast, lower_alpha=0.025, upper_alpha=0.025
+            reference_observations=reference_observations,
+            contrast_observations=contrast_observations,
+            lower_alpha=0.025,
+            upper_alpha=0.025,
         )

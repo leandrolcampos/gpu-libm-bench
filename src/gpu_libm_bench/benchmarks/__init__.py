@@ -17,5 +17,13 @@
 """Benchmarking protocols for GPU math functions."""
 
 from .latency import LatencyBenchmark, LatencyMeasurement, LatencyResult
+from .throughput import ThroughputBenchmark, ThroughputMeasurement, ThroughputResult
 
-__all__ = ["LatencyBenchmark", "LatencyMeasurement", "LatencyResult"]
+__all__ = [
+    "LatencyBenchmark",
+    "LatencyMeasurement",
+    "LatencyResult",
+    "ThroughputBenchmark",
+    "ThroughputMeasurement",
+    "ThroughputResult",
+]

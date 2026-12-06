@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Reading and validating latency input batches."""
+"""Reading and validating benchmark input batches."""
 
 from collections.abc import Iterator
 
@@ -22,24 +22,28 @@ from gpu_libm_bench.inputs import InputBatch
 
 
 def next_checked_batch(
-    batches: Iterator[InputBatch], *, domain: str, expected_size: int
+    batches: Iterator[InputBatch],
+    *,
+    expected_domain: str,
+    expected_size: int,
+    metric_name: str,
 ) -> InputBatch:
     try:
         batch = next(batches)
     except StopIteration as error:
         raise RuntimeError(
-            f"latency input generator for domain {domain!r} ran out of batches "
-            f"while requesting {expected_size} tuples"
+            f"{metric_name} input generator for domain {expected_domain!r} ran out "
+            f"of batches while requesting {expected_size} tuples"
         ) from error
 
-    if batch.domain != domain:
+    if batch.domain != expected_domain:
         raise ValueError(
-            f"latency batch domain {batch.domain!r} does not match "
-            f"expected domain {domain!r}"
+            f"{metric_name} batch domain {batch.domain!r} does not match "
+            f"expected domain {expected_domain!r}"
         )
     if batch.size != expected_size:
         raise ValueError(
-            f"latency batch for domain {domain!r} must contain {expected_size} tuples "
-            f"(got {batch.size})"
+            f"{metric_name} batch for domain {expected_domain!r} must contain "
+            f"{expected_size} tuples (got {batch.size})"
         )
     return batch

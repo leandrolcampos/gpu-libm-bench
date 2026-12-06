@@ -26,24 +26,40 @@ import pytest
 pytestmark = [pytest.mark.cuda, pytest.mark.execution]
 
 
-def test_cli_prints_experiment_results_and_optional_details(tmp_path: Path) -> None:
+@pytest.mark.parametrize("metric", ["latency", "throughput"])
+def test_cli_prints_experiment_results_and_optional_details(
+    tmp_path: Path, metric: str
+) -> None:
     executable = Path(sys.executable).with_name("gpu-libm-bench")
     arguments = [
         executable,
         "function=expf",
-        "metric=latency",
+        f"metric={metric}",
         "backend=cuda",
         "run.libraries=[llvm-libm]",
         "run.domains=[core]",
         "metric.collection.min_observations=2",
         "metric.collection.max_observations=2",
-        "metric.batch.min_size=2",
-        "metric.batch.max_size=2",
-        "metric.chain.unroll_factors=[4]",
-        "metric.chain.min_length=512",
-        "metric.chain.max_length=512",
         "metric.warmup.initial_launches=1",
     ]
+    if metric == "latency":
+        arguments += [
+            "metric.batch.min_size=2",
+            "metric.batch.max_size=2",
+            "metric.chain.unroll_factors=[4]",
+            "metric.chain.min_length=512",
+            "metric.chain.max_length=512",
+        ]
+        title = "Latency (ns/call)"
+    else:
+        arguments += [
+            "metric.geometry.unroll_factors=[4]",
+            "metric.geometry.block_sizes=[128,256]",
+            "metric.geometry.waves_per_grid=[1]",
+            "metric.search.num_finalists=1",
+            "metric.throttle.min_clock_ratio=0",
+        ]
+        title = "Throughput (Gcall/s)"
 
     for show_details in (False, True):
         result = subprocess.run(
@@ -59,8 +75,18 @@ def test_cli_prints_experiment_results_and_optional_details(tmp_path: Path) -> N
         assert result.returncode == 0, result.stderr
 
         assert "float expf(float x)" in result.stdout
-        assert "Latency (ns/call)" in result.stdout
+        assert title in result.stdout
         assert "cuda — 0:" in result.stdout
         assert "Domain: core" in result.stdout
         assert "llvm-libm" in result.stdout
+        assert "Observations" in result.stdout
+        assert "Stationarity" in result.stdout
         assert ("Configuration and Provenance" in result.stdout) == show_details
+        if metric == "latency":
+            assert ("Instrumental dependency cost:" in result.stdout) == show_details
+            assert ("float32," in result.stdout) == show_details
+        else:
+            assert "Aggregate" in result.stdout
+            assert ("Precision of aggregate: CI [" in result.stdout) == show_details
+            assert ("Estimates:" in result.stdout) == show_details
+            assert "L2 cache" not in result.stdout

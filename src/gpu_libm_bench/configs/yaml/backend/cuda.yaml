@@ -16,6 +16,4 @@
 
 name: cuda
 target_triple: nvptx64-nvidia-cuda
-architecture: null
 device_id: 0
-sdk_root: null

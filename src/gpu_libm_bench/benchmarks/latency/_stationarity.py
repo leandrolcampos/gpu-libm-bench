@@ -27,6 +27,8 @@ from gpu_libm_bench import inputs
 from gpu_libm_bench.configs import StationarityCheckConfig
 from gpu_libm_bench.devices import DeviceKernel
 
+from .._batch_stream import next_checked_batch
+from .._config_validation import validate_stationarity_config
 from .._statistics import (
     RatioBounds,
     compute_paired_ratio_bounds,
@@ -34,9 +36,7 @@ from .._statistics import (
     rotate_latin_square,
     spend_stage_alphas,
 )
-from ._batch_stream import next_checked_batch
 from ._calibration import LatencyCalibration
-from ._config_validation import validate_stationarity_config
 from ._observations import DependencyCostDiscount, compute_latencies
 from ._runner import KernelRunner
 
@@ -176,7 +176,10 @@ class LatencyStationarityChecker:
         try:
             if self._pending_batch is None:
                 self._pending_batch = next_checked_batch(
-                    self._batches, domain=self._domain, expected_size=_BATCH_SIZE
+                    self._batches,
+                    expected_domain=self._domain,
+                    expected_size=_BATCH_SIZE,
+                    metric_name="latency",
                 )
 
             # A timeout retries the whole round, including variants already measured.
@@ -250,7 +253,7 @@ class LatencyStationarityChecker:
         # Equivalence requires both one-sided tests to pass on every contrast
         # (each uses alpha); drift splits alpha across both tails of all contrasts.
         drift_alpha = alpha / (2 * len(self._contrasts))
-        reference = self._round_means[self._reference.name]
+        reference_observations = self._round_means[self._reference.name]
 
         # Within each round, compare each variant's mean latency with the
         # reference mean for the same input batch. The t bounds assume
@@ -261,14 +264,14 @@ class LatencyStationarityChecker:
                 num_passes=variant.num_passes,
                 chain_length=variant.chain_length,
                 bounds=compute_paired_ratio_bounds(
-                    reference=reference,
-                    contrast=self._round_means[variant.name],
+                    reference_observations=reference_observations,
+                    contrast_observations=self._round_means[variant.name],
                     lower_alpha=alpha,
                     upper_alpha=alpha,
                 ),
                 drift_bounds=compute_paired_ratio_bounds(
-                    reference=reference,
-                    contrast=self._round_means[variant.name],
+                    reference_observations=reference_observations,
+                    contrast_observations=self._round_means[variant.name],
                     lower_alpha=drift_alpha,
                     upper_alpha=drift_alpha,
                 ),

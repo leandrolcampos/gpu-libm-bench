@@ -49,14 +49,12 @@ def build_report(experiment: ExperimentResult) -> Group:
     )
 
 
-def build_details(
-    results: Sequence[LatencyResults], config: LatencyConfig, *, return_type: str
-) -> Group:
+def build_details(results: Sequence[LatencyResults], config: LatencyConfig) -> Group:
     sections: list[Text | Indented] = [_methodology(config)]
 
     estimate = results[0].dependency_cost
     if estimate is not None:
-        sections.append(_dependency_cost_details(estimate, return_type=return_type))
+        sections.append(_dependency_cost_details(estimate))
 
     for domain in results[0]:
         for library in results:
@@ -81,7 +79,7 @@ def _format_row(library: str, result: LatencyResult) -> tuple[str, ...]:
         format_number(result.stdev),
         format_number(result.min),
         format_number(result.max),
-        str(result.num_observations),
+        f"{result.num_observations:,}",
         _format_status(result.measurement.stationarity.status),
     )
 
@@ -94,11 +92,11 @@ def _methodology(config: LatencyConfig) -> Text:
     collection = config.collection
     min_observations = collection.min_observations
     max_observations = collection.max_observations
-    observations = str(min_observations)
+    observations = f"{min_observations:,}"
     if min_observations != max_observations:
-        observations += f"–{max_observations}"
+        observations += f"–{max_observations:,}"
     confidence = format_number(100 * collection.confidence_level)
-    target_error = format_number(100 * collection.max_relative_error_of_mean)
+    target_error = format_number(100 * collection.max_relative_error)
 
     check = config.stationarity_check
     stationarity = "disabled"
@@ -119,15 +117,13 @@ def _methodology(config: LatencyConfig) -> Text:
         f"Collection: {confidence}% confidence, "
         f"target relative error ≤ {target_error}% ({observations} observations)\n"
         f"Stationarity check: {stationarity}\n"
-        f"Warmup: {warmup.initial_launches} initial {launches}, "
-        f"{warmup.between_kernel_launches} on library switch\n"
+        f"Warmup: {warmup.initial_launches:,} initial {launches}, "
+        f"{warmup.between_kernel_launches:,} on library switch\n"
         f"Throttle: min clock ratio {format_number(config.throttle.min_clock_ratio)}"
     )
 
 
-def _dependency_cost_details(
-    estimate: DependencyCostEstimate, *, return_type: str
-) -> Text:
+def _dependency_cost_details(estimate: DependencyCostEstimate) -> Text:
     lengths = ", ".join(map(str, estimate.lengths))
     quantum = format_number(estimate.timer_quantum_ns)
     if estimate.cycles_per_call is None:
@@ -136,9 +132,10 @@ def _dependency_cost_details(
             cost += f": {estimate.failure_reason}"
     else:
         cost = f"{format_number(estimate.cycles_per_call)} cycles/call"
+    control = f"{estimate.control_dtype}, " if estimate.control_dtype else ""
     return Text(
         f"Instrumental dependency cost: {cost} "
-        f"({return_type}, estimated timer quantum {quantum} ns, lengths {lengths})"
+        f"({control}estimated timer quantum {quantum} ns, lengths {lengths})"
     )
 
 
@@ -153,8 +150,10 @@ def _case_details(result: LatencyResult) -> Text:
         f"Precision of mean: standard error {standard_error} ns/call, "
         f"relative error ±{relative_error}%",
         f"Calibration: unroll factor {calibration.unroll_factor}, "
-        f"chain length {calibration.chain_length}, {calibration.num_passes} {passes}, "
-        f"batch size {calibration.batch_size} ({measurement.num_batches} {batches})",
+        f"chain length {calibration.chain_length:,}, "
+        f"{calibration.num_passes:,} {passes}, "
+        f"batch size {calibration.batch_size:,} "
+        f"({measurement.num_batches:,} {batches})",
     ]
     estimates = []
     if calibration.chain_step_ns is not None:
@@ -186,15 +185,15 @@ def _case_details(result: LatencyResult) -> Text:
 def _stationarity_lines(stationarity: LatencyStationarityResult) -> list[str]:
     status = _format_status(stationarity.status)
     rounds = "round" if stationarity.num_rounds == 1 else "rounds"
-    lines = [f"Stationarity: {status} ({stationarity.num_rounds} {rounds})"]
+    lines = [f"Stationarity: {status} ({stationarity.num_rounds:,} {rounds})"]
     if stationarity.inconclusive_reason:
         lines.append(f"  Reason: {stationarity.inconclusive_reason}")
     for contrast in stationarity.contrasts:
         if contrast.name == "2x_chain":
-            label = f"2x chain (length {contrast.chain_length})"
+            label = f"2x chain (length {contrast.chain_length:,})"
         elif contrast.name == "plus_1_pass":
             passes = "pass" if contrast.num_passes == 1 else "passes"
-            label = f"+1 pass ({contrast.num_passes} {passes})"
+            label = f"+1 pass ({contrast.num_passes:,} {passes})"
         else:
             label = contrast.name.replace("_", " ")
         lower = format_number(contrast.bounds.lower_bound)
