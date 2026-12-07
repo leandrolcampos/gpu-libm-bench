@@ -14,7 +14,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""Synchronous GPU execution streams."""
+"""GPU execution streams."""
 
 from collections.abc import Set
 from math import isfinite

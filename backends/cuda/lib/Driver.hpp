@@ -55,7 +55,8 @@ public:
   DeviceStateTy(const DeviceStateTy &) = delete;
   DeviceStateTy &operator=(const DeviceStateTy &) = delete;
 
-  // Each call acquires a primary context retention owned by the returned state.
+  // Each successful call retains a primary context reference owned by the
+  // returned state.
   static Expected<std::shared_ptr<DeviceStateTy>> create(CUdevice DeviceHandle);
   CUcontext getContext() const noexcept { return ContextHandle; }
 

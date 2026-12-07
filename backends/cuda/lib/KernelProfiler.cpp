@@ -208,7 +208,8 @@ KernelProfiler::profile(const std::function<Error()> &EnqueueKernel,
   if (auto Err = block())
     return Err;
 
-  // Keep counter kernels outside the timing events.
+  // Place clock sampling outside the timed interval so duration excludes the
+  // sampling overhead.
   if (Metrics.ClockFrequency) {
     if (auto Err =
             recordClockCounters(CachedClockFrequency->DeviceStartCounters))

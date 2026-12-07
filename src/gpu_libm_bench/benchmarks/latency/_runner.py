@@ -171,8 +171,8 @@ class KernelRunner:
             )
             clock_hz = profile.clock_frequency_hz
 
-            # Clock profiling can fail transiently (e.g. mismatched
-            # multiprocessor probes), so retry until the deadline.
+            # A missing clock reading can be transient, so retry instead of
+            # failing immediately.
             if (require_clock or min_clock_hz > 0.0) and clock_hz is None:
                 unavailable_discards += 1
             elif (

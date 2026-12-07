@@ -143,8 +143,6 @@ def _throughput_spec(signature: "SignatureConfig") -> KernelSpec:
 def _process_signature(
     signature: "SignatureConfig", *, require_matching_first: bool = True
 ) -> tuple[str, tuple[KernelArgument, ...]]:
-    # Supports powers, exponentials, logarithms, and trigonometric functions,
-    # except the sincos family (sincos, sincosf, sincosf16).
     if not signature.arguments:
         raise ValueError("signature must declare at least one argument")
 

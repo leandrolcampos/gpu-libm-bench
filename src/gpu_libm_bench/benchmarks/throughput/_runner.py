@@ -232,7 +232,6 @@ class KernelRunner:
 
         while True:
             check_deadline(deadline, domain, detail=discard_summary)
-            # CUDA records clock counters outside the duration events.
             profile = self._stream.launch_and_profile(
                 kernel,
                 *arguments,
@@ -297,13 +296,14 @@ class KernelRunner:
             for first, second in zip(primary, secondary, strict=True)
         )
 
+    # Both buffer-growth helpers release the old allocation first to avoid a
+    # transient memory peak.
     def _ensure_input_buffers(
         self, required_size: int
     ) -> tuple[DeviceBuffer[Scalar], ...]:
         if self._input_buffers is not None and self._input_capacity >= required_size:
             return self._input_buffers
 
-        # Avoid overlapping the old and new input allocations during growth.
         self._input_buffers = None
         self._input_capacity = 0
         self._invalidate_loaded_inputs()
@@ -324,8 +324,7 @@ class KernelRunner:
         ):
             return self._checksum_buffer
 
-        # Release the old checksum buffer before reallocating, keeping loaded
-        # input buffers intact.
+        # Growing checksum storage preserves loaded inputs.
         self._checksum_buffer = None
         self._checksum_capacity = 0
 

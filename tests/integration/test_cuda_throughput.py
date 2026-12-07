@@ -172,7 +172,8 @@ def test_throughput_preserves_all_arguments_for_scalar_signatures(
         for array, buffer in zip(outputs, buffers[: len(outputs)], strict=True):
             stream.copy_from_device(destination=array, source=buffer)
 
-    # The first two inputs run together for both passes, then the tail runs twice.
+    # The trace should finish all passes for the full group before starting
+    # the scalar tail.
     expected_inputs = np.column_stack(source_bits)[[0, 1, 0, 1, 2, 2]]
     assert num_observed_calls[0] == batch_size * num_passes
     np.testing.assert_array_equal(trace.reshape(expected_inputs.shape), expected_inputs)

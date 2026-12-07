@@ -86,8 +86,8 @@ def resolve_library(
 
     accepted_triples: tuple[str, ...] = (target.target_triple,)
     if name == "libdevice" and target.target_triple == "nvptx64-nvidia-cuda":
-        # libdevice bitcode uses nvptx64-nvidia-gpulibs or nvptx-unknown-unknown
-        # triple (before CUDA-10.x) and is compatible with all NVPTX variants.
+        # libdevice bitcode can use generic NVPTX triples and still link into
+        # this CUDA target.
         accepted_triples += ("nvptx64-nvidia-gpulibs", "nvptx-unknown-unknown")
 
     _validate_bitcode(

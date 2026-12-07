@@ -135,6 +135,8 @@ def compute_paired_ratio_bounds(
     if any(not isfinite(value) or value <= 0.0 for value in contrast_observations):
         raise ValueError("contrast observations must be finite and positive")
 
+    # The t bounds assume independent pairs and an adequate t approximation
+    # for the mean log-ratio.
     log_ratios = [
         log(contrast_value) - log(reference_value)
         for reference_value, contrast_value in zip(

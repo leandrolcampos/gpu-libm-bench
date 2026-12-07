@@ -286,9 +286,9 @@ def _measure_calibration_probes(
     chain: LatencyChainConfig,
     deadline: float,
 ) -> tuple[int, int, dict[int, _CalibrationProbe]]:
-    # Use the same short and long chain lengths for every unroll factor so their
-    # timing estimates cover the same interval. Both lengths must be divisible
-    # by every factor. The configured minimum applies to the final workload.
+    # Use one aligned chain-length interval for every unroll factor so the
+    # slopes are comparable. Each probe length must be divisible by every
+    # factor. The configured minimum applies to the final workload.
     alignment = lcm(*chain.unroll_factors)
     max_chain_length = _round_down_to_multiple(chain.max_length, multiple=alignment)
     short_chain_length = min(
@@ -320,8 +320,6 @@ def _measure_calibration_probes(
             timer_info.to_ns(short_ticks),
         )
 
-    # Choose one common long chain length from all short probes so every
-    # unroll candidate is scored over the same chain interval.
     long_chain_length = _select_long_chain_length_for_probes(
         [times_ns for _, _, times_ns in short_probes.values()],
         chain=chain,
@@ -346,13 +344,8 @@ def _measure_calibration_probes(
         )
         long_times_ns = timer_info.to_ns(long_ticks)
 
-        # For each input tuple at this unroll factor, subtract its short-chain
-        # time from its long-chain time. In time = fixed_cost + length * step,
-        # the fixed cost cancels. The variable cost is length * step, where
-        # length is the number of calls and step is the time added per call.
-        # Trimming 10% from each tail reduces the influence of timing outliers.
-        # With this default, a calibration batch of fewer than 10 tuples
-        # keeps every observation.
+        # Estimate the slope from paired timings so fixed cost cancels. Trim
+        # the slopes to reduce the influence of timing outliers.
         mean_chain_step_ns = compute_trimmed_mean(
             (long_times_ns - short_times_ns) / length_delta
         )
@@ -469,8 +462,9 @@ def _select_unroll_factor(
         if scores[factor] <= unroll_tie_ratio * best_score
     ]
 
-    # Within a tie, maximize unrolling up to 4 to hide loop-control overhead on
-    # fast branches without bloating the instruction cache.
+    # Maximize unrolling up to the cap in a tie to reduce loop-control
+    # overhead; if every tied factor exceeds the cap, use the smallest to
+    # limit instruction-cache pressure.
     bounded = [factor for factor in tied if factor <= 4]
     if bounded:
         return max(bounded)
@@ -485,9 +479,8 @@ def _estimate_timing_quantiles(
     short_chain_length: int,
     long_chain_length: int,
 ) -> tuple[float, float, float, float, NDArray[np.float64], NDArray[np.float64]]:
-    # The two probes fit a line per tuple. The optional 2x_chain contrast
-    # checks latency sensitivity to chain length. Batch duration remains
-    # a separate prediction from the fitted model.
+    # Fit an affine timing model per tuple to estimate its per-call cost and
+    # fixed overhead.
     slopes = (probe.long_times_ns - probe.short_times_ns) / (
         long_chain_length - short_chain_length
     )
@@ -577,7 +570,8 @@ def _select_chain_length(
 def _select_batch_size(tuple_runtime_ns: float, *, config: LatencyConfig) -> int:
     batch = config.batch
     min_size = batch.min_size
-    # Keep each launch within the first stopping stage when min_size allows.
+    # Cap a single launch at the first stopping stage's observation count when
+    # min_size allows, limiting wasted work if collection stops early.
     max_size = min(batch.max_size, max(min_size, config.collection.min_observations))
     if min_size == max_size:
         return min_size

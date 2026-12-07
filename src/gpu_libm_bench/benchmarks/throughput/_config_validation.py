@@ -99,6 +99,8 @@ def validate_throughput_config(config: ThroughputConfig) -> None:
     validate_collection_config(config.collection)
     validate_stationarity_config(config.stationarity_check)
     validate_warmup_config(config.warmup)
+    # Construct the policy here to validate throttle settings before creating
+    # a runner.
     ThrottlePolicy.from_config(config.throttle)
 
 
