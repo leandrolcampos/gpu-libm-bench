@@ -14,7 +14,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// Synchronous GPU execution stream interface.
+// GPU execution stream interface.
 //
 //===----------------------------------------------------------------------===//
 
@@ -58,12 +58,13 @@ public:
   bool isReleased() const noexcept { return !StreamHandle; }
   Error release();
 
+  // For copies and kernel launches, keep the host and device resources used by
+  // each operation valid until it completes.
   Error copyToDevice(DeviceBuffer &Destination, const void *Source,
                      std::size_t NumBytes);
   Error copyFromDevice(void *Destination, const DeviceBuffer &Source,
                        std::size_t NumBytes);
 
-  // Kernel resources and scalar storage must stay valid until the call returns.
   Error launch(const DeviceKernel &Kernel,
                const std::vector<KernelArgument> &KernelArguments,
                const LaunchConfig &Config);

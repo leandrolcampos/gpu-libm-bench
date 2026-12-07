@@ -222,7 +222,8 @@ def _screen_candidates(
     selected = set(
         sorted(rates, key=rates.__getitem__, reverse=True)[: search.num_finalists]
     )
-    # Start the final comparison in canonical order.
+    # Preserve canonical candidate order as the basis for rotating finalists
+    # across confirmation rounds.
     return tuple(candidate for candidate in candidates if candidate in selected)
 
 

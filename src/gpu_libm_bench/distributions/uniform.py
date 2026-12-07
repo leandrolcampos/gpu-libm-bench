@@ -115,7 +115,8 @@ class Uniform[T: FloatScalar](Distribution[T]):
         rng: np.random.Generator,
         sample_size: SampleSize = None,
     ) -> T | NDArray[T]:
-        # NumPy ignores dtype for size=None; an empty shape preserves it.
+        # Generate scalar samples through a zero-dimensional array to preserve
+        # the NumPy dtype.
         shape = () if sample_size is None else sample_size
         samples = random(rng, shape, self.dtype)
 

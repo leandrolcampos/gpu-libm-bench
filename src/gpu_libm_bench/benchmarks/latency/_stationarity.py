@@ -174,6 +174,8 @@ class LatencyStationarityChecker:
 
         retryable_timeout = False
         try:
+            # After a measurement timeout, the next call retries the whole
+            # round with the pending batch before drawing another one.
             if self._pending_batch is None:
                 self._pending_batch = next_checked_batch(
                     self._batches,
@@ -182,7 +184,6 @@ class LatencyStationarityChecker:
                     metric_name="latency",
                 )
 
-            # A timeout retries the whole round, including variants already measured.
             round_means = {}
             for variant in rotate_latin_square(self._variants, self._num_rounds):
                 try:
@@ -256,8 +257,7 @@ class LatencyStationarityChecker:
         reference_observations = self._round_means[self._reference.name]
 
         # Within each round, compare each variant's mean latency with the
-        # reference mean for the same input batch. The t bounds assume
-        # independent rounds and an adequate t approximation for the mean log-ratio.
+        # reference mean for the same input batch.
         contrasts = tuple(
             LatencyContrastResult(
                 name=variant.name,

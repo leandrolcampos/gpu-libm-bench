@@ -160,7 +160,8 @@ def plan_throughput_geometries(
         max_memory_ratio=max_memory_ratio,
     )
 
-    # The probe uses the first candidate in canonical order to break a full tie.
+    # Canonical candidate order makes probe and screening ties deterministic
+    # and sets the initial order for finalist comparisons.
     ordered_unrolls = sorted(unroll_factors)
     ordered_blocks = sorted(block_sizes, reverse=True)
     ordered_waves = sorted(waves_per_grid)
@@ -421,8 +422,8 @@ def _build_launch_plan(
     memory_limit_bytes: int,
 ) -> ThroughputLaunchPlan | None:
     num_threads = grid_size * block_size
-    # Reserve 2x memory for the 2x_groups and 2x_grid contrasts so batch_size
-    # stays invariant whether stationarity checks are enabled or disabled.
+    # Reserve memory for the larger stationarity workloads so enabling the
+    # checks leaves the reference batch size unchanged.
     available_input_bytes = (
         memory_limit_bytes - 2 * num_threads * checksum_bytes_per_thread
     )
@@ -462,7 +463,6 @@ def _select_probe_candidate(
     preferred_unroll_factor = 4
     preferred_block_size = 256
 
-    # A complete tie keeps the first candidate in canonical order.
     return min(
         candidates,
         key=lambda candidate: (

@@ -149,7 +149,8 @@ readDimensions(py::handle Value, const char *Name,
     throw WrongLength();
   }
 
-  // Probe just one extra item before converting any of the dimensions.
+  // Check arity before converting any dimension. One extra read detects
+  // oversized iterables without exhausting them.
   auto Extra = py::reinterpret_steal<py::object>(PyIter_Next(Iterator.ptr()));
   if (Extra)
     throw WrongLength();
@@ -266,6 +267,8 @@ static py::dict launchAndProfile(DeviceStream &Stream,
                                  const py::function &ImageResolver) {
   LaunchArguments Arguments(KernelArguments, GridDim, BlockDim,
                             DynamicSharedMemoryBytes);
+  // The native backend may be built without exception support. Capture
+  // callback exceptions here and rethrow them after the native call returns.
   std::exception_ptr CallbackException;
   auto ProfileResult = Stream.launchAndProfile(
       Kernel, Arguments.KernelArguments, Arguments.Config, Metrics,
@@ -274,7 +277,6 @@ static py::dict launchAndProfile(DeviceStream &Stream,
         try {
           return ImageResolver().cast<std::filesystem::path>();
         } catch (...) {
-          // The backend is compiled without exception handling.
           CallbackException = std::current_exception();
           return Error{ErrorKind::Runtime, "profiling image resolver failed"};
         }

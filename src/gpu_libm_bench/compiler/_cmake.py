@@ -51,7 +51,8 @@ class CMakeBuild:
         )
         needs_clean = changed or (state is not None and state["needs_clean"])
 
-        # Persist invalidation before invoking tools, including failed configurations.
+        # Record the pending clean build before configuring so a failed
+        # configuration preserves the invalidation.
         self._write_state({"identity": self._identity(), "needs_clean": needs_clean})
 
         run_tool(

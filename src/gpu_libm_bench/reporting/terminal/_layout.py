@@ -37,7 +37,8 @@ class Indented:
     def __rich_console__(
         self, console: Console, options: ConsoleOptions
     ) -> RenderResult:
-        # Stream complete lines; Rich Padding crops them to the terminal width.
+        # Prefix rendered lines directly so indentation does not crop
+        # renderables wider than the terminal.
         for _ in range(self.top):
             yield Segment.line()
 

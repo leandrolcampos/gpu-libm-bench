@@ -30,8 +30,8 @@ using namespace gpu_libm_bench;
 
 namespace {
 
-// One thread per probe may access this state. Probes in the same module must
-// run serially because they share it.
+// Probes in this module share this state and must run serially; only thread 0
+// accesses it.
 uint64_t *Trace;
 uint32_t NumCalls;
 

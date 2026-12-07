@@ -65,7 +65,8 @@ def validate_latency_config(config: LatencyConfig) -> None:
     validate_stationarity_config(config.stationarity_check)
     validate_warmup_config(config.warmup)
 
-    # Reuse ThrottlePolicy's validation for the configuration values.
+    # Construct the policy here to validate throttle settings before creating
+    # a runner.
     ThrottlePolicy.from_config(config.throttle)
 
 

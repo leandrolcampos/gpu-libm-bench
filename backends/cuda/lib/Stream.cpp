@@ -158,7 +158,8 @@ struct DeviceStream::PreparedKernelLaunch {
     ArgumentAddresses.reserve(NumArguments);
   }
 
-  // Argument addresses into DevicePointers remain valid when its storage moves.
+  // Moving DevicePointers transfers its allocation, preserving addresses in
+  // ArgumentAddresses.
   PreparedKernelLaunch(PreparedKernelLaunch &&Other) noexcept = default;
   PreparedKernelLaunch(const PreparedKernelLaunch &) = delete;
 };
@@ -247,7 +248,8 @@ Expected<DeviceStream::PreparedKernelLaunch> DeviceStream::prepareKernelLaunch(
         return Error{ErrorKind::InvalidArgument,
                      "kernel scalar storage is null"};
 
-      // The driver takes a mutable pointer to caller-owned scalar storage.
+      // The launch API takes void* for scalar argument storage, which is
+      // read-only.
       Launch.ArgumentAddresses.push_back(const_cast<void *>(ScalarAddress));
     }
   }

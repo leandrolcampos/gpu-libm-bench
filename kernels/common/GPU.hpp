@@ -68,7 +68,7 @@ inline uint64_t globalThreadId() {
 // Hardware identifier of the current multiprocessor
 //===----------------------------------------------------------------------===//
 
-// Returned IDs is not guaranteed to be contiguous.
+// Multiprocessor IDs may be noncontiguous.
 inline uint32_t multiprocessorId() {
 #if defined(__AMDGCN__)
 

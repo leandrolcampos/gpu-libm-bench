@@ -25,7 +25,8 @@ foreach(function_name IN LISTS GPU_LIBM_BENCH_FUNCTIONS)
     "${source_${function_name}}")
 endforeach()
 
-# Internal controls are available in every math library image.
+# Include the identity controls in every image so dependency-cost calibration
+# can use them regardless of the selected library.
 target_sources(libm-image PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/Idf16.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Idf.cpp"
