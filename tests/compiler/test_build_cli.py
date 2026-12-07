@@ -72,7 +72,7 @@ def compiler(llvm: LLVMToolchain, tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         Mock(
             return_value=DeviceInfo(
                 backend="cuda",
-                id=3,
+                device_id=3,
                 name="GPU",
                 architecture="sm_90",
                 multiprocessor_count=16,

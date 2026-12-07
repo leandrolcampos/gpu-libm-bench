@@ -49,13 +49,14 @@ struct KernelProfiler::ClockFrequencyResources {
     ClockCounters Stop;
   };
 
-  explicit ClockFrequencyResources(CUcontext Context) : Context(Context) {}
+  explicit ClockFrequencyResources(CUcontext ContextHandle)
+      : ContextHandle(ContextHandle) {}
 
   ~ClockFrequencyResources() noexcept {
     if (!HostReadings)
       return;
 
-    auto Guard = CurrentContextGuard::create(Context);
+    auto Guard = CurrentContextGuard::create(ContextHandle);
     if (!Guard) {
       reportCleanupError(Guard.error());
       return;
@@ -68,8 +69,8 @@ struct KernelProfiler::ClockFrequencyResources {
   ClockFrequencyResources(const ClockFrequencyResources &) = delete;
   ClockFrequencyResources &operator=(const ClockFrequencyResources &) = delete;
 
-  CUcontext Context;
-  CUfunction RecordClockCounters = nullptr;
+  CUcontext ContextHandle;
+  CUfunction RecordClockCountersKernelHandle = nullptr;
   int MultiprocessorCount = 0;
   ClockCounterReadings *HostReadings = nullptr;
   CUdeviceptr DeviceStartCounters = 0;
@@ -77,52 +78,55 @@ struct KernelProfiler::ClockFrequencyResources {
 };
 
 struct KernelProfiler::DurationResources {
-  explicit DurationResources(CUcontext Context) : Context(Context) {}
+  explicit DurationResources(CUcontext ContextHandle)
+      : ContextHandle(ContextHandle) {}
 
   ~DurationResources() noexcept {
-    if (!StartEvent && !StopEvent)
+    if (!StartEventHandle && !StopEventHandle)
       return;
 
-    auto Guard = CurrentContextGuard::create(Context);
+    auto Guard = CurrentContextGuard::create(ContextHandle);
     if (!Guard) {
       reportCleanupError(Guard.error());
       return;
     }
 
-    if (StopEvent)
+    if (StopEventHandle)
       reportCleanupError(
-          check(cuEventDestroy(StopEvent), "cuEventDestroy(stop)"));
-    if (StartEvent)
+          check(cuEventDestroy(StopEventHandle), "cuEventDestroy(stop)"));
+    if (StartEventHandle)
       reportCleanupError(
-          check(cuEventDestroy(StartEvent), "cuEventDestroy(start)"));
+          check(cuEventDestroy(StartEventHandle), "cuEventDestroy(start)"));
   }
 
   DurationResources(const DurationResources &) = delete;
   DurationResources &operator=(const DurationResources &) = delete;
 
-  CUcontext Context;
-  CUevent StartEvent = nullptr;
-  CUevent StopEvent = nullptr;
+  CUcontext ContextHandle;
+  CUevent StartEventHandle = nullptr;
+  CUevent StopEventHandle = nullptr;
 };
 
 //===----------------------------------------------------------------------===//
 // Profiler lifecycle
 //===----------------------------------------------------------------------===//
 
-KernelProfiler::KernelProfiler(CUcontext Context, CUstream Stream,
+KernelProfiler::KernelProfiler(CUcontext ContextHandle, CUstream StreamHandle,
                                const DeviceModule &SupportModule)
-    : Context(Context), Stream(Stream), SupportModule(SupportModule.Storage) {}
+    : ContextHandle(ContextHandle), StreamHandle(StreamHandle),
+      SupportModule(SupportModule.Storage) {}
 
 Expected<std::unique_ptr<KernelProfiler>>
-KernelProfiler::create(CUcontext Context, CUstream Stream,
+KernelProfiler::create(CUcontext ContextHandle, CUstream StreamHandle,
                        const DeviceModule &SupportModule) {
   auto Profiler = std::unique_ptr<KernelProfiler>(
-      new KernelProfiler(Context, Stream, SupportModule));
+      new KernelProfiler(ContextHandle, StreamHandle, SupportModule));
 
   auto Kernel = SupportModule.getKernel("blockStream");
   if (!Kernel)
     return std::move(Kernel).error();
-  Profiler->BlockStream = static_cast<CUfunction>(Kernel->Function);
+  Profiler->BlockStreamKernelHandle =
+      static_cast<CUfunction>(Kernel->KernelHandle);
 
   void *Storage = nullptr;
   if (auto Err = check(cuMemHostAlloc(&Storage, sizeof(StreamControl),
@@ -140,7 +144,7 @@ KernelProfiler::create(CUcontext Context, CUstream Stream,
 }
 
 KernelProfiler::~KernelProfiler() noexcept {
-  auto Guard = CurrentContextGuard::create(Context);
+  auto Guard = CurrentContextGuard::create(ContextHandle);
   if (!Guard) {
     reportCleanupError(Guard.error());
     return;
@@ -187,7 +191,8 @@ KernelProfiler::profile(const std::function<Error()> &EnqueueKernel,
       return Err;
   }
 
-  if (auto Err = check(cuStreamSynchronize(Stream), "cuStreamSynchronize"))
+  if (auto Err =
+          check(cuStreamSynchronize(StreamHandle), "cuStreamSynchronize"))
     return Err;
 
   *HostStreamControl = {};
@@ -210,8 +215,9 @@ KernelProfiler::profile(const std::function<Error()> &EnqueueKernel,
       return Err;
   }
   if (Metrics.Duration) {
-    if (auto Err = check(cuEventRecord(CachedDuration->StartEvent, Stream),
-                         "cuEventRecord(start)"))
+    if (auto Err =
+            check(cuEventRecord(CachedDuration->StartEventHandle, StreamHandle),
+                  "cuEventRecord(start)"))
       return Err;
   }
 
@@ -219,8 +225,9 @@ KernelProfiler::profile(const std::function<Error()> &EnqueueKernel,
     return Err;
 
   if (Metrics.Duration) {
-    if (auto Err = check(cuEventRecord(CachedDuration->StopEvent, Stream),
-                         "cuEventRecord(stop)"))
+    if (auto Err =
+            check(cuEventRecord(CachedDuration->StopEventHandle, StreamHandle),
+                  "cuEventRecord(stop)"))
       return Err;
   }
   if (Metrics.ClockFrequency) {
@@ -256,10 +263,10 @@ KernelProfiler::readProfile(MetricSelection Metrics) const {
   }
   if (Metrics.Duration) {
     float Milliseconds = 0;
-    if (auto Err =
-            check(cuEventElapsedTime(&Milliseconds, CachedDuration->StartEvent,
-                                     CachedDuration->StopEvent),
-                  "cuEventElapsedTime"))
+    if (auto Err = check(cuEventElapsedTime(&Milliseconds,
+                                            CachedDuration->StartEventHandle,
+                                            CachedDuration->StopEventHandle),
+                         "cuEventElapsedTime"))
       return Err;
     Profile.DurationMs = static_cast<double>(Milliseconds);
   }
@@ -275,19 +282,21 @@ Error KernelProfiler::prepareClockFrequency() {
   if (CachedClockFrequency)
     return Error::success();
 
-  auto Resources = std::make_unique<ClockFrequencyResources>(Context);
+  auto Resources = std::make_unique<ClockFrequencyResources>(ContextHandle);
   auto Kernel = SupportModule.getKernel("recordClockCounters");
   if (!Kernel)
     return std::move(Kernel).error();
-  Resources->RecordClockCounters = static_cast<CUfunction>(Kernel->Function);
+  Resources->RecordClockCountersKernelHandle =
+      static_cast<CUfunction>(Kernel->KernelHandle);
 
-  CUdevice Device;
-  if (auto Err = check(cuCtxGetDevice(&Device), "cuCtxGetDevice"))
+  CUdevice DeviceHandle;
+  if (auto Err = check(cuCtxGetDevice(&DeviceHandle), "cuCtxGetDevice"))
     return Err;
-  if (auto Err = check(cuDeviceGetAttribute(
-                           &Resources->MultiprocessorCount,
-                           CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, Device),
-                       "cuDeviceGetAttribute(MULTIPROCESSOR_COUNT)"))
+  if (auto Err =
+          check(cuDeviceGetAttribute(&Resources->MultiprocessorCount,
+                                     CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT,
+                                     DeviceHandle),
+                "cuDeviceGetAttribute(MULTIPROCESSOR_COUNT)"))
     return Err;
 
   using ClockCounterReadings = ClockFrequencyResources::ClockCounterReadings;
@@ -316,12 +325,14 @@ Error KernelProfiler::prepareDuration() {
   if (CachedDuration)
     return Error::success();
 
-  auto Resources = std::make_unique<DurationResources>(Context);
-  if (auto Err = check(cuEventCreate(&Resources->StartEvent, CU_EVENT_DEFAULT),
-                       "cuEventCreate(start)"))
+  auto Resources = std::make_unique<DurationResources>(ContextHandle);
+  if (auto Err =
+          check(cuEventCreate(&Resources->StartEventHandle, CU_EVENT_DEFAULT),
+                "cuEventCreate(start)"))
     return Err;
-  if (auto Err = check(cuEventCreate(&Resources->StopEvent, CU_EVENT_DEFAULT),
-                       "cuEventCreate(stop)"))
+  if (auto Err =
+          check(cuEventCreate(&Resources->StopEventHandle, CU_EVENT_DEFAULT),
+                "cuEventCreate(stop)"))
     return Err;
 
   CachedDuration = std::move(Resources);
@@ -341,8 +352,8 @@ Error KernelProfiler::block() {
   void *Arguments[] = {&Released, &TimedOut, &TimeoutTicks};
 
   NeedsUnblock = true;
-  return check(cuLaunchKernel(BlockStream, 1, 1, 1, 1, 1, 1, 0, Stream,
-                              Arguments, nullptr),
+  return check(cuLaunchKernel(BlockStreamKernelHandle, 1, 1, 1, 1, 1, 1, 0,
+                              StreamHandle, Arguments, nullptr),
                "cuLaunchKernel(blockStream)");
 }
 
@@ -352,11 +363,12 @@ Error KernelProfiler::recordClockCounters(CUdeviceptr Destination) {
   CUdeviceptr Recorded = Destination + offsetof(ClockCounters, Recorded);
   void *Arguments[] = {&SteadyCounter, &CycleCounter, &Recorded};
 
-  return check(cuLaunchKernel(CachedClockFrequency->RecordClockCounters,
-                              static_cast<unsigned int>(
-                                  CachedClockFrequency->MultiprocessorCount),
-                              1, 1, 1, 1, 1, 0, Stream, Arguments, nullptr),
-               "cuLaunchKernel(recordClockCounters)");
+  return check(
+      cuLaunchKernel(
+          CachedClockFrequency->RecordClockCountersKernelHandle,
+          static_cast<unsigned int>(CachedClockFrequency->MultiprocessorCount),
+          1, 1, 1, 1, 1, 0, StreamHandle, Arguments, nullptr),
+      "cuLaunchKernel(recordClockCounters)");
 }
 
 Error KernelProfiler::unblock() {
@@ -365,7 +377,8 @@ Error KernelProfiler::unblock() {
 
   volatile std::uint32_t &Released = HostStreamControl->Released;
   Released = 1;
-  auto Failure = check(cuStreamSynchronize(Stream), "cuStreamSynchronize");
+  auto Failure =
+      check(cuStreamSynchronize(StreamHandle), "cuStreamSynchronize");
   NeedsUnblock = false;
   return Failure;
 }

@@ -87,7 +87,7 @@ def experiment_result(config: ExperimentConfig) -> ExperimentResult:
     assert isinstance(config.metric, LatencyConfig)
     device_info = DeviceInfo(
         backend="cuda",
-        id=0,
+        device_id=0,
         name="test GPU",
         architecture="sm_120",
         multiprocessor_count=16,
@@ -337,7 +337,7 @@ def test_experiment_result_rejects_inconsistent_metadata_and_measurements(
         if mismatch == "measurement_device":
             measurement = replace(
                 measurement,
-                device_info=replace(experiment_result.device_info, id=1),
+                device_info=replace(experiment_result.device_info, device_id=1),
             )
         else:
             measurement = replace(measurement, domain="unknown")

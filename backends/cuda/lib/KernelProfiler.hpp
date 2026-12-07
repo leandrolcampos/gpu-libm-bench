@@ -36,7 +36,8 @@ namespace gpu_libm_bench::cuda::detail {
 class KernelProfiler {
 public:
   static Expected<std::unique_ptr<KernelProfiler>>
-  create(CUcontext Context, CUstream Stream, const DeviceModule &SupportModule);
+  create(CUcontext ContextHandle, CUstream StreamHandle,
+         const DeviceModule &SupportModule);
 
   ~KernelProfiler() noexcept;
   KernelProfiler(const KernelProfiler &) = delete;
@@ -59,7 +60,7 @@ private:
   struct ClockFrequencyResources;
   struct DurationResources;
 
-  KernelProfiler(CUcontext Context, CUstream Stream,
+  KernelProfiler(CUcontext ContextHandle, CUstream StreamHandle,
                  const DeviceModule &SupportModule);
 
   Expected<KernelProfile> readProfile(MetricSelection Metrics) const;
@@ -70,11 +71,11 @@ private:
   Error recordClockCounters(CUdeviceptr Destination);
   Error unblock();
 
-  CUcontext Context;
-  CUstream Stream;
+  CUcontext ContextHandle;
+  CUstream StreamHandle;
   DeviceModule SupportModule;
 
-  CUfunction BlockStream = nullptr;
+  CUfunction BlockStreamKernelHandle = nullptr;
   StreamControl *HostStreamControl = nullptr;
   CUdeviceptr DeviceStreamControl = 0;
 

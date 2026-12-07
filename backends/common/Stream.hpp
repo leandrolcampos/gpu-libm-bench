@@ -55,7 +55,7 @@ public:
   DeviceStream &operator=(DeviceStream &&) = delete;
 
   Device getDevice() const noexcept { return SelectedDevice; }
-  bool isReleased() const noexcept { return !Stream; }
+  bool isReleased() const noexcept { return !StreamHandle; }
   Error release();
 
   Error copyToDevice(DeviceBuffer &Destination, const void *Source,
@@ -82,7 +82,7 @@ private:
 
   DeviceStream(Device SelectedDevice,
                std::shared_ptr<detail::DeviceStateTy> DeviceState,
-               void *Stream);
+               void *StreamHandle);
 
   Expected<PreparedKernelLaunch>
   prepareKernelLaunch(const DeviceKernel &Kernel,
@@ -97,7 +97,7 @@ private:
 
   Device SelectedDevice;
   std::shared_ptr<detail::DeviceStateTy> DeviceState;
-  void *Stream;
+  void *StreamHandle;
   std::unique_ptr<detail::KernelProfiler> Profiler;
 };
 

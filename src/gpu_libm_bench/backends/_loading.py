@@ -52,7 +52,7 @@ def get_backend_module(backend: Backend | str) -> "NativeBackendModule":
         return cast("NativeBackendModule", module)
 
     try:
-        directory = paths.backend_build_directory(backend) / "python"
+        extension_directory = paths.backend_build_directory(backend) / "python"
     except FileNotFoundError as error:
         raise BackendModuleNotFoundError(
             f"native backend {module_name!r} is not installed and no editable "
@@ -60,15 +60,15 @@ def get_backend_module(backend: Backend | str) -> "NativeBackendModule":
         ) from error
 
     for suffix in EXTENSION_SUFFIXES:
-        path = directory / f"_{backend}{suffix}"
-        if path.is_file():
+        extension_path = extension_directory / f"_{backend}{suffix}"
+        if extension_path.is_file():
             return cast(
                 "NativeBackendModule",
-                _load_backend_module(path, module_name=module_name),
+                _load_backend_module(extension_path, module_name=module_name),
             )
 
     raise BackendModuleNotFoundError(
-        f"native backend {module_name!r} was not found in {directory}. "
+        f"native backend {module_name!r} was not found in {extension_directory}. "
         f"Build it with 'python -m gpu_libm_bench.compiler backend backend={backend}'."
     )
 
@@ -113,18 +113,21 @@ def resolve_profiling_image(*, backend: Backend | str, architecture: str) -> Pat
     )
 
 
-def _load_backend_module(path: Path, *, module_name: str) -> ModuleType:
-    path = path.resolve(strict=True)
+def _load_backend_module(extension_path: Path, *, module_name: str) -> ModuleType:
+    extension_path = extension_path.resolve(strict=True)
 
-    existing = sys.modules.get(module_name)
-    if existing is not None:
-        if existing.__file__ is not None and Path(existing.__file__).resolve() == path:
-            return existing
+    loaded_module = sys.modules.get(module_name)
+    if loaded_module is not None:
+        if (
+            loaded_module.__file__ is not None
+            and Path(loaded_module.__file__).resolve() == extension_path
+        ):
+            return loaded_module
         raise ValueError(f"backend {module_name!r} is already loaded from another path")
 
-    spec = spec_from_file_location(module_name, path)
+    spec = spec_from_file_location(module_name, extension_path)
     if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load backend {module_name!r} from {path}")
+        raise ImportError(f"cannot load backend {module_name!r} from {extension_path}")
 
     module = module_from_spec(spec)
     spec.loader.exec_module(module)

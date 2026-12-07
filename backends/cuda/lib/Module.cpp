@@ -31,8 +31,8 @@ namespace detail {
 
 class ModuleState {
 public:
-  ModuleState(std::shared_ptr<DeviceStateTy> DeviceState, CUmodule Module)
-      : DeviceState(std::move(DeviceState)), Module(Module) {}
+  ModuleState(std::shared_ptr<DeviceStateTy> DeviceState, CUmodule ModuleHandle)
+      : DeviceState(std::move(DeviceState)), ModuleHandle(ModuleHandle) {}
 
   ~ModuleState() noexcept {
     auto Guard = CurrentContextGuard::create(DeviceState->getContext());
@@ -41,14 +41,14 @@ public:
       return;
     }
 
-    reportCleanupError(check(cuModuleUnload(Module), "cuModuleUnload"));
+    reportCleanupError(check(cuModuleUnload(ModuleHandle), "cuModuleUnload"));
   }
 
   ModuleState(const ModuleState &) = delete;
   ModuleState &operator=(const ModuleState &) = delete;
 
   std::shared_ptr<DeviceStateTy> DeviceState;
-  CUmodule Module;
+  CUmodule ModuleHandle;
 };
 
 } // namespace detail
@@ -58,8 +58,8 @@ public:
 //===----------------------------------------------------------------------===//
 
 DeviceKernel::DeviceKernel(std::shared_ptr<detail::ModuleState> Module,
-                           void *Function)
-    : Module(std::move(Module)), Function(Function) {}
+                           void *KernelHandle)
+    : Module(std::move(Module)), KernelHandle(KernelHandle) {}
 
 Expected<std::uint64_t>
 DeviceKernel::getAttribute(KernelAttribute Attribute) const {
@@ -71,12 +71,13 @@ DeviceKernel::getAttribute(KernelAttribute Attribute) const {
   if (!Guard)
     return std::move(Guard).error();
 
-  auto Query = [Kernel = static_cast<CUfunction>(Function)](
+  auto Query = [KernelHandle = static_cast<CUfunction>(KernelHandle)](
                    CUfunction_attribute NativeAttribute, const char *Operation,
                    int Minimum) -> Expected<std::uint64_t> {
     int Value = 0;
-    if (auto Err = check(cuFuncGetAttribute(&Value, NativeAttribute, Kernel),
-                         Operation))
+    if (auto Err =
+            check(cuFuncGetAttribute(&Value, NativeAttribute, KernelHandle),
+                  Operation))
       return Err;
     if (Value < Minimum)
       return Error{ErrorKind::Runtime, std::string(Operation) + " returned " +
@@ -118,7 +119,7 @@ Expected<int> DeviceKernel::getMaxActiveBlocksPerMultiprocessor(
 
   int Blocks = 0;
   if (auto Err = check(cuOccupancyMaxActiveBlocksPerMultiprocessor(
-                           &Blocks, static_cast<CUfunction>(Function),
+                           &Blocks, static_cast<CUfunction>(KernelHandle),
                            ThreadsPerBlock, DynamicSharedMemoryBytes),
                        "cuOccupancyMaxActiveBlocksPerMultiprocessor"))
     return Err;
@@ -144,13 +145,14 @@ DeviceModule::load(std::shared_ptr<detail::DeviceStateTy> DeviceState,
   if (!Guard)
     return std::move(Guard).error();
 
-  CUmodule Module = nullptr;
+  CUmodule ModuleHandle = nullptr;
   std::string Operation = "cuModuleLoad(" + Path + ")";
-  if (auto Err = check(cuModuleLoad(&Module, Path.c_str()), Operation.c_str()))
+  if (auto Err =
+          check(cuModuleLoad(&ModuleHandle, Path.c_str()), Operation.c_str()))
     return Err;
 
-  return DeviceModule(
-      std::make_shared<detail::ModuleState>(std::move(DeviceState), Module));
+  return DeviceModule(std::make_shared<detail::ModuleState>(
+      std::move(DeviceState), ModuleHandle));
 }
 
 Expected<DeviceKernel>
@@ -166,18 +168,18 @@ DeviceModule::getKernel(const std::string &Symbol) const {
   if (!Guard)
     return std::move(Guard).error();
 
-  CUfunction Function = nullptr;
+  CUfunction KernelHandle = nullptr;
   std::string Operation = "cuModuleGetFunction(" + Symbol + ")";
-  if (auto Err =
-          check(cuModuleGetFunction(&Function, Storage->Module, Symbol.c_str()),
-                Operation.c_str()))
+  if (auto Err = check(cuModuleGetFunction(&KernelHandle, Storage->ModuleHandle,
+                                           Symbol.c_str()),
+                       Operation.c_str()))
     return Err;
 
   Operation = "cuFuncLoad(" + Symbol + ")";
-  if (auto Err = check(cuFuncLoad(Function), Operation.c_str()))
+  if (auto Err = check(cuFuncLoad(KernelHandle), Operation.c_str()))
     return Err;
 
-  return DeviceKernel(Storage, Function);
+  return DeviceKernel(Storage, KernelHandle);
 }
 
 } // namespace gpu_libm_bench::cuda
