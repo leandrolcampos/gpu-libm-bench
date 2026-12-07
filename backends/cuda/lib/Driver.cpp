@@ -71,18 +71,19 @@ detail::CurrentContextGuard::create(CUcontext Context) {
 }
 
 detail::DeviceStateTy::~DeviceStateTy() noexcept {
-  reportCleanupError(
-      check(cuDevicePrimaryCtxRelease(Device), "cuDevicePrimaryCtxRelease"));
+  reportCleanupError(check(cuDevicePrimaryCtxRelease(DeviceHandle),
+                           "cuDevicePrimaryCtxRelease"));
 }
 
 Expected<std::shared_ptr<detail::DeviceStateTy>>
-detail::DeviceStateTy::create(CUdevice Device) {
+detail::DeviceStateTy::create(CUdevice DeviceHandle) {
   CUcontext Context = nullptr;
-  if (auto Err = check(cuDevicePrimaryCtxRetain(&Context, Device),
+  if (auto Err = check(cuDevicePrimaryCtxRetain(&Context, DeviceHandle),
                        "cuDevicePrimaryCtxRetain"))
     return Err;
 
-  return std::shared_ptr<DeviceStateTy>(new DeviceStateTy(Device, Context));
+  return std::shared_ptr<DeviceStateTy>(
+      new DeviceStateTy(DeviceHandle, Context));
 }
 
 } // namespace gpu_libm_bench::cuda

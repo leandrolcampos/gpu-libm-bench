@@ -59,7 +59,7 @@ class DeviceStream;
 
 class Device {
 public:
-  int getID() const noexcept { return ID; }
+  int getID() const noexcept { return DeviceID; }
   Expected<std::string> getName() const;
   Expected<std::string> getArchitecture() const;
   Expected<std::uint64_t> getAttribute(DeviceAttribute Attribute) const;
@@ -73,10 +73,10 @@ public:
 private:
   friend Expected<Device> getDevice(int DeviceID);
 
-  explicit Device(int ID) noexcept : ID(ID) {}
+  explicit Device(int DeviceID) noexcept : DeviceID(DeviceID) {}
 
-  int ID;
-  int Handle = 0;
+  int DeviceID;
+  int DeviceHandle = 0;
 };
 
 Expected<int> getDeviceCount();

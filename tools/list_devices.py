@@ -52,7 +52,7 @@ def main() -> int:
                 device_info = get_device_info(get_device(device_id, backend=backend))
                 table.add_row(
                     device_info.backend,
-                    str(device_info.id),
+                    str(device_info.device_id),
                     device_info.name,
                     device_info.architecture,
                     f"{device_info.total_memory_bytes / 2**20:,.2f}",

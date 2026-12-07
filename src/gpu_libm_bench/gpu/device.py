@@ -59,7 +59,7 @@ def get_device_info(device: "Device") -> "DeviceInfo":
     get_attribute = device.get_attribute
     return DeviceInfo(
         backend=device.backend,
-        id=device.get_id(),
+        device_id=device.get_id(),
         name=device.get_name(),
         architecture=device.get_architecture(),
         multiprocessor_count=get_attribute(DeviceAttribute.MULTIPROCESSOR_COUNT),
@@ -118,7 +118,7 @@ class LaunchLimits:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DeviceInfo:
     backend: Backend
-    id: int
+    device_id: int
     name: str
     architecture: str
     multiprocessor_count: int

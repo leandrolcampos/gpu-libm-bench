@@ -66,7 +66,7 @@ def experiment() -> ExperimentResult:
     target = CompilationTarget("cuda", "nvptx64-nvidia-cuda", "sm_120")
     device_info = DeviceInfo(
         backend="cuda",
-        id=0,
+        device_id=0,
         name="test GPU",
         architecture="sm_120",
         multiprocessor_count=16,

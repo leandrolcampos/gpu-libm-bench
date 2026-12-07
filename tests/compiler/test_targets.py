@@ -44,7 +44,7 @@ def test_architecture_selection(
         llvm=llvm,
         device_info=DeviceInfo(
             backend="cuda",
-            id=1,
+            device_id=1,
             name="GPU",
             architecture=device_architecture,
             multiprocessor_count=16,
@@ -103,7 +103,7 @@ def test_target_architecture_must_match_selected_device(
     monkeypatch.setattr(targets, "run_tool", unexpected_tool_call)
     device_info = DeviceInfo(
         backend="cuda",
-        id=0,
+        device_id=0,
         name="GPU",
         architecture="sm_120",
         multiprocessor_count=16,

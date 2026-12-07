@@ -36,7 +36,7 @@ namespace gpu_libm_bench::cuda {
 //===----------------------------------------------------------------------===//
 
 static_assert(std::is_same_v<CUdevice, int>,
-              "Device::Handle must match the CUDA device handle type");
+              "Device::DeviceHandle must match the CUDA device handle type");
 
 Expected<int> getDeviceCount() {
   CUresult Result = cuInit(0);
@@ -66,8 +66,8 @@ Expected<Device> getDevice(int DeviceID) {
                      std::to_string(*NumDevices)};
 
   Device SelectedDevice(DeviceID);
-  if (auto Err =
-          check(cuDeviceGet(&SelectedDevice.Handle, DeviceID), "cuDeviceGet"))
+  if (auto Err = check(cuDeviceGet(&SelectedDevice.DeviceHandle, DeviceID),
+                       "cuDeviceGet"))
     return Err;
 
   return SelectedDevice;
@@ -78,10 +78,10 @@ Expected<Device> getDevice(int DeviceID) {
 //===----------------------------------------------------------------------===//
 
 static Expected<std::uint64_t>
-queryDeviceAttribute(CUdevice Device, CUdevice_attribute Attribute,
+queryDeviceAttribute(CUdevice DeviceHandle, CUdevice_attribute Attribute,
                      const char *AttributeName, int Minimum = 1) {
   int Value = 0;
-  const auto Result = cuDeviceGetAttribute(&Value, Attribute, Device);
+  const auto Result = cuDeviceGetAttribute(&Value, Attribute, DeviceHandle);
   if (Result == CUDA_SUCCESS && Value >= Minimum)
     return static_cast<std::uint64_t>(Value);
 
@@ -96,23 +96,23 @@ queryDeviceAttribute(CUdevice Device, CUdevice_attribute Attribute,
 
 Expected<std::string> Device::getName() const {
   char Name[256] = {};
-  if (auto Err =
-          check(cuDeviceGetName(Name, sizeof(Name), Handle), "cuDeviceGetName"))
+  if (auto Err = check(cuDeviceGetName(Name, sizeof(Name), DeviceHandle),
+                       "cuDeviceGetName"))
     return Err;
 
   return std::string(Name);
 }
 
 Expected<std::string> Device::getArchitecture() const {
-  auto Major =
-      queryDeviceAttribute(Handle, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR,
-                           "COMPUTE_CAPABILITY_MAJOR");
+  auto Major = queryDeviceAttribute(
+      DeviceHandle, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR,
+      "COMPUTE_CAPABILITY_MAJOR");
   if (!Major)
     return std::move(Major).error();
 
-  auto Minor =
-      queryDeviceAttribute(Handle, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
-                           "COMPUTE_CAPABILITY_MINOR", 0);
+  auto Minor = queryDeviceAttribute(
+      DeviceHandle, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR,
+      "COMPUTE_CAPABILITY_MINOR", 0);
   if (!Minor)
     return std::move(Minor).error();
 
@@ -122,53 +122,53 @@ Expected<std::string> Device::getArchitecture() const {
 Expected<std::uint64_t> Device::getAttribute(DeviceAttribute Attribute) const {
   switch (Attribute) {
   case DeviceAttribute::MultiprocessorCount:
-    return queryDeviceAttribute(Handle,
+    return queryDeviceAttribute(DeviceHandle,
                                 CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT,
                                 "MULTIPROCESSOR_COUNT");
   case DeviceAttribute::WarpSize:
-    return queryDeviceAttribute(Handle, CU_DEVICE_ATTRIBUTE_WARP_SIZE,
+    return queryDeviceAttribute(DeviceHandle, CU_DEVICE_ATTRIBUTE_WARP_SIZE,
                                 "WARP_SIZE");
   case DeviceAttribute::DefaultClockFrequencyHz: {
-    auto ClockKHz = queryDeviceAttribute(Handle, CU_DEVICE_ATTRIBUTE_CLOCK_RATE,
-                                         "CLOCK_RATE", 0);
+    auto ClockKHz = queryDeviceAttribute(
+        DeviceHandle, CU_DEVICE_ATTRIBUTE_CLOCK_RATE, "CLOCK_RATE", 0);
     if (!ClockKHz)
       return std::move(ClockKHz).error();
     return *ClockKHz * 1000;
   }
   case DeviceAttribute::TotalMemoryBytes: {
     std::size_t NumBytes = 0;
-    if (auto Err =
-            check(cuDeviceTotalMem(&NumBytes, Handle), "cuDeviceTotalMem"))
+    if (auto Err = check(cuDeviceTotalMem(&NumBytes, DeviceHandle),
+                         "cuDeviceTotalMem"))
       return Err;
     return NumBytes;
   }
   case DeviceAttribute::L2CacheSizeBytes:
-    return queryDeviceAttribute(Handle, CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE,
+    return queryDeviceAttribute(DeviceHandle, CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE,
                                 "L2_CACHE_SIZE", 0);
   case DeviceAttribute::MaxGridDimX:
-    return queryDeviceAttribute(Handle, CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X,
-                                "MAX_GRID_DIM_X");
+    return queryDeviceAttribute(
+        DeviceHandle, CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X, "MAX_GRID_DIM_X");
   case DeviceAttribute::MaxGridDimY:
-    return queryDeviceAttribute(Handle, CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_Y,
-                                "MAX_GRID_DIM_Y");
+    return queryDeviceAttribute(
+        DeviceHandle, CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_Y, "MAX_GRID_DIM_Y");
   case DeviceAttribute::MaxGridDimZ:
-    return queryDeviceAttribute(Handle, CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_Z,
-                                "MAX_GRID_DIM_Z");
+    return queryDeviceAttribute(
+        DeviceHandle, CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_Z, "MAX_GRID_DIM_Z");
   case DeviceAttribute::MaxBlockDimX:
-    return queryDeviceAttribute(Handle, CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_X,
-                                "MAX_BLOCK_DIM_X");
+    return queryDeviceAttribute(
+        DeviceHandle, CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_X, "MAX_BLOCK_DIM_X");
   case DeviceAttribute::MaxBlockDimY:
-    return queryDeviceAttribute(Handle, CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_Y,
-                                "MAX_BLOCK_DIM_Y");
+    return queryDeviceAttribute(
+        DeviceHandle, CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_Y, "MAX_BLOCK_DIM_Y");
   case DeviceAttribute::MaxBlockDimZ:
-    return queryDeviceAttribute(Handle, CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_Z,
-                                "MAX_BLOCK_DIM_Z");
+    return queryDeviceAttribute(
+        DeviceHandle, CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_Z, "MAX_BLOCK_DIM_Z");
   case DeviceAttribute::MaxThreadsPerBlock:
-    return queryDeviceAttribute(Handle,
+    return queryDeviceAttribute(DeviceHandle,
                                 CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK,
                                 "MAX_THREADS_PER_BLOCK");
   case DeviceAttribute::MaxSharedMemoryBytesPerBlock:
-    return queryDeviceAttribute(Handle,
+    return queryDeviceAttribute(DeviceHandle,
                                 CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK,
                                 "MAX_SHARED_MEMORY_PER_BLOCK");
   }
@@ -185,7 +185,7 @@ Expected<TimerInfo> Device::getTimerInfo() const {
 //===----------------------------------------------------------------------===//
 
 Expected<DeviceBuffer> Device::createBuffer(std::size_t NumBytes) const {
-  auto DeviceState = detail::DeviceStateTy::create(Handle);
+  auto DeviceState = detail::DeviceStateTy::create(DeviceHandle);
   if (!DeviceState)
     return std::move(DeviceState).error();
 
@@ -194,7 +194,7 @@ Expected<DeviceBuffer> Device::createBuffer(std::size_t NumBytes) const {
 
 Expected<DeviceModule>
 Device::loadModule(const std::filesystem::path &ImagePath) const {
-  auto DeviceState = detail::DeviceStateTy::create(Handle);
+  auto DeviceState = detail::DeviceStateTy::create(DeviceHandle);
   if (!DeviceState)
     return std::move(DeviceState).error();
 
@@ -202,7 +202,7 @@ Device::loadModule(const std::filesystem::path &ImagePath) const {
 }
 
 Expected<DeviceStream> Device::createStream() const {
-  auto DeviceState = detail::DeviceStateTy::create(Handle);
+  auto DeviceState = detail::DeviceStateTy::create(DeviceHandle);
   if (!DeviceState)
     return std::move(DeviceState).error();
 

@@ -138,7 +138,7 @@ def test_launch_limits_requires_keyword_arguments() -> None:
 
 def test_device_info_normalizes_backend_and_requires_keyword_arguments() -> None:
     fields = dict(
-        id=0,
+        device_id=0,
         name="GPU",
         architecture="sm_90",
         multiprocessor_count=16,

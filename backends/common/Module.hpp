@@ -63,11 +63,11 @@ private:
   friend class DeviceModule;
   friend class detail::KernelProfiler;
 
-  DeviceKernel(std::shared_ptr<detail::ModuleState> Module, void *Function);
+  DeviceKernel(std::shared_ptr<detail::ModuleState> Module, void *KernelHandle);
   const std::shared_ptr<detail::DeviceStateTy> &getDeviceState() const;
 
   std::shared_ptr<detail::ModuleState> Module;
-  void *Function;
+  void *KernelHandle;
 };
 
 class DeviceModule {

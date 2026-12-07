@@ -122,7 +122,7 @@ KernelProfiler::create(CUcontext Context, CUstream Stream,
   auto Kernel = SupportModule.getKernel("blockStream");
   if (!Kernel)
     return std::move(Kernel).error();
-  Profiler->BlockStream = static_cast<CUfunction>(Kernel->Function);
+  Profiler->BlockStream = static_cast<CUfunction>(Kernel->KernelHandle);
 
   void *Storage = nullptr;
   if (auto Err = check(cuMemHostAlloc(&Storage, sizeof(StreamControl),
@@ -279,15 +279,17 @@ Error KernelProfiler::prepareClockFrequency() {
   auto Kernel = SupportModule.getKernel("recordClockCounters");
   if (!Kernel)
     return std::move(Kernel).error();
-  Resources->RecordClockCounters = static_cast<CUfunction>(Kernel->Function);
+  Resources->RecordClockCounters =
+      static_cast<CUfunction>(Kernel->KernelHandle);
 
-  CUdevice Device;
-  if (auto Err = check(cuCtxGetDevice(&Device), "cuCtxGetDevice"))
+  CUdevice DeviceHandle;
+  if (auto Err = check(cuCtxGetDevice(&DeviceHandle), "cuCtxGetDevice"))
     return Err;
-  if (auto Err = check(cuDeviceGetAttribute(
-                           &Resources->MultiprocessorCount,
-                           CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, Device),
-                       "cuDeviceGetAttribute(MULTIPROCESSOR_COUNT)"))
+  if (auto Err =
+          check(cuDeviceGetAttribute(&Resources->MultiprocessorCount,
+                                     CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT,
+                                     DeviceHandle),
+                "cuDeviceGetAttribute(MULTIPROCESSOR_COUNT)"))
     return Err;
 
   using ClockCounterReadings = ClockFrequencyResources::ClockCounterReadings;

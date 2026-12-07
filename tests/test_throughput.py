@@ -119,7 +119,7 @@ def _runner_device_info(
 ) -> DeviceInfo:
     return DeviceInfo(
         backend="cuda",
-        id=0,
+        device_id=0,
         name="test GPU",
         architecture="sm_120",
         multiprocessor_count=multiprocessor_count,

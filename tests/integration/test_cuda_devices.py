@@ -47,7 +47,7 @@ def test_query_visible_devices() -> None:
         assert device.get_attribute(DeviceAttribute.WARP_SIZE) == device_info.warp_size
 
         assert device_info.backend == "cuda"
-        assert device_info.id == device_id
+        assert device_info.device_id == device_id
         assert device_info.name
         assert device_info.architecture.startswith("sm_")
         assert device_info.multiprocessor_count > 0

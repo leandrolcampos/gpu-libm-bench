@@ -151,7 +151,7 @@ class DeviceStream:
         backend = get_backend_module(self._backend)
         native_metrics = {backend.KernelMetric[metric.name] for metric in metrics}
 
-        result = self._native.launch_and_profile(
+        native_profile = self._native.launch_and_profile(
             kernel._native,
             native_kernel_arguments,
             grid_dim=config.grid_dim,
@@ -161,21 +161,25 @@ class DeviceStream:
             profiling_image_resolver=self._resolve_profiling_image,
         )
 
-        clock_hz = (
-            result.get("clock_frequency_hz")
+        clock_frequency_hz = (
+            native_profile.get("clock_frequency_hz")
             if KernelMetric.CLOCK_FREQUENCY in metrics
             else None
         )
-        if clock_hz is not None and (not isfinite(clock_hz) or clock_hz <= 0.0):
-            clock_hz = None
+        if clock_frequency_hz is not None and (
+            not isfinite(clock_frequency_hz) or clock_frequency_hz <= 0.0
+        ):
+            clock_frequency_hz = None
 
         duration_ms = None
         if KernelMetric.DURATION in metrics:
-            duration_ms = result.get("duration_ms")
+            duration_ms = native_profile.get("duration_ms")
             if duration_ms is None:
                 raise RuntimeError("profiling did not return the requested duration_ms")
 
-        return KernelProfile(clock_frequency_hz=clock_hz, duration_ms=duration_ms)
+        return KernelProfile(
+            clock_frequency_hz=clock_frequency_hz, duration_ms=duration_ms
+        )
 
     def _prepare_kernel_arguments(
         self,

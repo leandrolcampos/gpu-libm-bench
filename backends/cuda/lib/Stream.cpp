@@ -145,15 +145,16 @@ Error DeviceStream::copyFromDevice(void *Destination,
 //===----------------------------------------------------------------------===//
 
 struct DeviceStream::PreparedKernelLaunch {
-  CUfunction Function;
+  CUfunction KernelHandle;
   LaunchConfig Config;
   std::vector<CUdeviceptr> DevicePointers;
-  std::vector<void *> Arguments;
+  std::vector<void *> ArgumentAddresses;
 
-  PreparedKernelLaunch(CUfunction Function, const LaunchConfig &Config,
+  PreparedKernelLaunch(CUfunction KernelHandle, const LaunchConfig &Config,
                        std::size_t NumArguments)
-      : Function(Function), Config(Config), DevicePointers(NumArguments) {
-    Arguments.reserve(NumArguments);
+      : KernelHandle(KernelHandle), Config(Config),
+        DevicePointers(NumArguments) {
+    ArgumentAddresses.reserve(NumArguments);
   }
 
   // Argument addresses into DevicePointers remain valid when its storage moves.
@@ -224,27 +225,29 @@ Expected<DeviceStream::PreparedKernelLaunch> DeviceStream::prepareKernelLaunch(
                      std::to_string(std::numeric_limits<unsigned int>::max()) +
                      " bytes)"};
 
-  PreparedKernelLaunch Launch(static_cast<CUfunction>(Kernel.Function), Config,
-                              KernelArguments.size());
-  for (std::size_t Index = 0; Index < KernelArguments.size(); ++Index) {
-    if (const auto *Buffer =
-            std::get_if<const DeviceBuffer *>(&KernelArguments[Index])) {
+  PreparedKernelLaunch Launch(static_cast<CUfunction>(Kernel.KernelHandle),
+                              Config, KernelArguments.size());
+  for (std::size_t ArgumentIndex = 0; ArgumentIndex < KernelArguments.size();
+       ++ArgumentIndex) {
+    if (const auto *Buffer = std::get_if<const DeviceBuffer *>(
+            &KernelArguments[ArgumentIndex])) {
       if (!*Buffer)
         return Error{ErrorKind::InvalidArgument,
                      "kernel argument has a null buffer"};
       if (auto Err = validateBuffer(**Buffer))
         return Err;
 
-      Launch.DevicePointers[Index] = (*Buffer)->Pointer;
-      Launch.Arguments.push_back(&Launch.DevicePointers[Index]);
+      Launch.DevicePointers[ArgumentIndex] = (*Buffer)->Pointer;
+      Launch.ArgumentAddresses.push_back(&Launch.DevicePointers[ArgumentIndex]);
     } else {
-      const auto *Scalar = std::get<const void *>(KernelArguments[Index]);
-      if (!Scalar)
+      const auto *ScalarAddress =
+          std::get<const void *>(KernelArguments[ArgumentIndex]);
+      if (!ScalarAddress)
         return Error{ErrorKind::InvalidArgument,
                      "kernel scalar storage is null"};
 
       // The driver takes a mutable pointer to caller-owned scalar storage.
-      Launch.Arguments.push_back(const_cast<void *>(Scalar));
+      Launch.ArgumentAddresses.push_back(const_cast<void *>(ScalarAddress));
     }
   }
   return Launch;
@@ -288,11 +291,12 @@ Error DeviceStream::initializeProfiler(
 Error DeviceStream::enqueueKernel(PreparedKernelLaunch &Launch) const {
   const auto &Config = Launch.Config;
   return check(
-      cuLaunchKernel(
-          Launch.Function, Config.GridDim.X, Config.GridDim.Y, Config.GridDim.Z,
-          Config.BlockDim.X, Config.BlockDim.Y, Config.BlockDim.Z,
-          static_cast<unsigned int>(Config.DynamicSharedMemoryBytes),
-          static_cast<CUstream>(Stream), Launch.Arguments.data(), nullptr),
+      cuLaunchKernel(Launch.KernelHandle, Config.GridDim.X, Config.GridDim.Y,
+                     Config.GridDim.Z, Config.BlockDim.X, Config.BlockDim.Y,
+                     Config.BlockDim.Z,
+                     static_cast<unsigned int>(Config.DynamicSharedMemoryBytes),
+                     static_cast<CUstream>(Stream),
+                     Launch.ArgumentAddresses.data(), nullptr),
       "cuLaunchKernel");
 }
 

@@ -64,7 +64,7 @@ def _device_info(
 ) -> DeviceInfo:
     return DeviceInfo(
         backend="cuda",
-        id=0,
+        device_id=0,
         name="Synthetic GPU",
         architecture="sm_120",
         multiprocessor_count=48,
@@ -2366,7 +2366,7 @@ def test_benchmark_checks_active_discount_metadata(mismatch, error):
     device = replace(stream.device_info)
     dtype = "f4"
     if mismatch == "device":
-        device = replace(device, id=device.id + 1)
+        device = replace(device, device_id=device.device_id + 1)
     elif mismatch == "timer":
         device = replace(
             device, timer_info=replace(device.timer_info, frequency_hz=2_000_000_000)

@@ -77,7 +77,7 @@ def print_result(
 
 def _device_label(device_info: DeviceInfo) -> str:
     return (
-        f"{device_info.backend} — {device_info.id}: "
+        f"{device_info.backend} — {device_info.device_id}: "
         f"{device_info.name} ({device_info.architecture})"
     )
 
