@@ -39,14 +39,14 @@ namespace gpu_libm_bench::cuda {
 
 DeviceStream::DeviceStream(Device SelectedDevice,
                            std::shared_ptr<detail::DeviceStateTy> DeviceState,
-                           void *Stream)
+                           void *StreamHandle)
     : SelectedDevice(SelectedDevice), DeviceState(std::move(DeviceState)),
-      Stream(Stream) {}
+      StreamHandle(StreamHandle) {}
 
 DeviceStream::DeviceStream(DeviceStream &&Other) noexcept
     : SelectedDevice(Other.SelectedDevice),
       DeviceState(std::move(Other.DeviceState)),
-      Stream(std::exchange(Other.Stream, nullptr)),
+      StreamHandle(std::exchange(Other.StreamHandle, nullptr)),
       Profiler(std::move(Other.Profiler)) {}
 
 DeviceStream::~DeviceStream() noexcept { reportCleanupError(release()); }
@@ -61,25 +61,26 @@ Error DeviceStream::release() {
     if (!Guard)
       return std::move(Guard).error();
 
-    Failure = check(cuStreamSynchronize(static_cast<CUstream>(Stream)),
+    Failure = check(cuStreamSynchronize(static_cast<CUstream>(StreamHandle)),
                     "cuStreamSynchronize");
 
     // The profiler uses the stream during cleanup.
     Profiler.reset();
 
-    auto DestroyFailure = check(cuStreamDestroy(static_cast<CUstream>(Stream)),
-                                "cuStreamDestroy");
+    auto DestroyFailure =
+        check(cuStreamDestroy(static_cast<CUstream>(StreamHandle)),
+              "cuStreamDestroy");
     if (DestroyFailure) {
       if (Failure)
         Failure.Message += "; " + DestroyFailure.Message;
       else
         Failure = std::move(DestroyFailure);
     } else {
-      Stream = nullptr;
+      StreamHandle = nullptr;
     }
   }
 
-  if (!Stream)
+  if (!StreamHandle)
     DeviceState.reset();
 
   return Failure;
@@ -106,11 +107,11 @@ Error DeviceStream::copyToDevice(DeviceBuffer &Destination, const void *Source,
     return std::move(Guard).error();
 
   if (auto Err = check(cuMemcpyHtoDAsync(Destination.Pointer, Source, NumBytes,
-                                         static_cast<CUstream>(Stream)),
+                                         static_cast<CUstream>(StreamHandle)),
                        "cuMemcpyHtoDAsync"))
     return Err;
 
-  return check(cuStreamSynchronize(static_cast<CUstream>(Stream)),
+  return check(cuStreamSynchronize(static_cast<CUstream>(StreamHandle)),
                "cuStreamSynchronize");
 }
 
@@ -132,11 +133,11 @@ Error DeviceStream::copyFromDevice(void *Destination,
     return std::move(Guard).error();
 
   if (auto Err = check(cuMemcpyDtoHAsync(Destination, Source.Pointer, NumBytes,
-                                         static_cast<CUstream>(Stream)),
+                                         static_cast<CUstream>(StreamHandle)),
                        "cuMemcpyDtoHAsync"))
     return Err;
 
-  return check(cuStreamSynchronize(static_cast<CUstream>(Stream)),
+  return check(cuStreamSynchronize(static_cast<CUstream>(StreamHandle)),
                "cuStreamSynchronize");
 }
 
@@ -176,7 +177,7 @@ Error DeviceStream::launch(const DeviceKernel &Kernel,
   if (auto Err = enqueueKernel(*Launch))
     return Err;
 
-  return check(cuStreamSynchronize(static_cast<CUstream>(Stream)),
+  return check(cuStreamSynchronize(static_cast<CUstream>(StreamHandle)),
                "cuStreamSynchronize");
 }
 
@@ -280,7 +281,7 @@ Error DeviceStream::initializeProfiler(
     return std::move(Guard).error();
 
   auto Created = detail::KernelProfiler::create(
-      DeviceState->getContext(), static_cast<CUstream>(Stream), *Module);
+      DeviceState->getContext(), static_cast<CUstream>(StreamHandle), *Module);
   if (!Created)
     return std::move(Created).error();
 
@@ -295,7 +296,7 @@ Error DeviceStream::enqueueKernel(PreparedKernelLaunch &Launch) const {
                      Config.GridDim.Z, Config.BlockDim.X, Config.BlockDim.Y,
                      Config.BlockDim.Z,
                      static_cast<unsigned int>(Config.DynamicSharedMemoryBytes),
-                     static_cast<CUstream>(Stream),
+                     static_cast<CUstream>(StreamHandle),
                      Launch.ArgumentAddresses.data(), nullptr),
       "cuLaunchKernel");
 }

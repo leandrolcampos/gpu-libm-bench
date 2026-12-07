@@ -42,7 +42,7 @@ public:
   CurrentContextGuard(CurrentContextGuard &&Other) noexcept;
   CurrentContextGuard &operator=(CurrentContextGuard &&) = delete;
 
-  static Expected<CurrentContextGuard> create(CUcontext Context);
+  static Expected<CurrentContextGuard> create(CUcontext ContextHandle);
 
 private:
   CurrentContextGuard() = default;
@@ -57,14 +57,14 @@ public:
 
   // Each call acquires a primary context retention owned by the returned state.
   static Expected<std::shared_ptr<DeviceStateTy>> create(CUdevice DeviceHandle);
-  CUcontext getContext() const noexcept { return Context; }
+  CUcontext getContext() const noexcept { return ContextHandle; }
 
 private:
-  DeviceStateTy(CUdevice DeviceHandle, CUcontext Context)
-      : DeviceHandle(DeviceHandle), Context(Context) {}
+  DeviceStateTy(CUdevice DeviceHandle, CUcontext ContextHandle)
+      : DeviceHandle(DeviceHandle), ContextHandle(ContextHandle) {}
 
   CUdevice DeviceHandle;
-  CUcontext Context;
+  CUcontext ContextHandle;
 };
 
 } // namespace detail

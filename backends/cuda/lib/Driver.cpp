@@ -53,9 +53,9 @@ void reportCleanupError(const Error &Failure) noexcept {
 
 detail::CurrentContextGuard::~CurrentContextGuard() noexcept {
   if (Active) {
-    CUcontext PoppedContext = nullptr;
+    CUcontext PoppedContextHandle = nullptr;
     reportCleanupError(
-        check(cuCtxPopCurrent(&PoppedContext), "cuCtxPopCurrent"));
+        check(cuCtxPopCurrent(&PoppedContextHandle), "cuCtxPopCurrent"));
   }
 }
 
@@ -64,8 +64,8 @@ detail::CurrentContextGuard::CurrentContextGuard(
     : Active(std::exchange(Other.Active, false)) {}
 
 Expected<detail::CurrentContextGuard>
-detail::CurrentContextGuard::create(CUcontext Context) {
-  if (auto Err = check(cuCtxPushCurrent(Context), "cuCtxPushCurrent"))
+detail::CurrentContextGuard::create(CUcontext ContextHandle) {
+  if (auto Err = check(cuCtxPushCurrent(ContextHandle), "cuCtxPushCurrent"))
     return Err;
   return CurrentContextGuard();
 }
@@ -77,13 +77,13 @@ detail::DeviceStateTy::~DeviceStateTy() noexcept {
 
 Expected<std::shared_ptr<detail::DeviceStateTy>>
 detail::DeviceStateTy::create(CUdevice DeviceHandle) {
-  CUcontext Context = nullptr;
-  if (auto Err = check(cuDevicePrimaryCtxRetain(&Context, DeviceHandle),
+  CUcontext ContextHandle = nullptr;
+  if (auto Err = check(cuDevicePrimaryCtxRetain(&ContextHandle, DeviceHandle),
                        "cuDevicePrimaryCtxRetain"))
     return Err;
 
   return std::shared_ptr<DeviceStateTy>(
-      new DeviceStateTy(DeviceHandle, Context));
+      new DeviceStateTy(DeviceHandle, ContextHandle));
 }
 
 } // namespace gpu_libm_bench::cuda

@@ -31,8 +31,8 @@ namespace detail {
 
 class ModuleState {
 public:
-  ModuleState(std::shared_ptr<DeviceStateTy> DeviceState, CUmodule Module)
-      : DeviceState(std::move(DeviceState)), Module(Module) {}
+  ModuleState(std::shared_ptr<DeviceStateTy> DeviceState, CUmodule ModuleHandle)
+      : DeviceState(std::move(DeviceState)), ModuleHandle(ModuleHandle) {}
 
   ~ModuleState() noexcept {
     auto Guard = CurrentContextGuard::create(DeviceState->getContext());
@@ -41,14 +41,14 @@ public:
       return;
     }
 
-    reportCleanupError(check(cuModuleUnload(Module), "cuModuleUnload"));
+    reportCleanupError(check(cuModuleUnload(ModuleHandle), "cuModuleUnload"));
   }
 
   ModuleState(const ModuleState &) = delete;
   ModuleState &operator=(const ModuleState &) = delete;
 
   std::shared_ptr<DeviceStateTy> DeviceState;
-  CUmodule Module;
+  CUmodule ModuleHandle;
 };
 
 } // namespace detail
@@ -145,13 +145,14 @@ DeviceModule::load(std::shared_ptr<detail::DeviceStateTy> DeviceState,
   if (!Guard)
     return std::move(Guard).error();
 
-  CUmodule Module = nullptr;
+  CUmodule ModuleHandle = nullptr;
   std::string Operation = "cuModuleLoad(" + Path + ")";
-  if (auto Err = check(cuModuleLoad(&Module, Path.c_str()), Operation.c_str()))
+  if (auto Err =
+          check(cuModuleLoad(&ModuleHandle, Path.c_str()), Operation.c_str()))
     return Err;
 
-  return DeviceModule(
-      std::make_shared<detail::ModuleState>(std::move(DeviceState), Module));
+  return DeviceModule(std::make_shared<detail::ModuleState>(
+      std::move(DeviceState), ModuleHandle));
 }
 
 Expected<DeviceKernel>
@@ -169,9 +170,9 @@ DeviceModule::getKernel(const std::string &Symbol) const {
 
   CUfunction KernelHandle = nullptr;
   std::string Operation = "cuModuleGetFunction(" + Symbol + ")";
-  if (auto Err = check(
-          cuModuleGetFunction(&KernelHandle, Storage->Module, Symbol.c_str()),
-          Operation.c_str()))
+  if (auto Err = check(cuModuleGetFunction(&KernelHandle, Storage->ModuleHandle,
+                                           Symbol.c_str()),
+                       Operation.c_str()))
     return Err;
 
   Operation = "cuFuncLoad(" + Symbol + ")";

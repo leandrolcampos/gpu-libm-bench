@@ -211,12 +211,12 @@ Expected<DeviceStream> Device::createStream() const {
   if (!Guard)
     return std::move(Guard).error();
 
-  CUstream Stream = nullptr;
-  if (auto Err = check(cuStreamCreate(&Stream, CU_STREAM_NON_BLOCKING),
+  CUstream StreamHandle = nullptr;
+  if (auto Err = check(cuStreamCreate(&StreamHandle, CU_STREAM_NON_BLOCKING),
                        "cuStreamCreate"))
     return Err;
 
-  return DeviceStream(*this, *std::move(DeviceState), Stream);
+  return DeviceStream(*this, *std::move(DeviceState), StreamHandle);
 }
 
 } // namespace gpu_libm_bench::cuda
