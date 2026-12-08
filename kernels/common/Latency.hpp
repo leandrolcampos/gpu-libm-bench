@@ -31,9 +31,9 @@ namespace gpu_libm_bench {
 namespace detail::latency {
 
 template <typename FirstType, typename... OtherTypes>
-constexpr FirstType &&getFirstArgument(FirstType &&First,
-                                       OtherTypes &&...) noexcept {
-  return static_cast<FirstType &&>(First);
+constexpr FirstType getFirstInput(FirstType First,
+                                  const OtherTypes &...) noexcept {
+  return First;
 }
 
 // Keep each step dependent on the previous result even for the identity.
@@ -57,27 +57,82 @@ inline uint32_t makeDependentWord(uint32_t Input, uint32_t State,
   return Selected;
 }
 
-template <typename StorageType>
-inline StorageType makeDependent(StorageType Input, StorageType State,
-                                 StorageType Mask) {
+template <typename InputStorageType, typename StateStorageType>
+inline InputStorageType makeDependentBits(InputStorageType Input,
+                                          StateStorageType State,
+                                          StateStorageType Mask) {
   const uint32_t Low = makeDependentWord(static_cast<uint32_t>(Input),
                                          static_cast<uint32_t>(State),
                                          static_cast<uint32_t>(Mask));
 
-  if constexpr (sizeof(StorageType) == sizeof(uint64_t)) {
-    const uint32_t High =
-        makeDependentWord(Input >> 32U, State >> 32U, Mask >> 32U);
+  if constexpr (sizeof(InputStorageType) == sizeof(uint64_t)) {
+    uint32_t HighState = static_cast<uint32_t>(State);
+    uint32_t HighMask = static_cast<uint32_t>(Mask);
+    if constexpr (sizeof(StateStorageType) == sizeof(uint64_t)) {
+      HighState = static_cast<uint32_t>(State >> 32U);
+      HighMask = static_cast<uint32_t>(Mask >> 32U);
+    }
+
+    const uint32_t High = makeDependentWord(static_cast<uint32_t>(Input >> 32U),
+                                            HighState, HighMask);
     return (static_cast<uint64_t>(High) << 32U) | Low;
   }
 
-  return static_cast<StorageType>(Low);
+  return static_cast<InputStorageType>(Low);
+}
+
+template <typename InputType, typename StateStorageType>
+inline InputType makeDependentInput(InputType Input, StateStorageType State,
+                                    StateStorageType Mask) {
+  if constexpr (__is_same(InputType, int)) {
+    const uint32_t InputBits = __builtin_bit_cast(uint32_t, Input);
+    return __builtin_bit_cast(InputType,
+                              makeDependentBits(InputBits, State, Mask));
+  } else if constexpr (__is_same(InputType, _Float16) ||
+                       __is_same(InputType, float) ||
+                       __is_same(InputType, double)) {
+    using FPBits = fputil::FPBits<InputType>;
+    return FPBits(makeDependentBits(FPBits(Input).storage(), State, Mask))
+        .value();
+  } else {
+    static_assert(!__is_same(InputType, InputType),
+                  "unsupported latency input type");
+  }
+}
+
+template <auto Function, typename StorageType, typename... InputTypes>
+inline auto makeDependentCall(StorageType Mask, InputTypes... Inputs) {
+  // Keep wordwise dependencies to avoid merging the state in unary chains.
+  if constexpr (sizeof...(InputTypes) == 1) {
+    return [Mask, Inputs...](StorageType State) {
+      return Function(makeDependentInput(Inputs, State, Mask)...);
+    };
+  } else {
+    constexpr bool HasWiderInput =
+        ((sizeof(InputTypes) > sizeof(StorageType)) || ...);
+    uint32_t MaskWord = static_cast<uint32_t>(Mask);
+
+    // Keep the upper mask bits unknown to the compiler for wider inputs.
+    if constexpr (sizeof(StorageType) == sizeof(uint16_t) && HasWiderInput)
+      MaskWord |= MaskWord << 16U;
+
+    return [MaskWord, Inputs...](StorageType State) {
+      uint32_t StateWord = static_cast<uint32_t>(State);
+
+      // Even a one-word consumer must wait for both halves of the result.
+      if constexpr (sizeof(StorageType) == sizeof(uint64_t))
+        StateWord |= static_cast<uint32_t>(State >> 32U);
+
+      return Function(makeDependentInput(Inputs, StateWord, MaskWord)...);
+    };
+  }
 }
 
 // Ensure the start timestamp is ready before the chain starts.
 template <typename StorageType>
-inline uint64_t beginTiming(StorageType &State, StorageType ZeroMask) {
+inline uint64_t beginTiming(StorageType &State, StorageType Mask) {
   const uint64_t Timestamp = gpu::readSteadyCounter();
-  const StorageType Dependency = static_cast<StorageType>(Timestamp) & ZeroMask;
+  const StorageType Dependency = static_cast<StorageType>(Timestamp) & Mask;
   State ^= Dependency;
 
   return Timestamp;
@@ -86,7 +141,7 @@ inline uint64_t beginTiming(StorageType &State, StorageType ZeroMask) {
 // Ensure the end timestamp is read after the chain finishes.
 template <typename StorageType>
 inline uint64_t endTiming(StorageType &State,
-                          [[maybe_unused]] StorageType ZeroMask) {
+                          [[maybe_unused]] StorageType Mask) {
 #if defined(__AMDGCN__)
   if constexpr (sizeof(StorageType) == sizeof(uint64_t)) {
     uint32_t Consumed;
@@ -103,7 +158,7 @@ inline uint64_t endTiming(StorageType &State,
   }
 #elif defined(__NVPTX__)
   // Use a runtime zero mask because ptxas can eliminate the AMD-style OR.
-  State ^= ZeroMask;
+  State ^= Mask;
 
   // NOLINTNEXTLINE(bugprone-branch-clone)
   if constexpr (sizeof(StorageType) == sizeof(uint64_t)) {
@@ -122,16 +177,16 @@ inline uint64_t endTiming(StorageType &State,
 
 template <auto Function, unsigned UnrollFactor, typename StorageType,
           typename... InputTypes>
-void measureChain(uint32_t NumPasses, uint32_t ChainLength,
-                  StorageType ZeroMask, uint64_t *ElapsedTicks,
-                  StorageType *Output, InputTypes... Inputs) {
+void measureChain(uint32_t NumPasses, uint32_t ChainLength, StorageType Mask,
+                  uint64_t *ElapsedTicks, StorageType *Output,
+                  InputTypes... Inputs) {
   static_assert(UnrollFactor > 0, "unroll factor must be positive");
   static_assert(sizeof...(InputTypes) > 0, "at least one input is required");
 
-  auto &FirstInput = getFirstArgument(Inputs...);
+  const auto FirstInput = getFirstInput(Inputs...);
   using ReturnType = decltype(Function(Inputs...));
 
-  static_assert(__is_same(decltype(FirstInput), ReturnType &),
+  static_assert(__is_same(decltype(FirstInput), const ReturnType),
                 "return type must match the first input type");
   static_assert(__is_same(ReturnType, _Float16) ||
                     __is_same(ReturnType, float) ||
@@ -142,25 +197,21 @@ void measureChain(uint32_t NumPasses, uint32_t ChainLength,
   static_assert(__is_same(StorageType, typename FPBits::StorageType),
                 "mask and output storage type must match the first input type");
 
-  const auto FirstInputUInt = FPBits(FirstInput).storage();
-  auto State = FirstInputUInt;
+  auto State = FPBits(FirstInput).storage();
+  const auto DependentCall = makeDependentCall<Function>(Mask, Inputs...);
 
   uint64_t Start = 0;
   uint64_t Stop = 0;
 
 #pragma clang loop unroll(disable)
   for (uint32_t Pass = 0; Pass < NumPasses; ++Pass) {
-    Start = beginTiming(State, ZeroMask);
+    Start = beginTiming(State, Mask);
 
 #pragma clang loop unroll_count(UnrollFactor)
-    for (uint32_t Step = 0; Step < ChainLength; ++Step) {
-      const auto DependentInput =
-          makeDependent(FirstInputUInt, State, ZeroMask);
-      FirstInput = FPBits(DependentInput).value();
-      State = FPBits(Function(Inputs...)).storage();
-    }
+    for (uint32_t Step = 0; Step < ChainLength; ++Step)
+      State = FPBits(DependentCall(State)).storage();
 
-    Stop = endTiming(State, ZeroMask);
+    Stop = endTiming(State, Mask);
   }
 
   ElapsedTicks[0] = Stop - Start;
@@ -169,8 +220,8 @@ void measureChain(uint32_t NumPasses, uint32_t ChainLength,
 
 } // namespace detail::latency
 
-// The mixed ABI is intentional: ZeroMask is used on every chain step, so keep
-// it indirect to encourage a single load before the timed loop.
+// The mask must be zero at runtime to preserve input bits and chain state.
+// Pass it indirectly to encourage a single load before the timed loop.
 template <auto Function, unsigned UnrollFactor, typename StorageType,
           typename... InputTypes>
 void measureLatency(uint32_t NumPasses, uint32_t ChainLength,
