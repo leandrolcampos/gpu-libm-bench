@@ -1,0 +1,84 @@
+# ===----------------------------------------------------------------------=== #
+# Copyright 2026 Leandro Lacerda Campos
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ===----------------------------------------------------------------------=== #
+
+defaults:
+  - /schema/input_generator@domains.core.generator: random
+  - /schema/input_generator@domains.unbalanced.generator: random
+  - /schema/input_generator@domains.near_underflow_output.generator: random
+  - /schema/input_generator@domains.near_overflow_output.generator: random
+  - _self_
+
+name: hypotf
+
+signature:
+  return_type: float
+  arguments:
+    - name: x
+      type: float
+      role: input
+    - name: y
+      type: float
+      role: input
+
+domains:
+  core:
+    generator:
+      name: random
+      inputs:
+        x:
+          distribution: uniform
+          low: -10.0
+          high: 10.0
+        y:
+          distribution: uniform
+          low: -10.0
+          high: 10.0
+  unbalanced:
+    generator:
+      name: random
+      inputs:
+        x:
+          distribution: uniform
+          low: 1.0
+          high: 2.0
+        y:
+          distribution: uniform
+          low: 2.3e-10
+          high: 3.7e-09
+  near_underflow_output:
+    generator:
+      name: random
+      inputs:
+        x:
+          distribution: uniform
+          low: 6.0e-39
+          high: 1.17e-38
+        y:
+          distribution: uniform
+          low: 6.0e-39
+          high: 1.17e-38
+  near_overflow_output:
+    generator:
+      name: random
+      inputs:
+        x:
+          distribution: uniform
+          low: 2.21e+38
+          high: 2.55e+38
+        y:
+          distribution: uniform
+          low: 2.21e+38
+          high: 2.55e+38

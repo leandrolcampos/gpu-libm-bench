@@ -2729,26 +2729,66 @@ def test_analyze_reports_context_on_nonpositive_discounted_mean() -> None:
 
 
 @pytest.mark.parametrize(
-    ("enabled", "estimate", "expected_reason"),
+    ("enabled", "estimate", "input_names", "expected_reason"),
     [
         (
             False,
             latency.DependencyCostEstimate(
                 (8192,), 32.0, cycles_per_call=4.0, control_dtype="float64"
             ),
+            ("x",),
             "discount disabled",
         ),
         (
             True,
             latency.DependencyCostEstimate((8192,), 32.0, failure_reason="noisy"),
+            ("x",),
             "calibration inconclusive",
         ),
-        (True, None, "dependency cost unavailable"),
+        (True, None, ("x",), "dependency cost unavailable"),
+        pytest.param(
+            True,
+            latency.DependencyCostEstimate(
+                (8192,), 32.0, cycles_per_call=4.0, control_dtype="float32"
+            ),
+            ("x", "y"),
+            "dependency cost is calibrated only for single-input kernels",
+            id="binary-valid-estimate",
+        ),
+        pytest.param(
+            False,
+            latency.DependencyCostEstimate((8192,), 32.0, cycles_per_call=4.0),
+            ("x", "y"),
+            "discount disabled",
+            id="binary-disabled",
+        ),
+        pytest.param(
+            True,
+            latency.DependencyCostEstimate(
+                (8192,), 32.0, cycles_per_call=4.0, control_dtype="float64"
+            ),
+            ("x", "y"),
+            "dependency cost is calibrated only for single-input kernels",
+            id="binary-other-dtype",
+        ),
+        pytest.param(
+            True,
+            latency.DependencyCostEstimate(
+                (8192,),
+                32.0,
+                cycles_per_call=4.0,
+                device_info=replace(_device_info(), device_id=1),
+            ),
+            ("x", "y"),
+            "dependency cost is calibrated only for single-input kernels",
+            id="binary-other-device",
+        ),
     ],
 )
 def test_analyze_records_dependency_cost_skip_reason(
     enabled: bool,
     estimate: latency.DependencyCostEstimate | None,
+    input_names: tuple[str, ...],
     expected_reason: str,
 ) -> None:
     def on_launch(_name, _num_passes, chain_length, batch_size, _inputs, _profile):
@@ -2762,8 +2802,12 @@ def test_analyze_records_dependency_cost_skip_reason(
         collection=replace(metric.collection, min_observations=4, max_observations=4),
         stationarity_check=replace(metric.stationarity_check, enabled=False),
     )
+    spec = KernelSpec(
+        _latency_spec().arguments[:-1]
+        + tuple(KernelArgument(name, "float32", True) for name in input_names)
+    )
     benchmark = latency.LatencyBenchmark(
-        _make_kernels(),  # type: ignore[arg-type]
+        _make_kernels(spec=spec),  # type: ignore[arg-type]
         stream=_FakeStream(on_launch),
         device_info=_device_info(),
         dependency_cost=estimate,
@@ -2776,7 +2820,11 @@ def test_analyze_records_dependency_cost_skip_reason(
         batch_size=4,
         timer_quantum_ns=32.0,
     )
-    generator = _input_generator()
+    generator = inputs.RandomGenerator(
+        {name: Uniform(low=-10.0, high=10.0, dtype=np.float32) for name in input_names},
+        domain="core",
+        rng=np.random.Generator(np.random.PCG64DXSM(42)),
+    )
     collector = benchmark.create_collector(calibration, generator)
     checker = benchmark.create_stationarity_checker(calibration, generator)
     collector.measure_next_batch(deadline=monotonic() + 60.0)

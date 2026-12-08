@@ -34,78 +34,43 @@
 
 namespace gpu_libm_bench::libm::LIBM_FUNCTION_NAME {
 
-using ArgType = LIBM_FUNCTION_ARG_TYPE;
+using InputType = LIBM_FUNCTION_ARG_TYPE;
 using ReturnType = LIBM_FUNCTION_RETURN_TYPE;
 using StorageType = gpu_libm_bench::fputil::FPBits<ReturnType>::StorageType;
 
-extern "C" ReturnType LIBM_FUNCTION_SYMBOL(ArgType);
+extern "C" ReturnType LIBM_FUNCTION_SYMBOL(InputType);
 
 extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME,
                                               Evaluation)(uint64_t BatchSize,
                                                           ReturnType *Output,
-                                                          const ArgType *X) {
+                                                          const InputType *X) {
   gpu_libm_bench::evaluate<LIBM_FUNCTION_SYMBOL>(BatchSize, Output, X);
 }
 
-extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME, Latency1)(
-    uint32_t NumPasses, uint32_t ChainLength, uint64_t BatchSize,
-    const StorageType *ZeroMask, uint64_t *ElapsedTicks, StorageType *Output,
-    const ArgType *X) {
-  gpu_libm_bench::measureLatency<LIBM_FUNCTION_SYMBOL, 1>(
-      NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output, X);
-}
+#define DEFINE_UNROLLED_UNARY_KERNELS(UnrollFactor)                            \
+  extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME,            \
+                                                Latency##UnrollFactor)(        \
+      uint32_t NumPasses, uint32_t ChainLength, uint64_t BatchSize,            \
+      const StorageType *ZeroMask, uint64_t *ElapsedTicks,                     \
+      StorageType *Output, const InputType *X) {                               \
+    gpu_libm_bench::measureLatency<LIBM_FUNCTION_SYMBOL, UnrollFactor>(        \
+        NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output, X); \
+  }                                                                            \
+                                                                               \
+  extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME,            \
+                                                Throughput##UnrollFactor)(     \
+      uint32_t NumPasses, uint32_t ZeroMask, uint64_t BatchSize,               \
+      StorageType *Checksums, const InputType *X) {                            \
+    gpu_libm_bench::measureThroughput<LIBM_FUNCTION_SYMBOL, UnrollFactor>(     \
+        NumPasses, ZeroMask, BatchSize, Checksums, X);                         \
+  }
 
-extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME, Latency2)(
-    uint32_t NumPasses, uint32_t ChainLength, uint64_t BatchSize,
-    const StorageType *ZeroMask, uint64_t *ElapsedTicks, StorageType *Output,
-    const ArgType *X) {
-  gpu_libm_bench::measureLatency<LIBM_FUNCTION_SYMBOL, 2>(
-      NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output, X);
-}
+DEFINE_UNROLLED_UNARY_KERNELS(1)
+DEFINE_UNROLLED_UNARY_KERNELS(2)
+DEFINE_UNROLLED_UNARY_KERNELS(4)
+DEFINE_UNROLLED_UNARY_KERNELS(8)
 
-extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME, Latency4)(
-    uint32_t NumPasses, uint32_t ChainLength, uint64_t BatchSize,
-    const StorageType *ZeroMask, uint64_t *ElapsedTicks, StorageType *Output,
-    const ArgType *X) {
-  gpu_libm_bench::measureLatency<LIBM_FUNCTION_SYMBOL, 4>(
-      NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output, X);
-}
-
-extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME, Latency8)(
-    uint32_t NumPasses, uint32_t ChainLength, uint64_t BatchSize,
-    const StorageType *ZeroMask, uint64_t *ElapsedTicks, StorageType *Output,
-    const ArgType *X) {
-  gpu_libm_bench::measureLatency<LIBM_FUNCTION_SYMBOL, 8>(
-      NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output, X);
-}
-
-extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME, Throughput1)(
-    uint32_t NumPasses, uint32_t ZeroMask, uint64_t BatchSize,
-    StorageType *Checksums, const ArgType *X) {
-  gpu_libm_bench::measureThroughput<LIBM_FUNCTION_SYMBOL, 1>(
-      NumPasses, ZeroMask, BatchSize, Checksums, X);
-}
-
-extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME, Throughput2)(
-    uint32_t NumPasses, uint32_t ZeroMask, uint64_t BatchSize,
-    StorageType *Checksums, const ArgType *X) {
-  gpu_libm_bench::measureThroughput<LIBM_FUNCTION_SYMBOL, 2>(
-      NumPasses, ZeroMask, BatchSize, Checksums, X);
-}
-
-extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME, Throughput4)(
-    uint32_t NumPasses, uint32_t ZeroMask, uint64_t BatchSize,
-    StorageType *Checksums, const ArgType *X) {
-  gpu_libm_bench::measureThroughput<LIBM_FUNCTION_SYMBOL, 4>(
-      NumPasses, ZeroMask, BatchSize, Checksums, X);
-}
-
-extern "C" __gpu_kernel void LIBM_KERNEL_NAME(LIBM_FUNCTION_NAME, Throughput8)(
-    uint32_t NumPasses, uint32_t ZeroMask, uint64_t BatchSize,
-    StorageType *Checksums, const ArgType *X) {
-  gpu_libm_bench::measureThroughput<LIBM_FUNCTION_SYMBOL, 8>(
-      NumPasses, ZeroMask, BatchSize, Checksums, X);
-}
+#undef DEFINE_UNROLLED_UNARY_KERNELS
 
 } // namespace gpu_libm_bench::libm::LIBM_FUNCTION_NAME
 

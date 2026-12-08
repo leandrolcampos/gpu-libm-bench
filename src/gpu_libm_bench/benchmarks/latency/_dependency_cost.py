@@ -189,6 +189,10 @@ def resolve_dependency_discount(
 ) -> DependencyCostDiscount:
     if not enabled:
         return DependencyCostDiscount(skip_reason="discount disabled")
+    if len(runner.input_specs) != 1:
+        return DependencyCostDiscount(
+            skip_reason="dependency cost is calibrated only for single-input kernels"
+        )
     if dependency_cost is None:
         return DependencyCostDiscount(skip_reason="dependency cost unavailable")
     if dependency_cost.cycles_per_call is None:

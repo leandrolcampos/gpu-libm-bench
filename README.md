@@ -5,7 +5,7 @@ GPU Libm Bench is a benchmarking framework for evaluating GPU math libraries acr
 > [!WARNING]
 > This project is being developed as part of PhD research and is still at an early stage. Its interfaces, supported configurations, and benchmarking methodologies are subject to change.
 
-The current implementation measures latency and throughput of `exp2f` and `expf` on NVIDIA GPUs using `llvm-libm` from LLVM-libc and `libdevice` from the CUDA Toolkit.
+The current implementation measures latency and throughput of `exp2f`, `expf`, and `hypotf` on NVIDIA GPUs using `llvm-libm` from LLVM-libc and `libdevice` from the CUDA Toolkit.
 
 ## Environment Setup
 

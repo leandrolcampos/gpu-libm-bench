@@ -377,7 +377,8 @@ def test_dependency_cost_is_reported_once_in_details(experiment, estimate, expec
     assert output.count("timer quantum") == 1
     control = "float32; " if estimate.control_dtype is not None else ""
     assert (
-        f"{label}: {expected} ({control}estimated timer quantum 32 ns; "
+        f"{label}: {expected} (single-input identity control; {control}"
+        "estimated timer quantum 32 ns; "
         "lengths 8192, 32768, 131072)\n\n  Domain: core"
     ) in output
 
