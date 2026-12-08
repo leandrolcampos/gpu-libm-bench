@@ -16,9 +16,9 @@
 
 defaults:
   - /schema/input_generator@domains.core.generator: random
-  - /schema/input_generator@domains.finite.generator: random
-  - /schema/input_generator@domains.near_underflow.generator: random
-  - /schema/input_generator@domains.near_overflow.generator: random
+  - /schema/input_generator@domains.finite_output.generator: random
+  - /schema/input_generator@domains.near_underflow_output.generator: random
+  - /schema/input_generator@domains.near_overflow_output.generator: random
   - _self_
 
 name: exp2f
@@ -39,7 +39,7 @@ domains:
           distribution: uniform
           low: -10.0
           high: 10.0
-  finite:
+  finite_output:
     generator:
       name: random
       inputs:
@@ -47,7 +47,7 @@ domains:
           distribution: uniform
           low: -149.0
           high: 127.0
-  near_underflow:
+  near_underflow_output:
     generator:
       name: random
       inputs:
@@ -55,7 +55,7 @@ domains:
           distribution: uniform
           low: -151.0
           high: -149.0
-  near_overflow:
+  near_overflow_output:
     generator:
       name: random
       inputs:

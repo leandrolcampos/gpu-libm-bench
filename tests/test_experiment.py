@@ -418,7 +418,7 @@ def test_experiment_init_is_metric_agnostic_and_canonicalizes_domain_streams() -
                     "function=expf",
                     "metric=latency",
                     "backend=cuda",
-                    "run.domains=[finite,core]",
+                    "run.domains=[finite_output,core]",
                 ],
             )
         )
@@ -429,7 +429,7 @@ def test_experiment_init_is_metric_agnostic_and_canonicalizes_domain_streams() -
                     "function=expf",
                     "metric=throughput",
                     "backend=cuda",
-                    "run.domains=[core,finite]",
+                    "run.domains=[core,finite_output]",
                 ],
             )
         )
@@ -437,7 +437,7 @@ def test_experiment_init_is_metric_agnostic_and_canonicalizes_domain_streams() -
     latency_experiment = Experiment(latency_config)
     throughput_experiment = Experiment(throughput_config)
 
-    for domain in ("core", "finite"):
+    for domain in ("core", "finite_output"):
         np.testing.assert_array_equal(
             latency_experiment._input_generators[domain].batch(16).inputs["x"],
             throughput_experiment._input_generators[domain].batch(16).inputs["x"],
@@ -485,7 +485,9 @@ def test_run_samples_inputs_within_each_domain_bounds(
         assert np.all(input_values <= bounds["high"])
 
 
-@pytest.mark.parametrize("domains", [None, ["finite"], ["finite", "core"]])
+@pytest.mark.parametrize(
+    "domains", [None, ["finite_output"], ["finite_output", "core"]]
+)
 def test_selected_domain_inputs_are_reproducible(
     config: ExperimentConfig, domains: list[str] | None, execution
 ) -> None:
@@ -1135,7 +1137,7 @@ def test_latency_fixed_workload_tracks_switches_between_domains(
     assert isinstance(config.metric, LatencyConfig)
     config = replace(
         config,
-        run=replace(config.run, domains=["core", "finite"]),
+        run=replace(config.run, domains=["core", "finite_output"]),
         metric=replace(
             config.metric,
             batch=replace(config.metric.batch, min_size=128, max_size=128),
@@ -1169,7 +1171,7 @@ def test_latency_fixed_workload_tracks_switches_between_domains(
     expected = [("collect", first), ("warmup", second), ("collect", second)]
     if first_library_switches:
         expected.insert(0, ("warmup", first))
-    assert work("finite") == expected
+    assert work("finite_output") == expected
 
 
 @pytest.mark.parametrize("warmup_s", [0.0, 3.0])

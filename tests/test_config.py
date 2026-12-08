@@ -313,7 +313,7 @@ def test_domain_inputs_must_match_only_signature_inputs(
         ArgumentConfig(name="out", type="float*", role="output")
     )
 
-    experiment_config.function.domains.finite.generator.inputs = {
+    experiment_config.function.domains.finite_output.generator.inputs = {
         name: {"distribution": "uniform", "low": -1, "high": 1} for name in names
     }
 
@@ -321,7 +321,7 @@ def test_domain_inputs_must_match_only_signature_inputs(
         validate_experiment_config(experiment_config)
     else:
         with pytest.raises(
-            ValueError, match="domain 'finite'.*signature input arguments"
+            ValueError, match="domain 'finite_output'.*signature input arguments"
         ):
             validate_experiment_config(experiment_config)
 
