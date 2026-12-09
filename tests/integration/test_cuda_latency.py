@@ -374,7 +374,18 @@ def test_all_calls_preserve_input_bits_across_passes(
                     ArgumentConfig("y", "_Float16", "input"),
                 ],
             ),
-            (np.float16(-1.25), np.float16(-0.0)),
+            (np.uint16(0x7E15).view(np.float16), np.float16(-0.0)),
+        ),
+        (
+            "halfIntLatencyProbe",
+            SignatureConfig(
+                "_Float16",
+                [
+                    ArgumentConfig("x", "_Float16", "input"),
+                    ArgumentConfig("exponent", "int", "input"),
+                ],
+            ),
+            (np.uint16(0x0001).view(np.float16), np.int32(-0x1234567)),
         ),
         (
             "doubleIntLatencyProbe",
@@ -385,7 +396,23 @@ def test_all_calls_preserve_input_bits_across_passes(
                     ArgumentConfig("exponent", "int", "input"),
                 ],
             ),
-            (np.float64(-1.25), np.int32(-7)),
+            (np.uint64(0x3FF0123456789ABC).view(np.float64), np.int32(-7)),
+        ),
+        (
+            "doubleTernaryLatencyProbe",
+            SignatureConfig(
+                "double",
+                [
+                    ArgumentConfig("x", "double", "input"),
+                    ArgumentConfig("y", "double", "input"),
+                    ArgumentConfig("z", "double", "input"),
+                ],
+            ),
+            (
+                np.uint64(0x7FF8000012345678).view(np.float64),
+                np.uint64(0x0000000089ABCDEF).view(np.float64),
+                np.float64(-0.0),
+            ),
         ),
     ],
 )
@@ -465,3 +492,57 @@ def test_latency_preserves_all_arguments_for_scalar_signatures(
     )
     assert trace[-1] == 0xDEADBEEF
     np.testing.assert_array_equal(result, sources[0].view(storage_dtype))
+
+
+@pytest.mark.parametrize(
+    ("mask", "state", "selected_word"),
+    [
+        pytest.param(0, 0x0000_0011_89AB_CDEF, None, id="zero-mask"),
+        pytest.param(1, 0x0000_0000_0000_0002, None, id="unmasked-state-bits"),
+        pytest.param(1, 0x0000_0000_89AB_CDEF, 0x89AB_CDEF, id="low-word"),
+        pytest.param(1, 0x0000_0011_0000_0000, 0x0000_0011, id="high-word"),
+        pytest.param(1, 0x0000_0011_89AB_CDEF, 0x89AB_CDFF, id="both-words"),
+    ],
+)
+def test_each_input_depends_on_previous_result(
+    stream: DeviceStream,
+    latency_module: DeviceModule,
+    mask: int,
+    state: int,
+    selected_word: int | None,
+) -> None:
+    spec = KernelSpec(
+        (
+            KernelArgument("mask", "uint64", False),
+            KernelArgument("state", "uint64", False),
+            KernelArgument("observed_inputs", "uint64", True),
+            KernelArgument("x", "float64", False),
+            KernelArgument("y", "float64", False),
+            KernelArgument("exponent", "int32", False),
+        )
+    )
+    kernel = latency_module.get_kernel("probeDependentInputs", spec=spec)
+    x, y, exponent = np.float64(1.25), np.float64(-2.5), np.int32(-7)
+    trace = np.zeros(3, dtype=np.uint64)
+    observed = stream.get_device().create_buffer(trace.size, dtype=trace.dtype)
+    stream.copy_to_device(destination=observed, source=trace)
+
+    stream.launch(
+        kernel,
+        np.uint64(mask),
+        np.uint64(state),
+        observed,
+        x,
+        y,
+        exponent,
+        config=LaunchConfig(),
+    )
+    stream.copy_from_device(destination=trace, source=observed)
+
+    if selected_word is None:
+        expected = (x.view(np.uint64), y.view(np.uint64), exponent.view(np.uint32))
+    else:
+        selected_double = (selected_word << 32) | selected_word
+        expected = (selected_double, selected_double, selected_word)
+
+    np.testing.assert_array_equal(trace, np.array(expected, dtype=np.uint64))
