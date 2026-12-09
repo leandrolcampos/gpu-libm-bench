@@ -61,6 +61,10 @@ inline InputType fromInputBits(StorageType Bits) {
 // Dependency chaining
 //===----------------------------------------------------------------------===//
 
+// Every input depends on the previous result via conditional selection on a
+// runtime zero mask, preserving the original input bits while preventing the
+// compiler from breaking the dependency chain.
+
 #if defined(__AMDGCN__)
 
 template <typename InputType>
@@ -281,15 +285,13 @@ inline auto makeDependentInvoker(InputTypes... Inputs) {
 template <typename StorageType> inline uint32_t foldState(StorageType State) {
   uint32_t StateWord = static_cast<uint32_t>(State);
 
-  // A consumer of either word must wait for the whole previous result.
+  // Even a 32-bit input must depend on both halves of a 64-bit result.
   if constexpr (sizeof(StorageType) == sizeof(uint64_t))
     StateWord |= static_cast<uint32_t>(State >> 32U);
 
   return StateWord;
 }
 
-// Each input depends on the previous result, even in the identity control.
-// The runtime zero mask preserves every bit of the original inputs.
 template <auto Function, typename StorageType, typename... InputTypes>
 inline auto makeDependentCall(StorageType Mask, InputTypes... Inputs) {
   const auto Invoke = makeDependentInvoker<Function>(Inputs...);
