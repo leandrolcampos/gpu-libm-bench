@@ -189,10 +189,6 @@ def resolve_dependency_discount(
 ) -> DependencyCostDiscount:
     if not enabled:
         return DependencyCostDiscount(skip_reason="discount disabled")
-    if len(runner.input_specs) != 1:
-        return DependencyCostDiscount(
-            skip_reason="dependency cost is calibrated only for single-input kernels"
-        )
     if dependency_cost is None:
         return DependencyCostDiscount(skip_reason="dependency cost unavailable")
     if dependency_cost.cycles_per_call is None:
@@ -205,6 +201,7 @@ def resolve_dependency_discount(
 
     control_dtype = dependency_cost.control_dtype
     if control_dtype is not None:
+        # The latency signature requires the first input to match the return type.
         workload_dtype = np.dtype(runner.input_specs[0].dtype).name
         if control_dtype != workload_dtype:
             raise ValueError(

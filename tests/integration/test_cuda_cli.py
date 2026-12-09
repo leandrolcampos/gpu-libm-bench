@@ -26,14 +26,21 @@ import pytest
 pytestmark = [pytest.mark.cuda, pytest.mark.execution]
 
 
-@pytest.mark.parametrize("metric", ["latency", "throughput"])
+@pytest.mark.parametrize(
+    ("function", "signature", "metric"),
+    [
+        ("expf", "float expf(float x)", "latency"),
+        ("hypotf", "float hypotf(float x, float y)", "latency"),
+        ("expf", "float expf(float x)", "throughput"),
+    ],
+)
 def test_cli_prints_experiment_results_and_optional_details(
-    tmp_path: Path, metric: str
+    tmp_path: Path, function: str, signature: str, metric: str
 ) -> None:
     executable = Path(sys.executable).with_name("gpu-libm-bench")
     arguments = [
         executable,
-        "function=expf",
+        f"function={function}",
         f"metric={metric}",
         "backend=cuda",
         "run.libraries=[llvm-libm]",
@@ -74,7 +81,7 @@ def test_cli_prints_experiment_results_and_optional_details(
 
         assert result.returncode == 0, result.stderr
 
-        assert "float expf(float x)" in result.stdout
+        assert signature in result.stdout
         assert title in result.stdout
         assert "cuda — 0:" in result.stdout
         assert "Domain: core" in result.stdout
@@ -83,8 +90,13 @@ def test_cli_prints_experiment_results_and_optional_details(
         assert "Stationarity" in result.stdout
         assert ("Configuration and Provenance" in result.stdout) == show_details
         if metric == "latency":
-            assert ("Instrumental dependency cost:" in result.stdout) == show_details
-            assert ("float32;" in result.stdout) == show_details
+            assert ("Single-input identity cost (float32):" in result.stdout) == (
+                show_details
+            )
+            assert ("Estimated timer quantum:" in result.stdout) == show_details
+            if function == "hypotf" and show_details:
+                assert "Dependency cost discount:" in result.stdout
+                assert "Dependency cost discount: skipped" not in result.stdout
         else:
             assert "Aggregate" in result.stdout
             assert ("Precision of aggregate: CI [" in result.stdout) == show_details

@@ -370,16 +370,15 @@ def test_dependency_cost_is_reported_once_in_details(experiment, estimate, expec
             replace(library, dependency_cost=estimate) for library in experiment.results
         ),
     )
-    label = "Instrumental dependency cost"
+    label = "Single-input identity cost"
     assert label not in _render(experiment)
     output = _render(experiment, show_details=True)
     assert output.count(label) == 1
     assert output.count("timer quantum") == 1
-    control = "float32; " if estimate.control_dtype is not None else ""
+    dtype = " (float32)" if estimate.control_dtype is not None else ""
     assert (
-        f"{label}: {expected} (single-input identity control; {control}"
-        "estimated timer quantum 32 ns; "
-        "lengths 8192, 32768, 131072)\n\n  Domain: core"
+        f"{label}{dtype}: {expected} (chain lengths 8192, 32768, 131072)\n"
+        "  Estimated timer quantum: 32 ns\n\n  Domain: core"
     ) in output
 
 

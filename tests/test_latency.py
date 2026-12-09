@@ -2352,6 +2352,7 @@ def test_benchmark_rejects_using_same_kernel_for_multiple_factors():
         )
 
 
+@pytest.mark.parametrize("second_input_dtype", [None, "int32"])
 @pytest.mark.parametrize(
     ("mismatch", "error"),
     [
@@ -2361,7 +2362,7 @@ def test_benchmark_rejects_using_same_kernel_for_multiple_factors():
         ("dtype", "control dtype 'float64'.*workload dtype 'float32'"),
     ],
 )
-def test_benchmark_checks_active_discount_metadata(mismatch, error):
+def test_benchmark_checks_active_discount_metadata(mismatch, error, second_input_dtype):
     stream = _FakeStream(lambda *_: pytest.fail("unexpected launch"))
     device = replace(stream.device_info)
     dtype = "f4"
@@ -2380,9 +2381,15 @@ def test_benchmark_checks_active_discount_metadata(mismatch, error):
     assert estimate.control_dtype == ("float64" if mismatch == "dtype" else "float32")
     metric = _metric_config()
     metric.chain.discount_dependency_cost = True
+    spec = _latency_spec()
+    if second_input_dtype is not None:
+        spec = KernelSpec(
+            spec.arguments + (KernelArgument("exponent", second_input_dtype, True),)
+        )
+    kernels = _make_kernels(spec=spec)
     if error is None:
         latency.LatencyBenchmark(
-            _make_kernels(),
+            kernels,
             stream=stream,
             device_info=stream.device_info,
             config=metric,
@@ -2391,7 +2398,7 @@ def test_benchmark_checks_active_discount_metadata(mismatch, error):
     else:
         with pytest.raises(ValueError, match=error):
             latency.LatencyBenchmark(
-                _make_kernels(),
+                kernels,
                 stream=stream,
                 device_info=stream.device_info,
                 config=metric,
@@ -2752,7 +2759,7 @@ def test_analyze_reports_context_on_nonpositive_discounted_mean() -> None:
                 (8192,), 32.0, cycles_per_call=4.0, control_dtype="float32"
             ),
             ("x", "y"),
-            "dependency cost is calibrated only for single-input kernels",
+            None,
             id="binary-valid-estimate",
         ),
         pytest.param(
@@ -2764,35 +2771,31 @@ def test_analyze_reports_context_on_nonpositive_discounted_mean() -> None:
         ),
         pytest.param(
             True,
-            latency.DependencyCostEstimate(
-                (8192,), 32.0, cycles_per_call=4.0, control_dtype="float64"
-            ),
+            latency.DependencyCostEstimate((8192,), 32.0, failure_reason="noisy"),
             ("x", "y"),
-            "dependency cost is calibrated only for single-input kernels",
-            id="binary-other-dtype",
+            "calibration inconclusive",
+            id="binary-inconclusive",
         ),
         pytest.param(
             True,
             latency.DependencyCostEstimate(
-                (8192,),
-                32.0,
-                cycles_per_call=4.0,
-                device_info=replace(_device_info(), device_id=1),
+                (8192,), 32.0, cycles_per_call=4.0, control_dtype="float32"
             ),
-            ("x", "y"),
-            "dependency cost is calibrated only for single-input kernels",
-            id="binary-other-device",
+            ("x", "y", "z"),
+            None,
+            id="ternary-valid-estimate",
         ),
     ],
 )
-def test_analyze_records_dependency_cost_skip_reason(
+def test_analyze_applies_or_records_skipped_dependency_cost_discount(
     enabled: bool,
     estimate: latency.DependencyCostEstimate | None,
     input_names: tuple[str, ...],
-    expected_reason: str,
+    expected_reason: str | None,
 ) -> None:
     def on_launch(_name, _num_passes, chain_length, batch_size, _inputs, _profile):
-        return np.full(batch_size, 10 * chain_length, dtype=np.uint64), None
+        clock_hz = 2e9 if expected_reason is None else None
+        return np.full(batch_size, 10 * chain_length, dtype=np.uint64), clock_hz
 
     metric = _metric_config()
     metric = replace(
@@ -2832,9 +2835,16 @@ def test_analyze_records_dependency_cost_skip_reason(
 
     result = latency.analyze(measurement)
 
-    assert not measurement.discount.is_active
-    assert measurement.discount.cycles_per_call is None
-    assert result.mean == pytest.approx(10.0)
-    assert result.mean_clock_hz is None
-    assert result.mean_dependency_cost_discount is None
+    if expected_reason is None:
+        assert measurement.discount.is_active
+        assert measurement.discount.cycles_per_call == 4.0
+        assert result.mean == pytest.approx(8.0)
+        assert result.mean_clock_hz == pytest.approx(2e9)
+        assert result.mean_dependency_cost_discount == pytest.approx(2.0)
+    else:
+        assert not measurement.discount.is_active
+        assert measurement.discount.cycles_per_call is None
+        assert result.mean == pytest.approx(10.0)
+        assert result.mean_clock_hz is None
+        assert result.mean_dependency_cost_discount is None
     assert result.dependency_cost_skip_reason == expected_reason
