@@ -95,6 +95,16 @@ halfBinaryLatencyProbe(uint32_t NumPasses, uint32_t ChainLength,
 }
 
 extern "C" __gpu_kernel void
+halfIntLatencyProbe(uint32_t NumPasses, uint32_t ChainLength,
+                    uint64_t BatchSize, const uint16_t *ZeroMask,
+                    uint64_t *ElapsedTicks, uint16_t *Output,
+                    uint64_t *ObservedInputs, uint32_t *NumObservedCalls,
+                    const _Float16 *X, const int *Exponent) {
+  probeInputs(NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
+              ObservedInputs, NumObservedCalls, X, Exponent);
+}
+
+extern "C" __gpu_kernel void
 doubleIntLatencyProbe(uint32_t NumPasses, uint32_t ChainLength,
                       uint64_t BatchSize, const uint64_t *ZeroMask,
                       uint64_t *ElapsedTicks, uint64_t *Output,
@@ -102,4 +112,31 @@ doubleIntLatencyProbe(uint32_t NumPasses, uint32_t ChainLength,
                       const double *X, const int *Exponent) {
   probeInputs(NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
               ObservedInputs, NumObservedCalls, X, Exponent);
+}
+
+extern "C" __gpu_kernel void
+doubleTernaryLatencyProbe(uint32_t NumPasses, uint32_t ChainLength,
+                          uint64_t BatchSize, const uint64_t *ZeroMask,
+                          uint64_t *ElapsedTicks, uint64_t *Output,
+                          uint64_t *ObservedInputs, uint32_t *NumObservedCalls,
+                          const double *X, const double *Y, const double *Z) {
+  probeInputs(NumPasses, ChainLength, BatchSize, ZeroMask, ElapsedTicks, Output,
+              ObservedInputs, NumObservedCalls, X, Y, Z);
+}
+
+extern "C" __gpu_kernel void probeDependentInputs(uint64_t Mask, uint64_t State,
+                                                  uint64_t *ObservedInputs,
+                                                  double X, double Y,
+                                                  int Exponent) {
+  if (gpu::globalThreadId() != 0)
+    return;
+
+  Trace = ObservedInputs;
+  NumCalls = 0;
+
+  // A nonzero mask makes each input's dependence on the state observable.
+  const auto DependentCall =
+      detail::latency::makeDependentCall<observeInputs<double, double, int>>(
+          Mask, X, Y, Exponent);
+  DependentCall(State);
 }

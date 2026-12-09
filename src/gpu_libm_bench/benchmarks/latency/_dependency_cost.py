@@ -201,6 +201,7 @@ def resolve_dependency_discount(
 
     control_dtype = dependency_cost.control_dtype
     if control_dtype is not None:
+        # The latency signature requires the first input to match the return type.
         workload_dtype = np.dtype(runner.input_specs[0].dtype).name
         if control_dtype != workload_dtype:
             raise ValueError(

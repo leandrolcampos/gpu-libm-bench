@@ -92,7 +92,7 @@ def experiment() -> ExperimentResult:
                 {"x": {"distribution": "uniform", "low": low, "high": high}},
             )
         )
-        for name, low, high in (("core", -10.0, 10.0), ("finite", -103.0, 88.0))
+        for name, low, high in (("core", -10.0, 10.0), ("finite_output", -103.0, 88.0))
     }
     config = ExperimentConfig(
         FunctionConfig(
@@ -182,7 +182,7 @@ def experiment() -> ExperimentResult:
         config,
         device_info,
         {"Python": "3.12", "NumPy": "2.0"},
-        {"core": "x: uniform(-10, 10)", "finite": "x: uniform(-103, 88)"},
+        {"core": "x: uniform(-10, 10)", "finite_output": "x: uniform(-103, 88)"},
         (
             LatencyResults(image_build_info, tuple(results)),
             LatencyResults(
@@ -230,7 +230,7 @@ def test_report_presents_domain_statistics_without_details(
 
     assert output.count("float expf(float x)") == 1
     assert output.count("Latency (ns/call)") == 1
-    assert output.count("Domain: core") == output.count("Domain: finite") == 1
+    assert output.count("Domain: core") == output.count("Domain: finite_output") == 1
     assert "x: uniform(-10, 10)" in output
 
     assert "float expf(float x)\n\n  Latency (ns/call)" in output
@@ -239,7 +239,7 @@ def test_report_presents_domain_statistics_without_details(
     assert f"  Latency (ns/call)\n  {observations}\n\n    cuda — 0:" in output
     assert output.index("cuda — 0:") < output.index("Domain: core")
 
-    core = output.split("Domain: core", 1)[1].split("Domain: finite", 1)[0]
+    core = output.split("Domain: core", 1)[1].split("Domain: finite_output", 1)[0]
     labels = next(line for line in core.splitlines() if "StDev" in line)
     row = next(line for line in core.splitlines() if "12.123" in line)
 
@@ -270,8 +270,8 @@ def test_report_presents_domain_statistics_without_details(
     assert libraries == ["llvm-libm", "variant"]
     assert "22.123" in core
 
-    finite = output.split("Domain: finite", 1)[1]
-    assert "18.742" in finite and "28.742" in finite
+    finite_output = output.split("Domain: finite_output", 1)[1]
+    assert "18.742" in finite_output and "28.742" in finite_output
 
     assert "Configuration and Provenance" not in output
     assert "Compiler:" not in output and "Memory:" not in output
@@ -295,8 +295,8 @@ def test_report_uses_recorded_generator_descriptions(
 
 
 def test_domain_tables_preserve_widths_and_values(experiment: ExperimentResult) -> None:
-    finite = replace(
-        experiment.results[0]["finite"],
+    finite_output = replace(
+        experiment.results[0]["finite_output"],
         mean=12345678.9,
         stdev=765432.1,
         min=10000000.0,
@@ -308,7 +308,7 @@ def test_domain_tables_preserve_widths_and_values(experiment: ExperimentResult) 
         results=(
             replace(
                 experiment.results[0],
-                results=(experiment.results[0]["core"], finite),
+                results=(experiment.results[0]["core"], finite_output),
             ),
             experiment.results[1],
         ),
@@ -370,15 +370,15 @@ def test_dependency_cost_is_reported_once_in_details(experiment, estimate, expec
             replace(library, dependency_cost=estimate) for library in experiment.results
         ),
     )
-    label = "Instrumental dependency cost"
+    label = "Single-input identity cost"
     assert label not in _render(experiment)
     output = _render(experiment, show_details=True)
     assert output.count(label) == 1
     assert output.count("timer quantum") == 1
-    control = "float32; " if estimate.control_dtype is not None else ""
+    dtype = " (float32)" if estimate.control_dtype is not None else ""
     assert (
-        f"{label}: {expected} ({control}estimated timer quantum 32 ns; "
-        "lengths 8192, 32768, 131072)\n\n  Domain: core"
+        f"{label}{dtype}: {expected} (chain lengths 8192, 32768, 131072)\n"
+        "  Estimated timer quantum: 32 ns\n\n  Domain: core"
     ) in output
 
 
@@ -441,7 +441,7 @@ def test_report_includes_provenance_when_requested(
         "    Mean clock frequency: 2 GHz\n"
         "    Stationarity: disabled (0 rounds)\n"
     )
-    for domain in ("core", "finite"):
+    for domain in ("core", "finite_output"):
         for library in ("llvm-libm", "variant"):
             assert f"\n\n  Domain: {domain} — Library: {library}\n{case_lines}" in (
                 methodology
@@ -486,13 +486,13 @@ def test_report_identifies_libraries_with_different_measurement_settings(
     experiment: ExperimentResult,
 ) -> None:
     variant = experiment.results[1]
-    finite = variant["finite"]
+    finite_output = variant["finite_output"]
     changed = replace(
-        finite,
+        finite_output,
         measurement=replace(
-            finite.measurement,
+            finite_output.measurement,
             calibration=replace(
-                finite.measurement.calibration,
+                finite_output.measurement.calibration,
                 num_passes=1,
                 chain_length=1024,
                 chain_step_ns=5.0,
@@ -510,10 +510,10 @@ def test_report_identifies_libraries_with_different_measurement_settings(
 
     output = _render(result, show_details=True)
     details = output.split("Configuration and Provenance", 1)[1]
-    original = details.split("Domain: finite — Library: llvm-libm\n", 1)[1].split(
-        "\n\n", 1
-    )[0]
-    variant = details.split("Domain: finite — Library: variant\n", 1)[1].split(
+    original = details.split("Domain: finite_output — Library: llvm-libm\n", 1)[
+        1
+    ].split("\n\n", 1)[0]
+    variant = details.split("Domain: finite_output — Library: variant\n", 1)[1].split(
         "\n\n", 1
     )[0]
     assert "chain length 512" in original
@@ -592,7 +592,7 @@ def test_report_stationarity_details(
                 stationarity_check=replace(metric.stationarity_check, enabled=True),
             ),
         ),
-        results=(replace(first, results=(core, first["finite"])), second),
+        results=(replace(first, results=(core, first["finite_output"])), second),
     )
 
     output = _render(experiment, show_details=True)

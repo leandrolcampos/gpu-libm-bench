@@ -15,6 +15,7 @@ target_include_directories(libm-image PRIVATE "${CMAKE_BINARY_DIR}/generated")
 
 set(source_exp2f Exp2f.cpp)
 set(source_expf Expf.cpp)
+set(source_hypotf Hypotf.cpp)
 
 foreach(function_name IN LISTS GPU_LIBM_BENCH_FUNCTIONS)
   if(NOT DEFINED source_${function_name})

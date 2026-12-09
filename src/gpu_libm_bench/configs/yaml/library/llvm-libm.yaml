@@ -22,3 +22,4 @@ backends:
 functions:
   exp2f: {}
   expf: {}
+  hypotf: {}

@@ -121,7 +121,7 @@ def test_library_resolves_bitcode_and_bindings(
             )
 
     expected_bindings = tuple(
-        (name, f"{symbol_prefix}{name}") for name in ("exp2f", "expf")
+        (name, f"{symbol_prefix}{name}") for name in ("exp2f", "expf", "hypotf")
     )
 
     def inspect(command: list[str | Path]) -> str:
@@ -228,7 +228,7 @@ def test_bitcode_must_export_all_configured_symbols(
         lambda command: (
             f'target triple = "{TARGET.target_triple}"'
             if command[0] == llvm.llvm_dis
-            else "exp2f\nexpf\nlogf\n"
+            else "exp2f\nexpf\nhypotf\nlogf\n"
         ),
     )
 

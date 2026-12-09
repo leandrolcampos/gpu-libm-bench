@@ -133,10 +133,10 @@ def _dependency_cost_details(estimate: DependencyCostEstimate) -> Text:
             cost += f": {estimate.failure_reason}"
     else:
         cost = f"{format_number(estimate.cycles_per_call)} cycles/call"
-    control = f"{estimate.control_dtype}; " if estimate.control_dtype else ""
+    dtype = f" ({estimate.control_dtype})" if estimate.control_dtype else ""
     return Text(
-        f"Instrumental dependency cost: {cost} "
-        f"({control}estimated timer quantum {quantum} ns; lengths {lengths})"
+        f"Single-input identity cost{dtype}: {cost} (chain lengths {lengths})\n"
+        f"Estimated timer quantum: {quantum} ns"
     )
 
 
